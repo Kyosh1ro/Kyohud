@@ -28,6 +28,12 @@ import unittest
 
 from test_hud_final_integration import _crew_lua
 from test_hud_crew_acceptance import mounted
+from test_hud_player import _lua as _player_lua
+from test_hud_player_delayed_replacement import SETUP as PLAYER_DECK_SETUP
+from test_hud_local_maniac_dodge import (
+    PRELIM as LOCAL_DECK_PRELIM,
+    POSITIVE as LOCAL_DECK_POSITIVE,
+)
 
 
 class NativePanelPriorityTests(unittest.TestCase):
@@ -1175,6 +1181,36 @@ class NativePanelPriorityTests(unittest.TestCase):
         self.assertIs(bool(g._same_root), True)
         self.assertIs(bool(g._same_card), True)
         self.assertIs(bool(g._same_name), True)
+
+    def test_local_player_radial_info_meter_is_handled_not_blocking(self):
+        """The LOCAL slot's Maniac meter is now leased, not a local blocker.
+
+        The historical radial_info_meter_* entries in the leaf-cycle table are a
+        REMOTE slot (teammate_panels[1]) moved to the player rectangle; they stay
+        correctly native because no local deck lease covers that foreign panel.
+        This case installs the real LOCAL player slot
+        (HUDManager.PLAYER_PANEL), publishes a live Maniac ratio, and asserts the
+        owned local meter is leased alpha 0 so the guard keeps the LOCAL owned
+        block visible. Before the port the guard yielded the local block here.
+        """
+        lua, ok = _player_lua(setup=PLAYER_DECK_SETUP)
+        self.assertTrue(ok, "lua/hud/player.lua must exist")
+        if not ok:
+            return
+
+        lua.execute(LOCAL_DECK_PRELIM + LOCAL_DECK_POSITIVE)
+        g = lua.globals()
+
+        self.assertIs(bool(g._maniac_fill_visible), True,
+                      "the owned local Maniac meter must be visible")
+        self.assertIs(bool(g._player_visible), True,
+                      "the LOCAL owned block must not be yielded for a handled Maniac meter")
+        self.assertIs(bool(g._maniac_group), True,
+                      "the local slot radial_info_meter must be leased by the H5 group")
+        self.assertAlmostEqual(float(g._rim_alpha), 0.0, places=4,
+                               msg="local radial_info_meter must be alpha 0")
+        self.assertAlmostEqual(float(g._rimbg_alpha), 0.0, places=4,
+                               msg="local radial_info_meter_bg must be alpha 0")
 
     def test_special_registry_blocks_without_entry_panel(self):
         """Special equipment panel no longer blocks crew when entry._panel is nil."""

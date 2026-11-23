@@ -22,6 +22,9 @@ local INK_DEBT = Color(1, 0.55, 0.12)
 local INK_ABSORB = Color(0.20, 0.85, 0.95)
 -- Custom progress ink (Swansong-like). Distinct from HP green and debt orange.
 local INK_CUSTOM = Color(0.85, 0.3, 0.9)
+-- Dodge indicator ink. The native radial_custom deck channel is rendered as a
+-- dedicated blue owned bar, distinct from the magenta custom progress stripes.
+local INK_DODGE = Color(0.35, 0.62, 1.0)
 local INK_COPR = Color(0.95, 0.90, 0.45)
 local INK_OUTER_TRACK = Color(0, 0, 0)
 local INK_NUMERIC_BG = Color(1, .03, .035, .043)
@@ -160,6 +163,9 @@ function M.new(parent, name)
     self._copr_markers = {}
     self._copr_seg_x = { 0, 0, 0, 0 }
     self._copr_seg_w = { 0, 0, 0, 0 }
+    self._dodge_override = nil
+    self._dodge_hidden = false
+    self._rendered_dodge_ratio = nil
 
     local ok = pcall(function()
         self.root = parent:panel({ name = name })
@@ -283,6 +289,15 @@ function M.new(parent, name)
         self._info_meter_fill = self.root:rect({ name = name .. "_imfill", layer = 3 })
         self._info_meter_fill:set_visible(false)
         pcall(function() self._info_meter_fill:set_color(INK_INFO_FILL) end)
+
+        -- Dodge radial_custom replacement: a blue owned bar on the gauge bottom.
+        self._dodge_bg = self.root:rect({ name = name .. "_dbg", layer = 3 })
+        self._dodge_bg:set_visible(false)
+        pcall(function() self._dodge_bg:set_color(INK_OUTER_TRACK) end)
+
+        self._dodge_indicator = self.root:rect({ name = name .. "_dfill", layer = 3 })
+        self._dodge_indicator:set_visible(false)
+        pcall(function() self._dodge_indicator:set_color(INK_DODGE) end)
     end)
 
     if not ok or not self.root then
@@ -325,6 +340,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     local e = self._reference_scale or math.min(self._w / 440, self._h / 42)
     self._expected = self._expected or {}
     self._primitive_lost = false
+    self._rendered_dodge_ratio = nil
     self._render_ok = isfinite(e) and e > 0
     if not self._render_ok then return end
     local ht = mode == "real" and fmt_real(health, multiplier) or fmt_pct(health)
@@ -462,13 +478,29 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     -- with clamp01(current/total). It never inflates current HP nor adds health.
     local custom = health_effects and health_effects.custom_radial
     local custom_ratio = nil
-    if custom ~= nil and custom.known == true
-        and isfinite(custom.current) and custom.current >= 0
-        and isfinite(custom.total) and custom.total > 0
-        and isfinite(custom.ratio) and custom.ratio >= 0 and custom.ratio <= 1 then
-        local expected_ratio = clamp01(custom.current / custom.total)
-        if math.abs(custom.ratio - expected_ratio) <= 1e-6 then
-            custom_ratio = custom.ratio
+    if custom ~= nil and custom.known == true then
+        if isfinite(custom.current) and custom.current >= 0
+            and isfinite(custom.total) and custom.total > 0
+            and isfinite(custom.ratio) and custom.ratio >= 0 and custom.ratio <= 1 then
+            local expected_ratio = clamp01(custom.current / custom.total)
+            if math.abs(custom.ratio - expected_ratio) <= 1e-6 then
+                custom_ratio = custom.ratio
+            end
+        end
+    end
+    -- Dodge bar ratio for the owned replacement, independent from the custom
+    -- stripes. The local dodge sync may supply an override derived from the
+    -- native radial_custom leaf when the captured channel is absent, and a
+    -- release suppresses any stale source until the next positive sync.
+    local dodge_ratio = nil
+    if self._dodge_hidden ~= true then
+        if custom ~= nil and custom.known == true then
+            dodge_ratio = custom_ratio
+        else
+            local override = self._dodge_override
+            if isfinite(override) and override > 0 and override <= 1 then
+                dodge_ratio = override
+            end
         end
     end
     place(self.root, self._x, self._y, self._w, self._h)
@@ -498,6 +530,36 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
         INK_DARK, nil, nil, 2, nil, show_stored)
     place(self._stored_health_fill, bx, 35 * e, show_stored and bw * stored_fill_ratio or 0, 4 * e,
         INK_STORED_HEALTH, nil, nil, 3, nil, show_stored)
+    -- Dodge: the native radial_custom custom channel is replaced by a blue bar
+    -- spanning the gauge bottom. Unknown, non-finite, zero or inconsistent
+    -- ratios hide both owned primitives instead of inventing progress.
+    if self.root and alive(self.root) then
+        if not self._dodge_bg then
+            local ok, prim = pcall(function()
+                return self.root:rect({ name = self._name .. "_dbg", layer = 3 })
+            end)
+            if ok and prim then
+                self._dodge_bg = prim
+                pcall(function() prim:set_color(INK_OUTER_TRACK) end)
+            end
+        end
+        if not self._dodge_indicator then
+            local ok, prim = pcall(function()
+                return self.root:rect({ name = self._name .. "_dfill", layer = 3 })
+            end)
+            if ok and prim then
+                self._dodge_indicator = prim
+                pcall(function() prim:set_color(INK_DODGE) end)
+            end
+        end
+    end
+    local show_dodge = dodge_ratio ~= nil and dodge_ratio > 0
+    local dodge_w = show_dodge and bw * clamp01(dodge_ratio) or 0
+    place(self._dodge_bg, bx, 40 * e, bw, 2 * e,
+        INK_OUTER_TRACK, nil, nil, 3, nil, show_dodge)
+    place(self._dodge_indicator, bx, 40 * e, dodge_w, 2 * e,
+        INK_DODGE, nil, nil, 3, nil, show_dodge)
+    self._rendered_dodge_ratio = show_dodge and clamp01(dodge_ratio) or nil
     local x, lo = 0, 0
     for i = 1, 4 do
         local sw = usable * SEGMENT_RATIOS[i]
@@ -656,6 +718,48 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     end
 end
 
+-- Runtime-driven dodge bar. The local dodge sync reads the native radial_custom
+-- leaf, supplies its ratio here, and only then leases the native leaf. Routing
+-- the owned geometry through the ordinary layout keeps the certification table
+-- coherent; the second return value lets the caller demand a fresh readback
+-- before the lease. A nil ratio hides the owned bar and fails closed.
+function G:apply_dodge(ratio)
+    if not self.root or not alive(self.root) then return false, false end
+    local bg = self._dodge_bg
+    local fill = self._dodge_indicator
+    if not bg or not alive(bg) or not fill or not alive(fill) then return false, false end
+    local wanted = nil
+    if isfinite(ratio) and ratio > 0 then wanted = clamp01(ratio) end
+    local current = self._rendered_dodge_ratio
+    local same = (wanted == nil and current == nil)
+        or (wanted ~= nil and current ~= nil and math.abs(wanted - current) <= 1e-6)
+    self._dodge_override = wanted
+    self._dodge_hidden = (wanted == nil)
+    if same then
+        if wanted == nil then
+            pcall(function()
+                bg:set_visible(false)
+                fill:set_visible(false)
+            end)
+        end
+        return true, false
+    end
+    self:_layout()
+    local now = self._rendered_dodge_ratio
+    local accepted = (wanted == nil and now == nil)
+        or (wanted ~= nil and now ~= nil and math.abs(wanted - now) <= 1e-6)
+    if not accepted or self._render_ok ~= true then return false, true end
+    local v1 = safe_get(function() return bg:visible() end)
+    local v2 = safe_get(function() return fill:visible() end)
+    local visible_ok
+    if wanted == nil then
+        visible_ok = v1 == false and v2 == false
+    else
+        visible_ok = v1 == true and v2 == true
+    end
+    return visible_ok == true, true
+end
+
 function G:verify()
     if not self._render_ok or not self._expected then return false end
     self._primitive_lost = false
@@ -716,6 +820,11 @@ function G:destroy()
     self._stored_health_fill = nil
     self._info_meter_bg = nil
     self._info_meter_fill = nil
+    self._dodge_bg = nil
+    self._dodge_indicator = nil
+    self._dodge_override = nil
+    self._dodge_hidden = false
+    self._rendered_dodge_ratio = nil
     self._delayed_armor = nil
     self._delayed_health = nil
     self._absorb_armor = nil

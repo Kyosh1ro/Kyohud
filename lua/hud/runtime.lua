@@ -55,6 +55,8 @@ local BG_THROTTLE = 0.05
 local STOIC_TRACE_LIMIT = 40
 local PRIORITY_TRACE_LIMIT = 16
 local H5_HACKER_ACTIVE_GROUP = "local_p_hacker_active"
+local H5_LOCAL_MANIAC_GROUP = "local_p_maniac"
+local H5_LOCAL_DODGE_GROUP = "local_p_dodge"
 local KINGPIN_LOCAL_SOURCE = "chico_injector_local"
 local KINGPIN_TERMINAL_SOURCE = "chico_injector_terminal"
 local BG_TINT
@@ -2225,6 +2227,55 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         if not finite(g) or not finite(b) or not finite(a) then return nil end
         return leaves
     end
+    -- Local Maniac (radial_info_meter / radial_info_meter_bg): the owned gauge
+    -- info meter leases both exact leaves through H5_LOCAL_MANIAC_GROUP. Replace
+    -- the historical blind leaf observation only while the exact certified
+    -- binding still holds the same immediate children at alpha 0. Any mismatch
+    -- falls back to the original per-leaf guard (fail closed).
+    local function local_maniac_replaced_leaves(entry, entry_panel, radial, rim, rimbg)
+        local binding = self._maniac_binding
+        if not binding or binding.leased ~= true or binding.certified ~= true then
+            return nil
+        end
+        if binding.manager ~= mgr or binding.entry ~= entry
+            or binding.entry_panel ~= entry_panel or binding.radial ~= radial then
+            return nil
+        end
+        local state = self._h5_groups and self._h5_groups[H5_LOCAL_MANIAC_GROUP]
+        if not state or state._release_pending == true
+            or (state.property or "alpha") ~= "alpha" then
+            return nil
+        end
+        if state.manager ~= mgr or state.entry_panel ~= entry_panel
+            or state.root_gen ~= self._generation then
+            return nil
+        end
+        local leaves = binding.leaves
+        if type(leaves) ~= "table" or #leaves < 1 then return nil end
+        local expected = {}
+        if rim and panel_alive(rim) then expected[#expected + 1] = rim end
+        if rimbg and panel_alive(rimbg) then expected[#expected + 1] = rimbg end
+        if #expected ~= #leaves then return nil end
+        if type(state.targets) ~= "table" or #state.targets ~= #leaves then
+            return nil
+        end
+        for i = 1, #leaves do
+            if expected[i] ~= leaves[i] or state.targets[i] ~= leaves[i] then
+                return nil
+            end
+        end
+        for i = 1, #leaves do
+            local leaf = leaves[i]
+            if not leaf or not panel_alive(leaf) then return nil end
+            local ap, parent = safe_call(leaf, "parent")
+            if ap ~= CALL_OK or parent ~= radial then return nil end
+            local aa, alpha = safe_call(leaf, "alpha")
+            if aa ~= CALL_OK or not finite(alpha) or math.abs(alpha) > 0.0001 then
+                return nil
+            end
+        end
+        return leaves
+    end
     local function check_leaf(leaf_panel, leaf_path)
         if not leaf_panel or not panel_alive(leaf_panel) then return end
         if S.hide_crew and S.hide_local then return end
@@ -2346,10 +2397,24 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                     if rah and panel_alive(rah) then check_leaf(rah, rah_path) end
                     local rim_path = path_of("player/radial_health_panel/radial_info_meter")
                     local rim = known_child(radial, "radial_info_meter", nil, rim_path)
-                    if rim and panel_alive(rim) then check_leaf(rim, rim_path) end
                     local rimbg_path = path_of("player/radial_health_panel/radial_info_meter_bg")
                     local rimbg = known_child(radial, "radial_info_meter_bg", nil, rimbg_path)
-                    if rimbg and panel_alive(rimbg) then check_leaf(rimbg, rimbg_path) end
+                    local maniac_replaced = local_maniac_replaced_leaves(
+                        entry, entry_panel, radial, rim, rimbg)
+                    if maniac_replaced then
+                        for i, leaf in ipairs(maniac_replaced) do
+                            local leaf_path
+                            if collect and S._priority_first == nil then
+                                leaf_path = "player/radial_health_panel/"
+                                    .. (leaf == rim and "radial_info_meter"
+                                        or "radial_info_meter_bg")
+                            end
+                            check_leaf(leaf, leaf_path)
+                        end
+                    else
+                        if rim and panel_alive(rim) then check_leaf(rim, rim_path) end
+                        if rimbg and panel_alive(rimbg) then check_leaf(rimbg, rimbg_path) end
+                    end
                     local rdd_path = path_of("player/radial_health_panel/radial_delayed_damage")
                     local rdd = known_child(radial, "radial_delayed_damage", nil, rdd_path)
                     if rdd and panel_alive(rdd) then
@@ -4580,6 +4645,31 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
             handled_keys[H5_HACKER_ACTIVE_GROUP] = true
         end
     end
+    -- Local deck groups are acquired by the dedicated Maniac/dodge syncs that
+    -- run before the priority guard. Keep them leased exactly while their own
+    -- certified bindings still hold the same targets; otherwise release.
+    local maniac_state = self._h5_groups and self._h5_groups[H5_LOCAL_MANIAC_GROUP]
+    local maniac_binding = self._maniac_binding
+    if maniac_state and maniac_state._release_pending ~= true and maniac_binding
+        and maniac_binding.leased == true
+        and maniac_binding.group_key == H5_LOCAL_MANIAC_GROUP
+        and maniac_state.manager == maniac_binding.manager
+        and maniac_state.entry_panel == maniac_binding.entry_panel
+        and maniac_state.root_gen == maniac_binding.root_gen
+        and h5_same_targets(maniac_state.targets, maniac_binding.leaves) then
+        handled_keys[H5_LOCAL_MANIAC_GROUP] = true
+    end
+    local dodge_state = self._h5_groups and self._h5_groups[H5_LOCAL_DODGE_GROUP]
+    local dodge_binding = self._dodge_binding
+    if dodge_state and dodge_state._release_pending ~= true and dodge_binding
+        and dodge_binding.leased == true
+        and dodge_binding.group_key == H5_LOCAL_DODGE_GROUP
+        and dodge_state.manager == dodge_binding.manager
+        and dodge_state.entry_panel == dodge_binding.entry_panel
+        and dodge_state.root_gen == dodge_binding.root_gen
+        and h5_same_targets(dodge_state.targets, dodge_binding.leaves) then
+        handled_keys[H5_LOCAL_DODGE_GROUP] = true
+    end
     if self._h5_groups then
         local crew_decks = self._crew_perkdeck
         if crew_decks then
@@ -4660,6 +4750,10 @@ end
 function RT:_release_all_h5()
     h5_child_index_reset()
     damage_feedback_hide_owned()
+    -- The dedicated local Maniac/dodge leases are released with the H5 groups;
+    -- drop their bindings so a later mount re-qualifies from fresh leaves.
+    self._maniac_binding = nil
+    self._dodge_binding = nil
     self:_release_crew_perkdeck()
     if not self._h5_groups then
         local hacker_binding = self._hacker_active_binding
@@ -6447,6 +6541,436 @@ function RT:_copr_replacement_post_priority_unprofiled(t)
     end
 end
 
+local function local_deck_binding_group_ok(rt, key, leaves, binding)
+    if type(binding) ~= "table" then return false end
+    if binding.group_key ~= key then return false end
+    local state = rt._h5_groups and rt._h5_groups[key]
+    if not state or state._release_pending == true then return false end
+    if (state.property or "alpha") ~= "alpha" then return false end
+    if state.manager ~= binding.manager or state.entry_panel ~= binding.entry_panel
+        or state.root_gen ~= binding.root_gen then
+        return false
+    end
+    return h5_same_targets(state.targets, leaves)
+end
+
+local function local_deck_root_exposed(P)
+    if not P or not P._root or not panel_alive(P._root) then return false end
+    local vs, visible = safe_call(P._root, "visible")
+    if vs ~= CALL_OK or visible ~= true then return false end
+    if _effective_visible(P._root, {}) ~= true then return false end
+    local alpha = _effective_alpha(P._root, {})
+    return alpha ~= nil and alpha > 0
+end
+
+-- Reuse the per-frame player certification when the main update already ran;
+-- event-driven backdrop passes without a fresh update fall back to one real
+-- verifier call, never to a guess.
+local function local_deck_owned_verified(P)
+    if not local_deck_root_exposed(P) then return false end
+    if P._update_ran_now == true then
+        return P._verify_ok_now == true and P._render_verified == true
+    end
+    if P._render_verified ~= true then return false end
+    local ok, verified = pcall(P.verify, P)
+    return ok and verified == true
+end
+
+local function local_maniac_data(P)
+    local gauge = P and P._gauge
+    local effects = gauge and gauge._health_effects
+    local im = type(effects) == "table" and effects.info_meter or nil
+    if type(im) ~= "table" or im.known ~= true then return nil end
+    if not finite(im.current) or im.current < 0 then return nil end
+    if not finite(im.total) or im.total < 0 then return nil end
+    if not finite(im.max) or im.max <= 0 then return nil end
+    if im.total <= 0 and im.current <= 0 then return nil end
+    return im
+end
+
+local function local_dodge_data(P)
+    local gauge = P and P._gauge
+    local effects = gauge and gauge._health_effects
+    local cr = type(effects) == "table" and effects.custom_radial or nil
+    if type(cr) ~= "table" or cr.known ~= true then return nil end
+    if not finite(cr.current) or cr.current < 0 then return nil end
+    if not finite(cr.total) or cr.total <= 0 then return nil end
+    if not finite(cr.ratio) or cr.ratio < 0 or cr.ratio > 1 then return nil end
+    local expected = cr.current / cr.total
+    if not finite(expected) then return nil end
+    if expected < 0 then expected = 0 elseif expected > 1 then expected = 1 end
+    if math.abs(cr.ratio - expected) > 1e-6 then return nil end
+    if cr.ratio <= 0 then return nil end
+    return cr
+end
+
+-- Read the native radial_custom leaf without mutating it. Visibility, alpha and
+-- the shader progress color are the only dodge source the runtime needs once
+-- the captured custom_radial channel is unavailable.
+local function local_dodge_leaf_state(leaf)
+    if not leaf or not panel_alive(leaf) then return nil end
+    local vs, visible = safe_call(leaf, "visible")
+    local as, alpha = safe_call(leaf, "alpha")
+    if vs ~= CALL_OK or as ~= CALL_OK then return nil end
+    local ratio
+    local cs, color = safe_call(leaf, "color")
+    if cs == CALL_OK and color ~= nil then
+        local ok, r = pcall(function() return color.r end)
+        if ok and finite(r) and r >= 0 and r <= 1 then ratio = r end
+    end
+    return {
+        visible = visible == true,
+        alpha = finite(alpha) and alpha or 0,
+        ratio = ratio,
+    }
+end
+
+function RT:_release_local_maniac()
+    if self._h5_groups and self._h5_groups[H5_LOCAL_MANIAC_GROUP] then
+        self:_h5_release_group(H5_LOCAL_MANIAC_GROUP)
+    end
+    local binding = self._maniac_binding
+    if binding then
+        binding.leased = false
+        binding.certified = false
+    end
+    if not (self._h5_groups and self._h5_groups[H5_LOCAL_MANIAC_GROUP]) then
+        self._maniac_binding = nil
+    end
+end
+
+function RT:_release_local_dodge()
+    if self._h5_groups and self._h5_groups[H5_LOCAL_DODGE_GROUP] then
+        self:_h5_release_group(H5_LOCAL_DODGE_GROUP)
+    end
+    local binding = self._dodge_binding
+    if binding then
+        binding.leased = false
+        binding.certified = false
+    end
+    if not (self._h5_groups and self._h5_groups[H5_LOCAL_DODGE_GROUP]) then
+        self._dodge_binding = nil
+    end
+    -- The runtime owns the blue bar: a release always hides it so a stale
+    -- visible rectangle can never outlive the native lease.
+    local gauge = kyohud.hud.player and kyohud.hud.player._gauge
+    if gauge and type(gauge.apply_dodge) == "function" then
+        pcall(gauge.apply_dodge, gauge, nil)
+    end
+end
+
+-- Local Maniac: the owned gauge info meter replaces radial_info_meter and
+-- radial_info_meter_bg. The two native leaves are leased alpha 0 through the
+-- local H5 group only after the exact owned primitives are visible and the
+-- player render certifies. Any proof failure releases the group and fails
+-- closed to the unchanged native-priority guard.
+function RT:_sync_local_maniac()
+    local P = kyohud.hud.player
+    local settings = kyohud.settings
+    local mgr = self._manager
+    if not P or P._mounted ~= true or P._manager ~= mgr
+        or kyohud.settings.enable_hud_foundation ~= true
+        or settings.enable_player ~= true or is_vr()
+        or self._disabled or self._freeflight or not self._mounted then
+        self:_release_local_maniac()
+        return
+    end
+    local im = local_maniac_data(P)
+    if not im then
+        self:_release_local_maniac()
+        return
+    end
+    local gauge = P._gauge
+    local bg = gauge and gauge._info_meter_bg or nil
+    local fill = gauge and gauge._info_meter_fill or nil
+    if not bg or not panel_alive(bg) or not fill or not panel_alive(fill) then
+        self:_release_local_maniac()
+        return
+    end
+    local bs, bg_visible = safe_call(bg, "visible")
+    local fs, fill_visible = safe_call(fill, "visible")
+    if bs ~= CALL_OK or bg_visible ~= true
+        or fs ~= CALL_OK or fill_visible ~= true then
+        self:_release_local_maniac()
+        return
+    end
+    local panels = mgr._teammate_panels
+    local entry = type(panels) == "table" and panels[h5_player_slot()] or nil
+    local entry_panel = type(entry) == "table" and entry._panel or nil
+    if not entry_panel or not panel_alive(entry_panel) then
+        self:_release_local_maniac()
+        return
+    end
+    local player = h5_child_verified(entry_panel, "player")
+    local radial = player and h5_child_verified(player, "radial_health_panel") or nil
+    if not radial or not panel_alive(radial) then
+        self:_release_local_maniac()
+        return
+    end
+    local leaves = {}
+    local rim = h5_child_verified(radial, "radial_info_meter")
+    if rim then leaves[#leaves + 1] = rim end
+    local rimbg = h5_child_verified(radial, "radial_info_meter_bg")
+    if rimbg then leaves[#leaves + 1] = rimbg end
+    if #leaves < 1 then
+        self:_release_local_maniac()
+        return
+    end
+    if not local_deck_owned_verified(P) then
+        self:_release_local_maniac()
+        return
+    end
+
+    local binding = self._maniac_binding
+    if binding and (binding.manager ~= mgr or binding.entry ~= entry
+        or binding.entry_panel ~= entry_panel or binding.radial ~= radial
+        or binding.root_gen ~= self._generation
+        or not h5_same_targets(binding.leaves, leaves)) then
+        self:_release_local_maniac()
+        binding = nil
+    end
+    if not binding then
+        binding = {
+            manager = mgr,
+            entry = entry,
+            entry_panel = entry_panel,
+            root_gen = self._generation,
+            player = player,
+            radial = radial,
+            leaves = leaves,
+            group_key = H5_LOCAL_MANIAC_GROUP,
+            leased = false,
+            certified = false,
+        }
+        self._maniac_binding = binding
+    else
+        binding.manager = mgr
+        binding.entry = entry
+        binding.entry_panel = entry_panel
+        binding.root_gen = self._generation
+        binding.player = player
+        binding.radial = radial
+        binding.leaves = leaves
+    end
+    -- Always reassert the lease: this readbacks the exact alpha 0 and fails
+    -- closed if a third party rewrote the native value.
+    self:_h5_acquire_group(H5_LOCAL_MANIAC_GROUP, leaves, {
+        entry_panel = entry_panel,
+        manager = mgr,
+        root_gen = self._generation,
+    })
+    if not local_deck_binding_group_ok(self, H5_LOCAL_MANIAC_GROUP, leaves, binding) then
+        self:_release_local_maniac()
+        return
+    end
+    if not local_deck_owned_verified(P) then
+        self:_release_local_maniac()
+        return
+    end
+    binding.leased = true
+    binding.certified = true
+end
+
+-- Local dodge: radial_custom is excluded from the priority scan. This sync is
+-- the single driver of the owned blue gauge bar: it reads the native
+-- radial_custom leaf, renders and certifies the owned primitives from that
+-- state, and only then leases the native leaf alpha 0. The lease is never gated
+-- on a previous gauge frame; any inactive/lost/held-mismatched leaf releases,
+-- hides the owned bar and restores the exact native alpha.
+function RT:_sync_local_dodge()
+    local P = kyohud.hud.player
+    local settings = kyohud.settings
+    local mgr = self._manager
+    if not P or P._mounted ~= true or P._manager ~= mgr
+        or kyohud.settings.enable_hud_foundation ~= true
+        or settings.enable_player ~= true or is_vr()
+        or self._disabled or self._freeflight or not self._mounted then
+        self:_release_local_dodge()
+        return
+    end
+    local panels = mgr._teammate_panels
+    local entry = type(panels) == "table" and panels[h5_player_slot()] or nil
+    local entry_panel = type(entry) == "table" and entry._panel or nil
+    if not entry_panel or not panel_alive(entry_panel) then
+        self:_release_local_dodge()
+        return
+    end
+    local player = h5_child_verified(entry_panel, "player")
+    local radial = player and h5_child_verified(player, "radial_health_panel") or nil
+    if not radial or not panel_alive(radial) then
+        self:_release_local_dodge()
+        return
+    end
+    local custom = h5_child_verified(radial, "radial_custom")
+    if not custom then
+        self:_release_local_dodge()
+        return
+    end
+    local leaves = {custom}
+    -- Validate the previous lease before rendering anything: a stale binding is
+    -- dropped here so a later harness/render change cannot hide the owned bar
+    -- after it was already applied for this frame.
+    local binding = self._dodge_binding
+    if binding and (binding.manager ~= mgr or binding.entry ~= entry
+        or binding.entry_panel ~= entry_panel or binding.radial ~= radial
+        or binding.root_gen ~= self._generation
+        or not h5_same_targets(binding.leaves, leaves)) then
+        self:_release_local_dodge()
+        binding = nil
+    end
+    local held = binding ~= nil and binding.leased == true
+    local state = local_dodge_leaf_state(custom)
+    if type(state) ~= "table" then
+        self:_release_local_dodge()
+        return
+    end
+    -- A visible leaf with a positive alpha, or one our current lease already
+    -- holds at alpha 0, is active. Anything else is not a dodge source.
+    local active = state.visible == true
+        and (state.alpha > 0.0001 or held == true)
+    if not active then
+        self:_release_local_dodge()
+        return
+    end
+    local gauge = P._gauge
+    if not gauge or type(gauge.apply_dodge) ~= "function" then
+        self:_release_local_dodge()
+        return
+    end
+    -- Prefer the live captured ratio; otherwise derive one from the native leaf
+    -- color and fall back to a full owned bar for a confirmed active leaf.
+    local ratio = 1
+    local cr = local_dodge_data(P)
+    if cr ~= nil and finite(cr.ratio) and cr.ratio > 0 then
+        ratio = cr.ratio
+    elseif finite(state.ratio) and state.ratio > 0 then
+        ratio = state.ratio
+    elseif held and finite(binding.ratio) and binding.ratio > 0 then
+        ratio = binding.ratio
+    end
+    local apply_ok, applied, changed = pcall(gauge.apply_dodge, gauge, ratio)
+    if not apply_ok or applied ~= true then
+        self:_release_local_dodge()
+        return
+    end
+    if changed then
+        local verify_ok, verified = pcall(P.verify, P)
+        if not verify_ok or verified ~= true then
+            self:_release_local_dodge()
+            return
+        end
+    end
+    if not local_deck_owned_verified(P) then
+        self:_release_local_dodge()
+        return
+    end
+    if not binding then
+        binding = {
+            manager = mgr,
+            entry = entry,
+            entry_panel = entry_panel,
+            root_gen = self._generation,
+            player = player,
+            radial = radial,
+            leaves = leaves,
+            group_key = H5_LOCAL_DODGE_GROUP,
+            leased = false,
+            certified = false,
+        }
+        self._dodge_binding = binding
+    else
+        binding.manager = mgr
+        binding.entry = entry
+        binding.entry_panel = entry_panel
+        binding.root_gen = self._generation
+        binding.player = player
+        binding.radial = radial
+        binding.leaves = leaves
+    end
+    binding.ratio = ratio
+    -- Always reassert the lease: this readbacks the exact alpha 0 and fails
+    -- closed if a third party rewrote the native value.
+    self:_h5_acquire_group(H5_LOCAL_DODGE_GROUP, leaves, {
+        entry_panel = entry_panel,
+        manager = mgr,
+        root_gen = self._generation,
+    })
+    if not local_deck_binding_group_ok(self, H5_LOCAL_DODGE_GROUP, leaves, binding) then
+        self:_release_local_dodge()
+        return
+    end
+    if not local_deck_owned_verified(P) then
+        self:_release_local_dodge()
+        return
+    end
+    binding.leased = true
+    binding.certified = true
+end
+
+local function local_deck_post_priority(rt, t, key, binding)
+    if not binding or binding.leased ~= true then return end
+    local released = false
+    local function release()
+        if released then return end
+        released = true
+        if key == H5_LOCAL_MANIAC_GROUP then
+            rt:_release_local_maniac()
+        else
+            rt:_release_local_dodge()
+        end
+    end
+    local P = kyohud.hud.player
+    if not P or not P._root or not panel_alive(P._root) then
+        release()
+    else
+        local vs, visible = safe_call(P._root, "visible")
+        if vs ~= CALL_OK or visible ~= true then release() end
+    end
+    if not released then
+        local state = rt._h5_groups and rt._h5_groups[key]
+        if not state or state._release_pending == true
+            or state.property ~= "alpha" then
+            release()
+        end
+    end
+    if not released then
+        local leaves = binding.leaves
+        if type(leaves) ~= "table" or #leaves < 1 then
+            release()
+        else
+            for i = 1, #leaves do
+                local leaf = leaves[i]
+                local ap, parent = safe_call(leaf, "parent")
+                local aa, alpha = safe_call(leaf, "alpha")
+                if ap ~= CALL_OK or parent ~= binding.radial
+                    or aa ~= CALL_OK or not dr_near(alpha, 0, 0.0001) then
+                    release()
+                    break
+                end
+            end
+        end
+    end
+    if not released then
+        local alpha = _effective_alpha(P._root, {})
+        if _effective_visible(P._root, {}) ~= true
+            or alpha == nil or alpha <= 0 then
+            release()
+        end
+    end
+    if released and t ~= nil
+        and kyohud.settings.enable_hud_foundation == true then
+        rt:_apply_native_priority(t, true)
+    end
+end
+
+function RT:_local_maniac_post_priority(t)
+    local_deck_post_priority(self, t, H5_LOCAL_MANIAC_GROUP, self._maniac_binding)
+end
+
+function RT:_local_dodge_post_priority(t)
+    local_deck_post_priority(self, t, H5_LOCAL_DODGE_GROUP, self._dodge_binding)
+end
+
 function RT:_hacker_active_allowed(mgr, E)
     if kyohud.settings.enable_hud_foundation ~= true
         or kyohud.settings.enable_equipment ~= true then return false end
@@ -7558,6 +8082,8 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     self:_sync_delayed_replacement(self._manager)
     self:_sync_reserve_replacement(self._manager)
     self:_sync_copr_replacement(self._manager)
+    self:_sync_local_maniac()
+    self:_sync_local_dodge()
     local probe = self._residual_probe
     local timed = probe and not probe.done and probe.active
         and type(self._residual_stamp) == "function"
@@ -7577,6 +8103,8 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     self:_delayed_replacement_post_priority(t)
     self:_reserve_replacement_post_priority(t)
     self:_copr_replacement_post_priority(t)
+    self:_local_maniac_post_priority(t)
+    self:_local_dodge_post_priority(t)
     local hacker_post_start = timed and self:_residual_stamp() or nil
     self:_hacker_active_post_priority(t)
     if timed then self:_residual_record(active_phase, hacker_post_start) end
