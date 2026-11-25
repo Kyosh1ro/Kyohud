@@ -1,0 +1,1217 @@
+-- Preserve native bodies and receivers while mediating their exact leaf writes.
+local script = RequiredScript
+if script and script ~= "lib/managers/hud/hudteammate"
+    and script ~= "lib/managers/hudmanagerpd2" then return end
+kyohud = kyohud or {}
+Kyosh1roHUD = kyohud
+kyohud.hud = kyohud.hud or {}
+local H = kyohud.hud
+local S = H.perk_native_writes or {}
+H.perk_native_writes = S
+local unpack = unpack
+local function pack(...) return {n = select("#", ...), ...} end
+local function runtime()
+    local r = H.runtime
+    if r and type(r._perk_native_before) == "function" then return r end
+end
+local names = {
+    radial_info_meter = "maniac", radial_info_meter_bg = "maniac",
+    radial_custom = "dodge",
+    radial_absorb_shield_active = "absorption", radial_absorb_health_active = "absorption",
+}
+local setters = {set_color = true, set_alpha = true, set_visible = true}
+-- Bridge an engine-driven animate callback so every resume batch is released
+-- once before the native body runs and re-acquired before control returns to
+-- the renderer. The original callback keeps its own coroutine and arity.
+local function animate_leaf(entry, panel, kind, leaf, fn, ...)
+    local args = pack(...)
+    local callback = args[1]
+    if type(callback) ~= "function" then return fn(leaf, ...) end
+    local function bridged(o, ...)
+        local co = coroutine.create(callback)
+        local inner = pack(o, ...)
+        while true do
+            local rt = runtime()
+            local token = rt and rt._perk_batch_begin
+                and rt:_perk_batch_begin(entry, panel, kind) or nil
+            local result = pack(coroutine.resume(co, unpack(inner, 1, inner.n)))
+            if token and rt then rt:_perk_batch_end(token, result[1]) end
+            if not result[1] then error(result[2], 0) end
+            if coroutine.status(co) == "dead" then
+                return unpack(result, 2, result.n)
+            end
+            inner = pack(coroutine.yield(unpack(result, 2, result.n)))
+        end
+    end
+    local rest = {}
+    for i = 2, args.n do rest[i - 1] = args[i] end
+    return fn(leaf, bridged, unpack(rest, 1, args.n - 1))
+end
+local function panel_proxy(entry, panel)
+    local children = {}
+    return setmetatable({}, {__index = function(_, key)
+        if key == "child" then
+            return function(_, name)
+                local leaf = panel:child(name)
+                local kind = names[name]
+                if not leaf or not kind then return leaf end
+                local cached = children[name]
+                if cached and cached.leaf == leaf then return cached.proxy end
+                local methods = {}
+                local proxy = setmetatable({}, {__index = function(_, method)
+                    local fn = leaf[method]
+                    if type(fn) ~= "function" then return fn end
+                    if not methods[method] then
+                        methods[method] = function(_, ...)
+                            if method == "animate" then
+                                return animate_leaf(entry, panel, kind, leaf, fn, ...)
+                            end
+                            if not setters[method] then return fn(leaf, ...) end
+                            local rt = runtime()
+                            local token
+                            local stamp = rt and rt:_residual_stamp()
+                            if rt then
+                                token = rt:_perk_native_before(entry, panel, leaf, kind)
+                            end
+                            local result = pack(pcall(fn, leaf, ...))
+                            if token and rt then
+                                rt:_perk_native_after(token, result[1])
+                            end
+                            if stamp then rt:_residual_record("perk_native_write", stamp) end
+                            if not result[1] then error(result[2], 0) end
+                            return unpack(result, 2, result.n)
+                        end
+                    end
+                    return methods[method]
+                end})
+                children[name] = {leaf = leaf, proxy = proxy}
+                return proxy
+            end
+        end
+        local fn = panel[key]
+        if type(fn) == "function" then
+            return function(_, ...) return fn(panel, ...) end
+        end
+        return fn
+    end})
+end
+local function eligible(entry)
+    local rt = runtime()
+    local settings = kyohud.settings or {}
+    local mgr = rt and rt._manager
+    local slot = HUDManager and HUDManager.PLAYER_PANEL
+    return rt and rt._mounted and not rt._disabled and not rt._freeflight
+        and settings.enable_hud_foundation == true and settings.enable_player == true
+        and _G.IS_VR ~= true
+        and mgr and type(mgr._teammate_panels) == "table"
+        and mgr._teammate_panels[slot] == entry
+        and entry._radial_health_panel ~= nil
+end
+function S:install(class)
+    if type(class) ~= "table" then return end
+    self._installed = self._installed or setmetatable({}, {__mode = "k"})
+    local installed = self._installed[class] or {}
+    self._installed[class] = installed
+    local info = class.set_info_meter
+    if type(info) == "function" and not installed.info then
+        local function wrapped(entry, ...)
+            local panel = entry._radial_health_panel
+            if panel == nil then return info(entry, ...) end
+            local proxy = panel_proxy(entry, panel)
+            entry._radial_health_panel = proxy
+            local rt = runtime()
+            local token = rt and rt._perk_batch_begin
+                and rt:_perk_batch_begin(entry, panel, "maniac") or nil
+            local result = pack(pcall(info, entry, ...))
+            if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
+            if token and rt then rt:_perk_batch_end(token, result[1]) end
+            if not result[1] then error(result[2], 0) end
+            return unpack(result, 2, result.n)
+        end
+        installed.info = wrapped
+        class.set_info_meter = wrapped
+    end
+    local absorb = class._animate_update_absorb
+    if type(absorb) == "function" and not installed.absorb then
+        local function wrapped(entry, o, shield, health, variable, blink, ...)
+            if shield ~= "radial_absorb_shield_active"
+                or health ~= "radial_absorb_health_active" then
+                return absorb(entry, o, shield, health, variable, blink, ...)
+            end
+            -- No temporary field survives a yield. The original body retains its
+            -- captured leaf proxies, including after the warm-up yield.
+            local co = coroutine.create(absorb)
+            local args = pack(entry, o, shield, health, variable, blink, ...)
+            local real_panel, proxy
+            while true do
+                local panel = entry._radial_health_panel
+                if panel ~= nil then
+                    if real_panel ~= panel then
+                        real_panel = panel
+                        proxy = panel_proxy(entry, panel)
+                    end
+                    entry._radial_health_panel = proxy
+                end
+                local rt = runtime()
+                local token = rt and real_panel ~= nil and rt._perk_batch_begin
+                    and rt:_perk_batch_begin(entry, real_panel, "absorption") or nil
+                local result = pack(coroutine.resume(co, unpack(args, 1, args.n)))
+                if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
+                if token and rt then rt:_perk_batch_end(token, result[1]) end
+                if not result[1] then error(result[2], 0) end
+                if coroutine.status(co) == "dead" then
+                    return unpack(result, 2, result.n)
+                end
+                args = pack(coroutine.yield(unpack(result, 2, result.n)))
+            end
+        end
+        installed.absorb = wrapped
+        class._animate_update_absorb = wrapped
+    end
+end
+S:install(HUDTeammate)
+
+local GROUPS = {maniac = "local_p_maniac", absorption = "local_p_absorption", dodge = "local_p_dodge"}
+local LEAVES = {
+    maniac = {"radial_info_meter", "radial_info_meter_bg"},
+    absorption = {"radial_absorb_shield_active", "radial_absorb_health_active"},
+    dodge = {"radial_custom"},
+}
+local function read(obj, key, ...)
+    local ok, fn = pcall(function() return obj[key] end)
+    if not ok or type(fn) ~= "function" then return nil end
+    local success, value = pcall(fn, obj, ...)
+    if success then return value end
+end
+local function finite(v)
+    return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+local function snapshot(radial, kind)
+    local out = {}
+    for i, name in ipairs(LEAVES[kind]) do
+        local leaf = read(radial, "child", name)
+        if not leaf or read(leaf, "parent") ~= radial then return nil end
+        local alpha, visible = read(leaf, "alpha"), read(leaf, "visible")
+        local color = read(leaf, "color")
+        if not finite(alpha) or type(visible) ~= "boolean" or not color then return nil end
+        local ok, r, g, b, a = pcall(function() return color.r, color.g, color.b, color.a end)
+        if not ok or not finite(r) or not finite(g) or not finite(b) or not finite(a) then return nil end
+        out[i] = {leaf = leaf, alpha = alpha, visible = visible, r = r, g = g, b = b, a = a}
+    end
+    return out
+end
+local function same(a, b)
+    if not a or not b or #a ~= #b then return false end
+    for i, v in ipairs(a) do
+        local w = b[i]
+        if v.leaf ~= w.leaf or v.visible ~= w.visible then return false end
+        for _, k in ipairs({"alpha", "r", "g", "b", "a"}) do
+            if math.abs(v[k] - w[k]) > 0.00001 then return false end
+        end
+    end
+    return true
+end
+-- Drop the managed Maniac publication binding and the gauge's owned
+-- publication with it, so a stale applied source can never outlive the
+-- identity it was proven against.
+local function clear_maniac_publication(rt)
+    if rt._maniac_publication == nil then return end
+    rt._maniac_publication = nil
+    local gauge = H.player and H.player._gauge
+    if gauge and type(gauge.apply_info_meter) == "function" then
+        pcall(gauge.apply_info_meter, gauge, nil)
+    end
+end
+local function context(rt, entry, radial, kind)
+    if not eligible(entry) or rt ~= runtime() or entry._panel == nil then return nil end
+    local player = read(entry._panel, "child", "player")
+    if read(player, "child", "radial_health_panel") ~= radial then return nil end
+    rt._perk_native_records = rt._perk_native_records or {}
+    local rec = rt._perk_native_records[kind]
+    local leaves = {}
+    for i, name in ipairs(LEAVES[kind]) do leaves[i] = read(radial, "child", name) end
+    local same = rec ~= nil and type(rec.leaves) == "table" and #rec.leaves == #leaves
+    if same then
+        for i = 1, #leaves do
+            if rec.leaves[i] ~= leaves[i] then same = false; break end
+        end
+    end
+    local changed = not rec or rec.radial ~= radial or rec.generation ~= rt._generation
+        or rec.entry ~= entry or rec.manager ~= rt._manager
+        or not same
+    if changed then
+        if rec and not rt:_h5_release_group(GROUPS[kind]) then return nil end
+        if kind == "maniac" then clear_maniac_publication(rt) end
+        rec = {entry = entry, radial = radial, kind = kind, leaves = leaves,
+            generation = rt._generation, manager = rt._manager}
+        rt._perk_native_records[kind] = rec
+    end
+    return rec
+end
+local function invalidate(rt, rec)
+    rec.blocked = true
+    rec.pending = nil
+    rec.txn = nil
+    rec.stable = nil
+    rt:_h5_release_group(GROUPS[rec.kind])
+    if rec.kind == "maniac" then clear_maniac_publication(rt) end
+    local binding = rec.kind == "maniac" and rt._maniac_binding or nil
+    if rec.kind == "absorption" then binding = rt._absorption_binding end
+    if rec.kind == "dodge" then binding = rt._dodge_binding end
+    if binding then
+        binding.leased = false
+        binding.certified = false
+    end
+end
+local function ready(rt, rec)
+    if rec.blocked then return false end
+    local now = snapshot(rec.radial, rec.kind)
+    if not now then invalidate(rt, rec); return false end
+    local state = rt._h5_groups and rt._h5_groups[GROUPS[rec.kind]]
+    if state then
+        local nv = H.native_visibility
+        if state._release_pending or state.manager ~= rt._manager
+            or state.root_gen ~= rt._generation or state.entry_panel ~= rec.entry._panel
+            or #state.targets ~= #now then
+            invalidate(rt, rec); return false
+        end
+        for i, v in ipairs(now) do
+            if state.targets[i] ~= v.leaf or math.abs(v.alpha) > 0.00001 then
+                invalidate(rt, rec); return false
+            end
+        end
+        if not nv or nv:acquire(state.owner, state.generation, state.requests) ~= true then
+            invalidate(rt, rec); return false
+        end
+    elseif rec.pending and not same(rec.pending, now) then
+        invalidate(rt, rec); return false
+    end
+    return true
+end
+local function binding_for(rt, kind)
+    if kind == "maniac" then return rt._maniac_binding end
+    if kind == "absorption" then return rt._absorption_binding end
+    if kind == "dodge" then return rt._dodge_binding end
+end
+local function same_leaves(list, leaves)
+    if type(list) ~= "table" or type(leaves) ~= "table" or #list ~= #leaves then return false end
+    for i = 1, #leaves do
+        if list[i] ~= leaves[i] then return false end
+    end
+    return true
+end
+local function source_fresh(rt, rec)
+    local P = H.player
+    if not P or P._mounted ~= true or P._manager ~= rec.manager
+        or rt._manager ~= rec.manager then
+        return false
+    end
+    local gauge = P._gauge
+    if rec.kind == "maniac" then
+        local pm = managers and managers.player
+        if type(pm) ~= "table" then return false end
+        -- A real managed publication is the authoritative owned source. The
+        -- stamped binding must still match this exact record; otherwise the
+        -- possibly stale health-effects cache remains the unmanaged fallback.
+        local pub = gauge and gauge._info_meter_publication or nil
+        local stamp = rt._maniac_publication
+        if type(pub) == "table" and pub.known == true
+            and type(stamp) == "table" and stamp.manager == rec.manager
+            and stamp.entry == rec.entry and stamp.radial == rec.radial
+            and stamp.root_gen == rt._generation then
+            if not finite(pub.current) or pub.current < 0 then return false end
+            if not finite(pub.total) or pub.total < 0 then return false end
+            local current_ok, current = pcall(function()
+                return pm:get_local_cocaine_damage_absorption_ratio()
+            end)
+            local total_ok, total = pcall(function()
+                return pm:get_local_cocaine_damage_absorption_max_ratio()
+            end)
+            if not current_ok or not total_ok then return false end
+            if not finite(current) or current < 0 then return false end
+            if not finite(total) or total < 0 then return false end
+            if math.abs(current - pub.current) > 0.00001 then return false end
+            if math.abs(total - pub.total) > 0.00001 then return false end
+            return true
+        end
+        local effects = gauge and gauge._health_effects
+        if type(effects) ~= "table" then return false end
+        local im = effects.info_meter
+        if type(im) ~= "table" or im.known ~= true then return false end
+        if not finite(im.current) or im.current < 0 then return false end
+        if not finite(im.total) or im.total < 0 then return false end
+        local current_ok, current = pcall(function()
+            return pm:get_local_cocaine_damage_absorption_ratio()
+        end)
+        local total_ok, total = pcall(function()
+            return pm:get_local_cocaine_damage_absorption_max_ratio()
+        end)
+        if not current_ok or not total_ok then return false end
+        if not finite(current) or current < 0 then return false end
+        if not finite(total) or total < 0 then return false end
+        if math.abs(current - im.current) > 0.00001 then return false end
+        if math.abs(total - im.total) > 0.00001 then return false end
+        return true
+    end
+    local effects = gauge and gauge._health_effects
+    if type(effects) ~= "table" then return false end
+    if rec.kind == "absorption" then
+        local ab = effects.absorption
+        if type(ab) ~= "table" or ab.known ~= true then return false end
+        if not finite(ab.amount) or ab.amount < 0 then return false end
+        local amount_ok, amount = pcall(function()
+            return rec.entry._absorb_active_amount
+        end)
+        if not amount_ok then return false end
+        if not finite(amount) or amount < 0 then return false end
+        if math.abs(amount - ab.amount) > 0.00001 then return false end
+        return true
+    end
+    return false
+end
+-- A transaction is only started from an already certified exact source. This
+-- keeps the cached certificate honest: primitive identities, source binding and
+-- root generation are all re-checked here, never inferred from a bare boolean.
+local function stable_source(rt, rec)
+    local binding = binding_for(rt, rec.kind)
+    if type(binding) ~= "table" or binding.leased ~= true
+        or binding.certified ~= true then
+        return false
+    end
+    if binding.manager ~= rec.manager or binding.entry ~= rec.entry
+        or binding.radial ~= rec.radial or binding.entry_panel ~= rec.entry._panel
+        or binding.root_gen ~= rt._generation then
+        return false
+    end
+    return same_leaves(binding.leaves, rec.leaves)
+end
+local function clear_binding(rt, rec)
+    local binding = binding_for(rt, rec.kind)
+    if binding then
+        binding.leased = false
+        binding.certified = false
+    end
+end
+local function record_txn(rt, rec)
+    local stamp = rec._txn_stamp
+    if stamp then
+        rec._txn_stamp = nil
+        rt:_residual_record("perk_native_txn", stamp)
+    end
+end
+-- One validated release at the outer boundary, nested setters write directly.
+local function enter_txn(rt, rec, leaf)
+    if rec.blocked then return false end
+    if rec.txn then
+        local pending = rec.pending
+        if not pending then return false end
+        local found = false
+        for _, v in ipairs(pending) do
+            if v.leaf == leaf then found = true; break end
+        end
+        if not found then return false end
+        rec.txn = rec.txn + 1
+        return true
+    end
+    if not ready(rt, rec) then return false end
+    if not stable_source(rt, rec) then return false end
+    local values = snapshot(rec.radial, rec.kind)
+    if not values then invalidate(rt, rec); return false end
+    local found = false
+    for _, v in ipairs(values) do
+        if v.leaf == leaf then found = true; break end
+    end
+    if not found then return false end
+    -- Strict validation precedes release: an external write is never
+    -- laundered into a native publication by the next animation resume.
+    if not rt:_h5_release_group(GROUPS[rec.kind]) then
+        invalidate(rt, rec); return false
+    end
+    rec.pending = snapshot(rec.radial, rec.kind)
+    if not rec.pending then invalidate(rt, rec); return false end
+    rec.stable = stable_source(rt, rec)
+    clear_binding(rt, rec)
+    rec.txn = 1
+    rec._txn_stamp = rt:_residual_stamp()
+    if rec.kind == "dodge" then
+        rec._dodge_outcome = nil
+        rec._dodge_ratio = nil
+    end
+    if rec.kind == "maniac" then
+        rec._maniac_outcome = nil
+    end
+    return true
+end
+-- Immediate certified re-acquisition before control returns to the renderer.
+local function exit_txn(rt, rec, succeeded)
+    if type(rec) ~= "table" then return end
+    if not rec.txn then record_txn(rt, rec); return end
+    if not succeeded or rec.generation ~= rt._generation then
+        invalidate(rt, rec)
+        record_txn(rt, rec)
+        return
+    end
+    rec.txn = rec.txn - 1
+    if rec.txn > 0 then return end
+    rec.txn = nil
+    if rec.kind == "dodge" then
+        local outcome = rec._dodge_outcome
+        if outcome == "zero" or outcome == "fallback" then
+            if rt._h5_groups and rt._h5_groups[GROUPS.dodge] then
+                rt:_h5_release_group(GROUPS.dodge)
+            end
+            local binding = rt._dodge_binding
+            if binding then
+                binding.leased = false
+                binding.certified = false
+            end
+            if outcome == "fallback" then
+                local P = H.player
+                local gauge = P and P._gauge
+                if gauge and type(gauge.apply_dodge) == "function" then
+                    pcall(gauge.apply_dodge, gauge, nil)
+                end
+            end
+            rec.pending = nil
+            rec.stable = nil
+            rec._dodge_ratio = nil
+            record_txn(rt, rec)
+            return
+        end
+        if outcome ~= "ok" then
+            invalidate(rt, rec)
+            record_txn(rt, rec)
+            return
+        end
+    end
+    if rec.kind == "maniac" then
+        local outcome = rec._maniac_outcome
+        rec._maniac_outcome = nil
+        if outcome == "fallback" then
+            if rt._h5_groups and rt._h5_groups[GROUPS.maniac] then
+                rt:_h5_release_group(GROUPS.maniac)
+            end
+            local binding = rt._maniac_binding
+            if binding then
+                binding.leased = false
+                binding.certified = false
+            end
+            clear_maniac_publication(rt)
+            rec.pending = nil
+            rec.stable = nil
+            record_txn(rt, rec)
+            return
+        end
+    end
+    local now = snapshot(rec.radial, rec.kind)
+    if not now then
+        invalidate(rt, rec)
+        record_txn(rt, rec)
+        return
+    end
+    if rec.kind == "absorption" and not source_fresh(rt, rec) then
+        clear_binding(rt, rec)
+        rec.pending = nil
+        rec.stable = nil
+        record_txn(rt, rec)
+        return
+    end
+    local targets = {}
+    for i = 1, #now do targets[i] = now[i].leaf end
+    local P = H.player
+    if rec.kind == "absorption" then
+        local gauge = P and P._gauge
+        local stamp = rt:_residual_stamp()
+        local applied_ok, applied = false, false
+        if gauge and type(gauge.apply_absorption_pulse) == "function" then
+            applied_ok, applied = pcall(gauge.apply_absorption_pulse, gauge,
+                now[1].alpha, now[2].alpha)
+        end
+        if stamp then rt:_residual_record("perk_owned_apply", stamp) end
+        if not applied_ok or applied ~= true then
+            clear_binding(rt, rec)
+            rec.pending = nil
+            rec.stable = nil
+            record_txn(rt, rec)
+            return
+        end
+    end
+    local verify_ok, verify_value = false, nil
+    if P and type(P.verify_perk) == "function" then
+        local stamp = rt:_residual_stamp()
+        verify_ok, verify_value = pcall(P.verify_perk, P, rec.kind)
+        if stamp then rt:_residual_record("perk_owned_verify", stamp) end
+    end
+    if not verify_ok or verify_value ~= true then
+        clear_binding(rt, rec)
+        rec.pending = nil
+        rec.stable = nil
+        record_txn(rt, rec)
+        return
+    end
+    if rec.kind ~= "dodge" and not source_fresh(rt, rec) then
+        clear_binding(rt, rec)
+        rec.pending = nil
+        rec.stable = nil
+        record_txn(rt, rec)
+        return
+    end
+    rt:_h5_acquire_group(GROUPS[rec.kind], targets, {
+        manager = rec.manager, entry_panel = rec.entry._panel,
+        root_gen = rt._generation})
+    local state = rt._h5_groups and rt._h5_groups[GROUPS[rec.kind]]
+    if not state or state._release_pending then
+        invalidate(rt, rec)
+        record_txn(rt, rec)
+        return
+    end
+    local stable = rec.stable
+    if rec.kind == "dodge" then stable = true end
+    if stable then
+        local binding = binding_for(rt, rec.kind)
+        if rec.kind == "dodge" then
+            if not binding or binding.manager ~= rec.manager or binding.entry ~= rec.entry
+                or binding.radial ~= rec.radial
+                or binding.entry_panel ~= rec.entry._panel
+                or binding.root_gen ~= rt._generation
+                or not same_leaves(binding.leaves, targets) then
+                binding = {manager = rec.manager, entry = rec.entry,
+                    entry_panel = rec.entry._panel, radial = rec.radial,
+                    leaves = targets, group_key = GROUPS.dodge,
+                    root_gen = rt._generation, leased = false, certified = false}
+                rt._dodge_binding = binding
+            end
+        end
+        if binding and binding.manager == rec.manager and binding.entry == rec.entry
+            and binding.radial == rec.radial
+            and binding.entry_panel == rec.entry._panel
+            and binding.root_gen == rt._generation
+            and same_leaves(binding.leaves, targets) then
+            binding.leased = true
+            binding.certified = true
+            if rec.kind == "dodge" then binding.ratio = rec._dodge_ratio end
+        end
+    end
+    rec.pending = nil
+    rec.stable = nil
+    if rec.kind == "dodge" then rec._dodge_ratio = nil end
+    record_txn(rt, rec)
+end
+local function owned_verified(kind)
+    local rt = runtime()
+    return rt and rt:_perk_owned_verified(kind) == true
+end
+-- Drop the live single-use token and scrub every native/service/state/record
+-- reference the scratch may still hold. The scratch table itself stays reusable
+-- but is never itself the active token after this returns.
+local function clear_sync_receipt(rt)
+    rt._perk_sync_receipt = nil
+    local scratch = rt._perk_sync_scratch
+    if type(scratch) ~= "table" then return end
+    local records = scratch.records
+    if type(records) == "table" then
+        for i = #records, 1, -1 do records[i] = nil end
+    end
+    scratch.group_key = nil
+    scratch.state = nil
+    scratch.owner = nil
+    scratch.generation = nil
+    scratch.property = nil
+    scratch.entries = nil
+    scratch.count = nil
+end
+-- Prove that ready()'s strict nv:acquire just validated and holds this exact
+-- group, then hand the runtime a single-use receipt. The runtime only skips
+-- the redundant same-group nv:acquire while the canonical ledger still matches
+-- these captured records; otherwise it discards the receipt and re-runs the
+-- original strict acquisition. The receipt never outlives the synchronous sync
+-- stack and is cleared by the caller on every return path. The scratch and its
+-- records array are allocated once per runtime and repopulated in place so the
+-- steady path performs no receipt allocation.
+local function publish_sync_receipt(rt, group_key, state, property)
+    local nv = H.native_visibility
+    if not nv or type(nv._entries) ~= "table"
+        or type(nv._get_entry_index) ~= "function"
+        or type(nv._is_allowed) ~= "function" then
+        return false
+    end
+    local requests = state and state.requests
+    if type(requests) ~= "table" or #requests == 0 then return false end
+    local index = nv:_get_entry_index()
+    local by_property = index[property]
+    if not by_property then return false end
+    local scratch = rt._perk_sync_scratch
+    if type(scratch) ~= "table" then
+        scratch = {records = {}}
+        rt._perk_sync_scratch = scratch
+    end
+    local records = scratch.records
+    if type(records) ~= "table" then
+        records = {}
+        scratch.records = records
+    end
+    local filled = 0
+    for i, req in ipairs(requests) do
+        local obj = req.id
+        if req.property ~= property or not nv:_is_allowed(obj, property) then
+            clear_sync_receipt(rt)
+            return false
+        end
+        local record = by_property[obj]
+        if record == nil or record.object ~= obj or record.property ~= property
+            or record.owner ~= state.owner
+            or record.generation ~= state.generation
+            or record.applied_value ~= req.value
+            or nv._entries[index.positions[record]] ~= record then
+            clear_sync_receipt(rt)
+            return false
+        end
+        filled = i
+        records[i] = record
+    end
+    for i = filled + 1, #records do records[i] = nil end
+    scratch.group_key = group_key
+    scratch.state = state
+    scratch.owner = state.owner
+    scratch.generation = state.generation
+    scratch.property = property
+    scratch.entries = nv._entries
+    scratch.count = #nv._entries
+    rt._perk_sync_receipt = scratch
+    return true
+end
+local function managed_dodge_enabled(rt)
+    local settings = kyohud.settings or {}
+    return rt ~= nil and rt._mounted == true and not rt._disabled and not rt._freeflight
+        and settings.enable_hud_foundation == true and settings.enable_player == true
+        and _G.IS_VR ~= true
+end
+
+local function managed_maniac_enabled(rt)
+    local settings = kyohud.settings or {}
+    return rt ~= nil and rt._mounted == true and not rt._disabled and not rt._freeflight
+        and settings.enable_hud_foundation == true and settings.enable_player == true
+        and _G.IS_VR ~= true
+end
+-- Sticky source policy: an actual managed publication proved the authoritative
+-- actors channel for this exact dodge record. The marker is not a render
+-- certificate; it only forces later ordinary syncs to keep failing closed while
+-- that channel is temporarily missing or invalid. Identity changes create a
+-- fresh record and therefore a fresh policy.
+local function dodge_source_policy(rt)
+    if not managed_dodge_enabled(rt) then return false end
+    local slot = HUDManager and HUDManager.PLAYER_PANEL
+    local mgr = rt._manager
+    if slot == nil or not mgr or type(mgr._teammate_panels) ~= "table" then
+        return false
+    end
+    local entry = mgr._teammate_panels[slot]
+    local panel = type(entry) == "table" and entry._panel or nil
+    if panel == nil then return false end
+    local player = read(panel, "child", "player")
+    local radial = player and read(player, "child", "radial_health_panel") or nil
+    local rec = rt._perk_native_records and rt._perk_native_records.dodge
+    if not radial or type(rec) ~= "table" or rec.blocked
+        or rec._dodge_source_policy ~= true then
+        return false
+    end
+    if rec.entry ~= entry or rec.radial ~= radial
+        or rec.manager ~= rt._manager or rec.generation ~= rt._generation then
+        return false
+    end
+    local leaves = rec.leaves
+    return type(leaves) == "table" and leaves[1] ~= nil
+        and leaves[1] == read(radial, "child", "radial_custom")
+end
+-- Fresh detached copy of the real actors custom-radial channel. The source is
+-- read through the public getter on every managed boundary; the stale player
+-- gauge cache is never treated as a publication receipt.
+local function fresh_dodge_source()
+    local A = H.actors
+    local slot = HUDManager and HUDManager.PLAYER_PANEL
+    if type(A) ~= "table" or type(A.get_actor) ~= "function" or slot == nil then return nil end
+    local ok, actor = pcall(A.get_actor, A, slot)
+    if not ok or type(actor) ~= "table" then return nil end
+    local effects = actor.health_effects
+    local cr = type(effects) == "table" and effects.custom_radial or nil
+    if type(cr) ~= "table" or cr.known ~= true then return nil end
+    local current, total, ratio = cr.current, cr.total, cr.ratio
+    if not finite(current) or current < 0 then return nil end
+    if not finite(total) or total < 0 then return nil end
+    if not finite(ratio) or ratio < 0 or ratio > 1 then return nil end
+    if total > 0 then
+        local expected = current / total
+        if expected < 0 then expected = 0 elseif expected > 1 then expected = 1 end
+        if math.abs(ratio - expected) > 1e-6 then return nil end
+    elseif current > 0 then
+        return nil
+    end
+    return {known = true, current = current, total = total, ratio = ratio}
+end
+-- Fresh detached copy of the real actors info-meter channel. The capture is
+-- written by the registered actors PostHook that runs after the native
+-- teammate body inside the same manager relay call; the stale player gauge
+-- cache is never treated as a publication receipt.
+local function fresh_maniac_source(slot)
+    local A = H.actors
+    if type(A) ~= "table" or type(A.get_actor) ~= "function" or slot == nil then return nil end
+    local ok, actor = pcall(A.get_actor, A, slot)
+    if not ok or type(actor) ~= "table" then return nil end
+    local effects = actor.health_effects
+    local im = type(effects) == "table" and effects.info_meter or nil
+    if type(im) ~= "table" or im.known ~= true then return nil end
+    local current, total, max = im.current, im.total, im.max
+    if not finite(current) or current < 0 then return nil end
+    if not finite(total) or total < 0 then return nil end
+    if not finite(max) or max <= 0 then return nil end
+    return {known = true, current = current, total = total, max = max}
+end
+local function maniac_matches(fresh, data)
+    if type(fresh) ~= "table" or type(data) ~= "table" then return false end
+    if not finite(data.current) or data.current < 0 then return false end
+    if not finite(data.total) or data.total < 0 then return false end
+    if not finite(data.max) or data.max <= 0 then return false end
+    return math.abs(fresh.current - data.current) <= 0.00001
+        and math.abs(fresh.total - data.total) <= 0.00001
+        and math.abs(fresh.max - data.max) <= 0.00001
+end
+local function publication_ratio(data)
+    if type(data) ~= "table" then return nil end
+    local current, total = data.current, data.total
+    if not finite(current) or current < 0 then return nil end
+    if not finite(total) or total < 0 then return nil end
+    if total > 0 then
+        local ratio = current / total
+        if ratio < 0 then ratio = 0 elseif ratio > 1 then ratio = 1 end
+        return ratio
+    end
+    if current > 0 then return nil end
+    return 0
+end
+local function find_publication(...)
+    for i = 1, select("#", ...) do
+        local value = select(i, ...)
+        if type(value) == "table" and finite(value.current) and finite(value.total) then
+            return value
+        end
+    end
+end
+local function dodge_matches(fresh, ratio)
+    if type(fresh) ~= "table" or type(ratio) ~= "number" then return false end
+    return math.abs(fresh.ratio - ratio) <= 0.00001
+end
+local function dodge_payload_ok(radial, ratio, current)
+    local leaf = read(radial, "child", "radial_custom")
+    if not leaf then return false end
+    local visible = read(leaf, "visible")
+    local alpha = read(leaf, "alpha")
+    local color = read(leaf, "color")
+    if type(visible) ~= "boolean" or not finite(alpha) or not color then return false end
+    local ok, r = pcall(function() return color.r end)
+    if not ok or not finite(r) then return false end
+    if ratio <= 0 then
+        return visible == false and math.abs(r) <= 0.00001
+    end
+    if visible ~= true then return false end
+    if math.abs(r - ratio) <= 0.00001 then return true end
+    return finite(current) and math.abs(r - current) <= 0.00001
+end
+-- A manager publication body is the only place where the actors PostHook that
+-- captures the new ratio runs after the teammate setter. Mark that exact
+-- synchronous scope on the transaction token so the nested teammate call may
+-- mediate the new payload before the actors source reflects it. Outside this
+-- scope the teammate seam keeps requiring an already-fresh actors source.
+local function dodge_manager_enter(rec, entry, radial, rt)
+    if type(rec) ~= "table" then return nil end
+    local scope = rec._dodge_manager_scope
+    if type(scope) ~= "table" then
+        scope = {depth = 0}
+        rec._dodge_manager_scope = scope
+    end
+    if scope.depth == 0 then
+        scope.root_gen = rt._generation
+        scope.entry = entry
+        scope.radial = radial
+    end
+    scope.depth = scope.depth + 1
+    return scope
+end
+local function dodge_manager_leave(scope)
+    if type(scope) ~= "table" then return end
+    scope.depth = scope.depth - 1
+    if scope.depth <= 0 then
+        scope.depth = 0
+        scope.root_gen = nil
+        scope.entry = nil
+        scope.radial = nil
+    end
+end
+local function dodge_manager_scope_active(rt, entry)
+    local rec = rt and rt._perk_native_records and rt._perk_native_records.dodge
+    if type(rec) ~= "table" or rec.entry ~= entry then return false end
+    local scope = rec._dodge_manager_scope
+    if type(scope) ~= "table" or scope.depth <= 0 then return false end
+    return scope.root_gen == rt._generation and rec.manager == rt._manager
+end
+-- Direct HUDTeammate publication is mediated only when the actual actors
+-- channel already holds the exact publication value, or when the call is nested
+-- inside the exact validated manager publication for this entry/root. Otherwise
+-- the native body runs untouched; the seam never fabricates the missing capture.
+local function dodge_teammate_call(original, entry, ...)
+    local rt = runtime()
+    local panel = type(entry) == "table" and entry._radial_health_panel or nil
+    if not managed_dodge_enabled(rt) or panel == nil then
+        return original(entry, ...)
+    end
+    local data = find_publication(...)
+    local ratio = publication_ratio(data)
+    if ratio == nil then return original(entry, ...) end
+    if not dodge_manager_scope_active(rt, entry)
+        and not dodge_matches(fresh_dodge_source(), ratio) then
+        return original(entry, ...)
+    end
+    local rec = context(rt, entry, panel, "dodge")
+    if not rec then return original(entry, ...) end
+    local token = rt:_perk_batch_begin(entry, panel, "dodge")
+    if not token then return original(entry, ...) end
+    local outer = token.txn == 1
+    local proxy = panel_proxy(entry, panel)
+    entry._radial_health_panel = proxy
+    local result = pack(pcall(original, entry, ...))
+    if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
+    local ok = result[1]
+    if ok and outer then
+        local after = fresh_dodge_source()
+        local source_valid = dodge_matches(after, ratio)
+            and dodge_payload_ok(panel, ratio, data and data.current)
+        if source_valid then rec._dodge_source_policy = true end
+        if not (source_valid and rt:_perk_dodge_commit(token, after) == true) then
+            token._dodge_outcome = "fallback"
+        end
+    end
+    if not ok then token._dodge_outcome = "fallback" end
+    rt:_perk_batch_end(token, ok)
+    if not ok then error(result[2], 0) end
+    return unpack(result, 2, result.n)
+end
+-- Outer manager boundary: the original body includes the registered actors
+-- PostHook, so the actual capture is only read after the native publication and
+-- must match both the published argument and the resulting native payload.
+local function dodge_manager_call(rt, current, mgr, peer, data, ...)
+    local slot = HUDManager and HUDManager.PLAYER_PANEL
+    local effective_slot = peer or slot
+    if not managed_dodge_enabled(rt) or slot == nil or effective_slot ~= slot
+        or rt._manager ~= mgr then
+        return current(mgr, peer, data, ...)
+    end
+    local panels = mgr._teammate_panels
+    local entry = type(panels) == "table" and panels[effective_slot] or nil
+    local panel = type(entry) == "table" and entry._panel or nil
+    local player = panel and read(panel, "child", "player") or nil
+    local radial = player and read(player, "child", "radial_health_panel") or nil
+    local ratio = publication_ratio(data)
+    if not radial or ratio == nil then return current(mgr, peer, data, ...) end
+    local rec = context(rt, entry, radial, "dodge")
+    if not rec then return current(mgr, peer, data, ...) end
+    local token = rt:_perk_batch_begin(entry, radial, "dodge")
+    if not token then return current(mgr, peer, data, ...) end
+    local scope = dodge_manager_enter(token, entry, radial, rt)
+    local result = pack(pcall(current, mgr, peer, data, ...))
+    dodge_manager_leave(scope)
+    local ok = result[1]
+    local committed = false
+    if ok then
+        local fresh = fresh_dodge_source()
+        local source_valid = dodge_matches(fresh, ratio)
+            and dodge_payload_ok(radial, ratio, data.current)
+        -- The actual managed publication proved the authoritative channel,
+        -- including zero and failed owned-render fallbacks. Remember that policy
+        -- even when the render commit below does not succeed.
+        if source_valid then rec._dodge_source_policy = true end
+        if source_valid and rt:_perk_dodge_commit(token, fresh) == true then
+            committed = true
+        end
+    end
+    if not committed then token._dodge_outcome = "fallback" end
+    rt:_perk_batch_end(token, ok)
+    if not ok then error(result[2], 0) end
+    return unpack(result, 2, result.n)
+end
+local function install_manager(rt)
+    local class = HUDManager
+    if type(class) ~= "table" or type(class.set_teammate_custom_radial) ~= "function" then
+        return
+    end
+    S._manager_installed = S._manager_installed or setmetatable({}, {__mode = "k"})
+    local installed = S._manager_installed[class]
+    local current = class.set_teammate_custom_radial
+    if installed and (installed.current == current or installed.wrapped == current) then
+        return
+    end
+    local function wrapped(mgr, ...)
+        return dodge_manager_call(rt, current, mgr, ...)
+    end
+    S._manager_installed[class] = {current = current, wrapped = wrapped}
+    class.set_teammate_custom_radial = wrapped
+end
+-- Outer Maniac manager boundary: the original body includes the registered
+-- actors PostHook, so the actual info-meter capture is only readable after the
+-- native publication returns and must match the published argument exactly.
+local function maniac_manager_call(rt, current, mgr, peer, data, ...)
+    local slot = HUDManager and HUDManager.PLAYER_PANEL
+    local effective_slot = peer or slot
+    if not managed_maniac_enabled(rt) or slot == nil or effective_slot ~= slot
+        or rt._manager ~= mgr or type(data) ~= "table"
+        or not finite(data.current) or data.current < 0
+        or not finite(data.total) or data.total < 0
+        or not finite(data.max) or data.max <= 0 then
+        return current(mgr, peer, data, ...)
+    end
+    local panels = mgr._teammate_panels
+    local entry = type(panels) == "table" and panels[effective_slot] or nil
+    local panel = type(entry) == "table" and entry._panel or nil
+    local player = panel and read(panel, "child", "player") or nil
+    local radial = player and read(player, "child", "radial_health_panel") or nil
+    if not radial then return current(mgr, peer, data, ...) end
+    local rec = context(rt, entry, radial, "maniac")
+    if not rec then return current(mgr, peer, data, ...) end
+    local token = rt:_perk_batch_begin(entry, radial, "maniac")
+    if not token then
+        local result = pack(pcall(current, mgr, peer, data, ...))
+        if not result[1] then error(result[2], 0) end
+        local slot_now = HUDManager and HUDManager.PLAYER_PANEL
+        local panels_now = slot_now ~= nil and mgr._teammate_panels or nil
+        local entry_now = type(panels_now) == "table" and panels_now[slot_now] or nil
+        local panel_now = type(entry_now) == "table" and entry_now._panel or nil
+        local player_now = panel_now ~= nil and read(panel_now, "child", "player") or nil
+        local radial_now = player_now ~= nil
+            and read(player_now, "child", "radial_health_panel") or nil
+        local fresh = entry_now == entry and radial_now == radial
+            and fresh_maniac_source(slot_now) or nil
+        if fresh and maniac_matches(fresh, data) and type(rec) == "table" and not rec.blocked
+            and rec.entry == entry and rec.radial == radial and rec.manager == mgr
+            and rec.generation == rt._generation
+            and rt._perk_native_records ~= nil and rt._perk_native_records.maniac == rec
+            and type(rec.leaves) == "table" then
+            local values = snapshot(radial, "maniac")
+            if values and values[1].alpha == 1 and values[2].alpha == 1
+                and values[1].leaf == rec.leaves[1] and values[2].leaf == rec.leaves[2] then
+                local ratio = data.total / data.max
+                if ratio < 0 then ratio = 0 elseif ratio > 1 then ratio = 1 end
+                if finite(values[2].r) and math.abs(values[2].r - ratio) <= 0.00001
+                    and type(rt._perk_maniac_commit) == "function"
+                    and rt:_perk_maniac_commit(rec, fresh) == true then
+                    rt:_sync_local_maniac()
+                end
+            end
+        end
+        return unpack(result, 2, result.n)
+    end
+    local result = pack(pcall(current, mgr, peer, data, ...))
+    local ok = result[1]
+    if ok then
+        -- The registered actors PostHook ran inside current: the fresh capture
+        -- must reflect this exact publication, and only the certified commit
+        -- (publication apply + real capture refresh + targeted verify) lets
+        -- the transaction exit below re-mask the exact leaves before return.
+        local fresh = fresh_maniac_source(slot)
+        local committed = false
+        if maniac_matches(fresh, data)
+            and type(rt._perk_maniac_commit) == "function" then
+            committed = rt:_perk_maniac_commit(token, fresh) == true
+        end
+        if not committed then token._maniac_outcome = "fallback" end
+    end
+    rt:_perk_batch_end(token, ok)
+    if not ok then error(result[2], 0) end
+    return unpack(result, 2, result.n)
+end
+local function install_info_manager(rt)
+    local class = HUDManager
+    if type(class) ~= "table" or type(class.set_info_meter) ~= "function" then
+        return
+    end
+    S._info_manager_installed = S._info_manager_installed or setmetatable({}, {__mode = "k"})
+    local installed = S._info_manager_installed[class]
+    local current = class.set_info_meter
+    if installed and (installed.current == current or installed.wrapped == current) then
+        return
+    end
+    local function wrapped(mgr, ...)
+        return maniac_manager_call(rt, current, mgr, ...)
+    end
+    S._info_manager_installed[class] = {current = current, wrapped = wrapped}
+    class.set_info_meter = wrapped
+end
+local function install_manager_after_mount(rt)
+    if not rt then return end
+    if type(rt.mount) == "function" and rt._perk_mount_wrapper ~= true then
+        local mount = rt.mount
+        rt.mount = function(self, ...)
+            local result = pack(mount(self, ...))
+            install_manager(self)
+            install_info_manager(self)
+            return unpack(result, 1, result.n)
+        end
+        rt._perk_mount_wrapper = true
+    end
+    if rt._mounted then
+        install_manager(rt)
+        install_info_manager(rt)
+    end
+end
+function S:install_custom(class)
+    if type(class) ~= "table" then return end
+    local original = class.set_custom_radial
+    if type(original) ~= "function" then return end
+    self._custom_installed = self._custom_installed or setmetatable({}, {__mode = "k"})
+    local installed = self._custom_installed[class]
+    if installed and (installed.original == original or installed.wrapped == original) then
+        return
+    end
+    local function wrapped(entry, ...)
+        return dodge_teammate_call(original, entry, ...)
+    end
+    self._custom_installed[class] = {original = original, wrapped = wrapped}
+    class.set_custom_radial = wrapped
+end
+S:install_custom(HUDTeammate)
+function S:attach(rt)
+    if not rt then return end
+    install_manager_after_mount(rt)
+    if rt._sync_local_maniac == rt._perk_native_maniac_wrapper then return end
+    function rt:_release_local_absorption()
+        self:_h5_release_group(GROUPS.absorption)
+        self._absorption_binding = nil
+        local gauge = H.player and H.player._gauge
+        if gauge then
+            gauge._absorb_pulse_armor = nil
+            gauge._absorb_pulse_health = nil
+        end
+    end
+    function rt:_perk_native_before(entry, radial, leaf, kind)
+        local rec = context(self, entry, radial, kind)
+        if not rec then return nil end
+        if not enter_txn(self, rec, leaf) then return nil end
+        return rec
+    end
+    function rt:_perk_native_after(rec, succeeded)
+        exit_txn(self, rec, succeeded)
+    end
+    function rt:_perk_batch_begin(entry, radial, kind)
+        local rec = context(self, entry, radial, kind)
+        if not rec then return nil end
+        if not rec.leaves or not rec.leaves[1] then return nil end
+        if not enter_txn(self, rec, rec.leaves[1]) then return nil end
+        return rec
+    end
+    function rt:_perk_batch_end(rec, succeeded)
+        exit_txn(self, rec, succeeded)
+    end
+    function rt:_sync_local_absorption()
+        clear_sync_receipt(self)
+        local key = GROUPS.absorption
+        local mgr = self._manager
+        local entry = mgr and mgr._teammate_panels and mgr._teammate_panels[HUDManager.PLAYER_PANEL]
+        local player = entry and read(entry._panel, "child", "player")
+        local radial = player and read(player, "child", "radial_health_panel")
+        local rec = entry and radial and context(self, entry, radial, "absorption")
+        local P = H.player
+        local gauge = P and P._gauge
+        local effects = gauge and gauge._health_effects
+        local amount = effects and effects.absorption
+        if not rec or not P or P._mounted ~= true or P._manager ~= mgr
+            or not amount or amount.known ~= true or not finite(amount.amount)
+            or amount.amount < 0 or gauge._absorption_render_known ~= true
+            or gauge._absorption_render_amount ~= amount.amount
+            or not owned_verified("absorption") or not ready(self, rec) then
+            self:_release_local_absorption()
+            return
+        end
+        local values = snapshot(radial, "absorption")
+        if not values then self:_release_local_absorption(); return end
+        local targets = {values[1].leaf, values[2].leaf}
+        local held = self._h5_groups and self._h5_groups[key]
+        if held and not held._release_pending then
+            local publish_ok, published = pcall(publish_sync_receipt, self, key, held, "alpha")
+            if not publish_ok then
+                clear_sync_receipt(self)
+                error(published, 0)
+            end
+            if not published then clear_sync_receipt(self) end
+        end
+        local ok, err = pcall(self._h5_acquire_group, self, key, targets, {
+            manager = mgr, entry_panel = entry._panel, root_gen = self._generation})
+        clear_sync_receipt(self)
+        if not ok then error(err, 0) end
+        local state = self._h5_groups and self._h5_groups[key]
+        if state and not state._release_pending then
+            rec.pending = nil
+            self._absorption_binding = {manager = mgr, entry = entry,
+                entry_panel = entry._panel, radial = radial, leaves = targets,
+                root_gen = self._generation, leased = true, certified = true}
+        else
+            self._absorption_binding = nil
+        end
+    end
+    local sync = rt._sync_local_maniac
+    function rt:_sync_local_maniac(...)
+        if managed_maniac_enabled(self) then install_info_manager(self) end
+        local stamp = self:_residual_stamp()
+        local mgr = self._manager
+        local entry = mgr and mgr._teammate_panels and mgr._teammate_panels[HUDManager.PLAYER_PANEL]
+        local player = entry and read(entry._panel, "child", "player")
+        local radial = player and read(player, "child", "radial_health_panel")
+        local rec = entry and radial and context(self, entry, radial, "maniac")
+        if rec and not ready(self, rec) then
+            self:_release_local_maniac()
+        else
+            local held = rec and self._h5_groups and self._h5_groups[GROUPS.maniac]
+            if held and not held._release_pending then
+                local publish_ok, published = pcall(publish_sync_receipt, self, GROUPS.maniac, held, "alpha")
+                if not publish_ok then
+                    clear_sync_receipt(self)
+                    error(published, 0)
+                end
+                if not published then clear_sync_receipt(self) end
+            end
+            local ok, err = pcall(sync, self, ...)
+            clear_sync_receipt(self)
+            if not ok then error(err, 0) end
+            local state = self._h5_groups and self._h5_groups[GROUPS.maniac]
+            if rec and state and not state._release_pending then rec.pending = nil end
+        end
+        self:_sync_local_absorption()
+        if stamp then self:_residual_record("perk_native_sync", stamp) end
+    end
+    rt._perk_native_maniac_wrapper = rt._sync_local_maniac
+    local dodge_sync = rt._sync_local_dodge
+    if type(dodge_sync) == "function"
+        and rt._perk_native_dodge_wrapper ~= dodge_sync then
+        function rt:_sync_local_dodge(...)
+            local managed = managed_dodge_enabled(self)
+            if managed then install_manager(self) end
+            local rec = self._perk_native_records and self._perk_native_records.dodge
+            if rec and rec.blocked then
+                self:_release_local_dodge()
+                return
+            end
+            local stamp = self:_residual_stamp()
+            local fresh = managed and fresh_dodge_source() or nil
+            -- Once a real managed publication proved the authoritative channel,
+            -- an ordinary sync with a missing/invalid source must keep failing
+            -- closed on every pass instead of resurrecting the stale gauge cache.
+            -- Only an exact current entry/radial/root record consults the marker.
+            if managed and fresh == nil and dodge_source_policy(self) then
+                self:_release_local_dodge()
+                if stamp then self:_residual_record("perk_native_sync", stamp) end
+                return
+            end
+            local result = dodge_sync(self, fresh)
+            if stamp then self:_residual_record("perk_native_sync", stamp) end
+            return result
+        end
+        rt._perk_native_dodge_wrapper = rt._sync_local_dodge
+    end
+end
+S:attach(H.runtime)

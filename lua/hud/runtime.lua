@@ -166,6 +166,11 @@ function RT:_residual_load()
             crew = {count = 0, sum = 0, max = 0},
             harmony = {count = 0, sum = 0, max = 0},
             harmony_delayed_sync = {count = 0, sum = 0, max = 0},
+            perk_native_write = {count = 0, sum = 0, max = 0},
+            perk_native_sync = {count = 0, sum = 0, max = 0},
+            perk_native_txn = {count = 0, sum = 0, max = 0},
+            perk_owned_verify = {count = 0, sum = 0, max = 0},
+            perk_owned_apply = {count = 0, sum = 0, max = 0},
             harmony_priority = {count = 0, sum = 0, max = 0},
             harmony_delayed_post = {count = 0, sum = 0, max = 0},
             reserve = {count = 0, sum = 0, max = 0},
@@ -598,6 +603,7 @@ function RT:_residual_finish()
         .. "; harmony_delayed_sync/priority/delayed_post/duplicates nested under harmony but all callers count (overlaps possible); reserve aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; copr aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; hacker_active is nested-inclusive around the hacker-active event plus its pre-priority sync and post-priority checks for all callers and stays distinct from the separate harmony_priority checks; kingpin_active is nested-inclusive around the Kingpin activity event plus its pre-priority sync, post-priority checks and terminal/invalid branch for all callers, overlaps generic equipment phases, and is never summed with them; backdrop work unclassified residue; combat_draw outside runtime"
         .. "; equipment_collect/equipment_snapshot/equipment_present/equipment_verify are nested-inclusive overlapping equipment phases (snapshot and verify inside present, H5 certification verify, HUD transition callers included) and equipment_throttled counts equipment update throttle early returns; they overlap each other and the overall equipment bucket, so never sum them"
         .. "; player_capture/player_render/player_verify are nested inclusive overlapping player phases (render and verify nest under capture through the real player path) and player_native_acquire/crew_native_acquire time only the real _h5_acquire_group native acquisition for local_ prefixed and crew_ groups respectively, excluding coordination and target collection; never sum them"
+        .. "; perk_native_write remains the real intercepted native setter count; perk_native_txn counts outermost validated release+immediate reacquire transaction batches only, not nested setters; perk_owned_verify times only the fresh targeted player:verify_perk(kind) checks, nested under the perk native/sync scopes and never the whole-verifier calls; perk_owned_apply times alpha-only contour updates nested under native transactions, not full layout/render"
         .. "; kingpin_event_prepare/chain/priority/post/final/terminal are Kingpin event ONLY nested sub-phases counted solely inside the synchronous phase==kingpin_active seam plus its existing terminal/invalid branch; they exclude normal runtime/throttled phase detail (still in the old kingpin_active total), pre-seam native work, source qualification and GPU/GC and are never additive to module or kingpin_active totals; kingpin_event_priority/post/final are recorded only on non-stable events (first acquisition, new activation, re-acquired lease or released binding) and are legitimately zero on a stable continuation because the chain has just re-verified the held lease and the prepare has just certified the owned render, while the generic priority and the per-frame throttle verification still run every frame"
         .. "; kingpin_publication_total is nested-inclusive only around the native HUD set_player_ability_radial relay plus the nested set_teammate_ability_radial capture/seam it triggers; it excludes pre-call PlayerDamage work, later same-method PostHooks and outer wrappers; it is wall elapsed, not CPU or presented frames; overlapping inner scopes do not add"
         .. "; kingpin_publication_capture times only the two publication capture callbacks (_capture_activity and _capture_kingpin_activity), excluding the local rejection fallback, the pre-seam gate and the native setter/event seam; kingpin_throttle_full times the full throttled equipment update including render and all certification but not the equipment_throttled preamble; both are wall elapsed, not CPU or presented frames; publication includes capture/event and throttle includes verification/render; runtime/event scopes overlap and independent maxima must never be added or subtracted"
@@ -630,6 +636,8 @@ function RT:_residual_finish()
         .. "mission_title_sync %d %.3f %.3f; "
         .. "mission_layout %d %.3f %.3f; mission_verify %d %.3f %.3f; "
         .. "mission_labels_verify %d %.3f %.3f; "
+        .. "perk_native_write %d %.3f %.3f; perk_native_sync %d %.3f %.3f; "
+        .. "perk_native_txn %d %.3f %.3f; perk_owned_verify %d %.3f %.3f; perk_owned_apply %d %.3f %.3f; "
         .. "harmony_delayed_sync %d %.3f %.3f; harmony_priority %d %.3f %.3f; "
         .. "harmony_delayed_post %d %.3f %.3f; reserve %d %.3f %.3f; "
         .. "copr %d %.3f %.3f; hacker_active %d %.3f %.3f; "
@@ -685,6 +693,11 @@ function RT:_residual_finish()
         ph.mission_layout.count, ph.mission_layout.sum * 1000, ph.mission_layout.max * 1000,
         ph.mission_verify.count, ph.mission_verify.sum * 1000, ph.mission_verify.max * 1000,
         ph.mission_labels_verify.count, ph.mission_labels_verify.sum * 1000, ph.mission_labels_verify.max * 1000,
+        ph.perk_native_write.count, ph.perk_native_write.sum * 1000, ph.perk_native_write.max * 1000,
+        ph.perk_native_sync.count, ph.perk_native_sync.sum * 1000, ph.perk_native_sync.max * 1000,
+        ph.perk_native_txn.count, ph.perk_native_txn.sum * 1000, ph.perk_native_txn.max * 1000,
+        ph.perk_owned_verify.count, ph.perk_owned_verify.sum * 1000, ph.perk_owned_verify.max * 1000,
+        ph.perk_owned_apply.count, ph.perk_owned_apply.sum * 1000, ph.perk_owned_apply.max * 1000,
         ph.harmony_delayed_sync.count, ph.harmony_delayed_sync.sum * 1000, ph.harmony_delayed_sync.max * 1000,
         ph.harmony_priority.count, ph.harmony_priority.sum * 1000, ph.harmony_priority.max * 1000,
         ph.harmony_delayed_post.count, ph.harmony_delayed_post.sum * 1000, ph.harmony_delayed_post.max * 1000,
@@ -1472,7 +1485,12 @@ function RT:update(manager, t, dt)
         self:_coordinate_assault("update", t, dt)
         self:_residual_record("assault", phase_start)
         phase_start = self:_residual_stamp()
+        if self._stoic_trace_enabled == true then
+            pcall(self._maniac_diag_poll, self, false)
+            if self:_maniac_diag_live() then self._maniac_diag_phase = "player_render" end
+        end
         self:_coordinate_player("update", t, dt)
+        self._maniac_diag_phase = nil
         self:_residual_record("player", phase_start)
         phase_start = self:_residual_stamp()
         self:_coordinate_weapons("update", t, dt)
@@ -1997,6 +2015,7 @@ local function h5_child_index_set(parent, name, child)
 end
 
 function RT:_apply_native_priority_unprofiled(t, post_release)
+    if self._stoic_trace_enabled == true then pcall(self._maniac_diag_priority, self) end
     local trace = self._stoic_trace_enabled == true
         and (self._priority_trace_emitted or 0) < PRIORITY_TRACE_LIMIT
     local collect = trace and self._priority_trace_episode ~= true
@@ -3595,6 +3614,65 @@ local function h5_group_pending(nv, owner, generation)
     return false
 end
 
+-- Consume the seam's single-use sync receipt only while the canonical NV
+-- ledger still proves the exact lease ready() just validated. Any mismatch
+-- discards the receipt and the caller falls through to the original strict
+-- nv:acquire path, so a foreign alpha or owner change is never laundered.
+local function h5_consume_sync_receipt(rt, group_key, old, property, value, nv)
+    local receipt = rt._perk_sync_receipt
+    if receipt == nil then return false end
+    rt._perk_sync_receipt = nil
+    if type(receipt) ~= "table" then return false end
+    if group_key ~= H5_LOCAL_MANIAC_GROUP and group_key ~= "local_p_absorption" then
+        return false
+    end
+    if type(nv) ~= "table" or type(nv._entries) ~= "table"
+        or type(nv._get_entry_index) ~= "function"
+        or type(nv._read_value) ~= "function"
+        or type(nv._is_allowed) ~= "function" then
+        return false
+    end
+    if receipt.group_key ~= group_key or receipt.state ~= old
+        or receipt.owner ~= old.owner or receipt.generation ~= old.generation
+        or receipt.property ~= property then
+        return false
+    end
+    if receipt.entries ~= nv._entries or receipt.count ~= #nv._entries then
+        return false
+    end
+    local records = receipt.records
+    local requests = old.requests
+    if type(records) ~= "table" or type(requests) ~= "table"
+        or #records ~= #requests or #records == 0 then
+        return false
+    end
+    local index = nv:_get_entry_index()
+    local by_property = index[property]
+    if not by_property then return false end
+    for i, req in ipairs(requests) do
+        local leaf = req.id
+        if req.property ~= property or req.value ~= value then return false end
+        if not nv:_is_allowed(leaf, property) then return false end
+        -- Exact NV liveness policy: a successful alive() call must report true;
+        -- a missing or throwing alive() keeps NV's permissive fallback.
+        if type(alive) == "function" then
+            local alive_ok, is_alive = pcall(alive, leaf)
+            if alive_ok and is_alive ~= true then return false end
+        end
+        local actual, read_err = nv:_read_value(leaf, property)
+        if read_err or actual ~= value then return false end
+        local record = by_property[leaf]
+        if record == nil or record ~= records[i]
+            or record.object ~= leaf or record.property ~= property
+            or record.owner ~= old.owner or record.generation ~= old.generation
+            or record.applied_value ~= value then
+            return false
+        end
+        if nv._entries[index.positions[record]] ~= record then return false end
+    end
+    return true
+end
+
 function RT:_h5_release_group(group_key)
     local state = self._h5_groups and self._h5_groups[group_key]
     if not state then return true end
@@ -3657,6 +3735,9 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
         if same_source then
             if group_key == H5_FLASH_GROUP then old.flash_source = source_id end
             if not old._release_pending then
+                if h5_consume_sync_receipt(self, group_key, old, property, value, nv) then
+                    return
+                end
                 local ok = nv:acquire(old.owner, old.generation, old.requests)
                 if not ok then
                     self:_h5_release_group(group_key)
@@ -4648,6 +4729,17 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     -- Local deck groups are acquired by the dedicated Maniac/dodge syncs that
     -- run before the priority guard. Keep them leased exactly while their own
     -- certified bindings still hold the same targets; otherwise release.
+    local absorption_state = self._h5_groups and self._h5_groups["local_p_absorption"]
+    local absorption_binding = self._absorption_binding
+    if absorption_state and absorption_state._release_pending ~= true
+        and absorption_binding and absorption_binding.leased == true
+        and absorption_binding.certified == true
+        and absorption_state.manager == mgr
+        and absorption_state.root_gen == self._generation
+        and absorption_state.entry_panel == absorption_binding.entry_panel
+        and h5_same_targets(absorption_state.targets, absorption_binding.leaves) then
+        handled_keys["local_p_absorption"] = true
+    end
     local maniac_state = self._h5_groups and self._h5_groups[H5_LOCAL_MANIAC_GROUP]
     local maniac_binding = self._maniac_binding
     if maniac_state and maniac_state._release_pending ~= true and maniac_binding
@@ -4754,6 +4846,17 @@ function RT:_release_all_h5()
     -- drop their bindings so a later mount re-qualifies from fresh leaves.
     self._maniac_binding = nil
     self._dodge_binding = nil
+    self._absorption_binding = nil
+    self._perk_native_records = nil
+    self._maniac_publication = nil
+    local gauge = kyohud.hud.player and kyohud.hud.player._gauge
+    if gauge then
+        gauge._absorb_pulse_armor = nil
+        gauge._absorb_pulse_health = nil
+        if type(gauge.apply_info_meter) == "function" then
+            pcall(gauge.apply_info_meter, gauge, nil)
+        end
+    end
     self:_release_crew_perkdeck()
     if not self._h5_groups then
         local hacker_binding = self._hacker_active_binding
@@ -6554,6 +6657,111 @@ local function local_deck_binding_group_ok(rt, key, leaves, binding)
     return h5_same_targets(state.targets, leaves)
 end
 
+-- Temporary opt-in engine diagnostic. These fields are observation only, never
+-- render certificates. The reserved lifetime budget survives chunk reloads.
+if RT._stoic_trace_enabled == true then
+    RT._maniac_diag_emitted = RT._maniac_diag_emitted or 0
+    RT._maniac_diag_observed = RT._maniac_diag_observed or 0
+end
+
+function RT:_maniac_diag_live()
+    return self._stoic_trace_enabled == true and self._maniac_diag_active == true
+        and self._maniac_diag_done ~= true
+end
+
+-- Only exact local paths; no traversal of the native HUD population.
+local function maniac_diag_positive(self)
+    local P = kyohud.hud.player
+    if not P or P._mounted ~= true or P._manager ~= self._manager
+        or not kyohud.settings.enable_player or not self._mounted then return false end
+    local panels = self._manager and self._manager._teammate_panels
+    local entry = panels and panels[h5_player_slot()]
+    local player = entry and h5_child_verified(entry._panel, "player")
+    local radial = player and h5_child_verified(player, "radial_health_panel")
+    for i = 1, 2 do
+        local name = i == 1 and "radial_info_meter_bg" or "radial_info_meter"
+        local leaf = radial and h5_child_verified(radial, name)
+        if leaf then
+            local s, visible = safe_call(leaf, "visible")
+            local cs, c = safe_call(leaf, "color")
+            if s == CALL_OK and visible == true and cs == CALL_OK
+                and c and finite(c.r) and c.r > 0 then return true end
+        end
+    end
+    return false
+end
+
+function RT:_maniac_diag_poll(count_pass)
+    if self._stoic_trace_enabled ~= true or self._maniac_diag_done == true then return end
+    if self._maniac_diag_observed >= 120 then self._maniac_diag_done = true; return end
+    if self._maniac_diag_active ~= true then
+        local ok, positive = pcall(maniac_diag_positive, self)
+        if not ok or positive ~= true then return end
+        self._maniac_diag_active = true
+    end
+    if count_pass then
+        if self._maniac_diag_observed >= 120 then
+            self._maniac_diag_done = true
+            return
+        end
+        self._maniac_diag_observed = self._maniac_diag_observed + 1
+    end
+end
+
+local function maniac_diag_value(value)
+    local kind = type(value)
+    if kind == "string" then return value:gsub("%s", "_"):sub(1, 120) end
+    if kind == "number" or kind == "boolean" then return tostring(value) end
+    return kind == "nil" and "unknown" or kind
+end
+
+function RT:_maniac_diag_report(verifier, predicate, property, expected, actual, index, detail)
+    if not self:_maniac_diag_live() then return end
+    local phase = self._maniac_diag_phase or "pre_priority"
+    local line = "phase=" .. phase .. " kind=maniac verifier=" .. verifier
+        .. " predicate=" .. predicate .. " property=" .. tostring(property or "unknown")
+        .. " expected=" .. maniac_diag_value(expected) .. " actual=" .. maniac_diag_value(actual)
+        .. " index=" .. tostring(index or "unknown")
+    if detail then line = line .. " " .. detail end
+    local seen = self._maniac_diag_seen
+    if not seen then seen = {}; self._maniac_diag_seen = seen end
+    if seen[line] then return end
+    seen[line] = true
+    -- Snapshot once per new refusal, never on deduplicated steady failures.
+    -- Cache flags below describe observed data, NOT validated source proof.
+    local P = kyohud.hud.player
+    local _, root_visible = safe_call(P and P._root, "visible")
+    local _, root_alpha = safe_call(P and P._root, "alpha")
+    local g = P and P._gauge
+    local effects = g and g._health_effects
+    local im = type(effects) == "table" and effects.info_meter or nil
+    local pub = g and g._info_meter_publication
+    line = line .. " root_visible=" .. maniac_diag_value(root_visible)
+        .. " root_alpha=" .. maniac_diag_value(root_alpha)
+        .. " source_cache_known=" .. tostring(type(im) == "table" and im.known == true)
+        .. " publication_known=" .. tostring(type(pub) == "table" and pub.known == true)
+    self._maniac_diag_emitted = self._maniac_diag_emitted + 1
+    if phase == "sync" then self._maniac_diag_pending = true end
+    if type(log) == "function" then pcall(log, "[KyoHUD][ManiacDiag] " .. line) end
+    if self._maniac_diag_emitted >= 12 then self._maniac_diag_done = true end
+end
+
+function RT:_maniac_diag_priority()
+    if not self:_maniac_diag_live() or not self._maniac_diag_pending then return end
+    self._maniac_diag_pending = nil
+    local P = kyohud.hud.player
+    local root = P and P._root
+    local _, visible = safe_call(root, "visible")
+    local exposed = _effective_visible(root, {}) == true
+    local alpha = _effective_alpha(root, {})
+    exposed = exposed and alpha ~= nil and alpha > 0
+    local previous = self._maniac_diag_phase
+    self._maniac_diag_phase = "priority"
+    self:_maniac_diag_report("sync", "before_native_priority", "root_exposed", true, exposed, nil,
+        "root_visible=" .. tostring(visible) .. " root_exposed=" .. tostring(exposed))
+    self._maniac_diag_phase = previous
+end
+
 local function local_deck_root_exposed(P)
     if not P or not P._root or not panel_alive(P._root) then return false end
     local vs, visible = safe_call(P._root, "visible")
@@ -6565,9 +6773,43 @@ end
 
 -- Reuse the per-frame player certification when the main update already ran;
 -- event-driven backdrop passes without a fresh update fall back to one real
--- verifier call, never to a guess.
-local function local_deck_owned_verified(P)
-    if not local_deck_root_exposed(P) then return false end
+-- verifier call, never to a guess. A valid perk kind routes to that channel's
+-- fresh targeted verifier after the same root exposure eligibility; the caller
+-- flags are never promoted.
+local LOCAL_DECK_PERK_KINDS = {maniac = true, absorption = true, dodge = true}
+
+local function local_deck_owned_verified(P, kind)
+    if not local_deck_root_exposed(P) then
+        if kind == "maniac" and RT:_maniac_diag_live() then
+            -- Read only the failing owned ancestry, before priority can hide it.
+            local ancestor = P and P._root
+            for hop = 1, 32 do
+                local vs, visible = safe_call(ancestor, "visible")
+                local als, alpha = safe_call(ancestor, "alpha")
+                if vs ~= CALL_OK or visible ~= true or als ~= CALL_OK
+                    or not finite(alpha) or alpha <= 0 then
+                    RT:_maniac_diag_report("sync", "root_exposure", "visible_alpha",
+                        "true_positive", visible, hop, "ancestor_alpha=" .. tostring(alpha))
+                    break
+                end
+                local ps, parent = safe_call(ancestor, "parent")
+                if ps ~= CALL_OK or parent == nil then
+                    RT:_maniac_diag_report("sync", "root_exposure", "parent_chain", "exposed", ps, hop)
+                    break
+                end
+                ancestor = parent
+            end
+        end
+        return false
+    end
+    if kind ~= nil then
+        if LOCAL_DECK_PERK_KINDS[kind] ~= true then return false end
+        if type(P.verify_perk) ~= "function" then return false end
+        local stamp = RT:_residual_stamp()
+        local ok, verified = pcall(P.verify_perk, P, kind)
+        if stamp then RT:_residual_record("perk_owned_verify", stamp) end
+        return ok and verified == true
+    end
     if P._update_ran_now == true then
         return P._verify_ok_now == true and P._render_verified == true
     end
@@ -6576,19 +6818,96 @@ local function local_deck_owned_verified(P)
     return ok and verified == true
 end
 
-local function local_maniac_data(P)
+function RT:_perk_owned_verified(kind)
+    return local_deck_owned_verified(kyohud.hud.player, kind)
+end
+
+-- Fresh detached copy of a real actors info-meter capture, validated for the
+-- managed Maniac publication commit.
+local function local_maniac_fresh(fresh)
+    if type(fresh) ~= "table" or fresh.known ~= true then return nil end
+    local current, total, max = fresh.current, fresh.total, fresh.max
+    if not finite(current) or current < 0 then return nil end
+    if not finite(total) or total < 0 then return nil end
+    if not finite(max) or max <= 0 then return nil end
+    return {known = true, current = current, total = total, max = max}
+end
+
+-- The owned Maniac source: a real managed publication bound to the current
+-- manager/entry/radial/root generation wins over the possibly stale
+-- health-effects cache; the legacy cache remains only the unmanaged fallback.
+local function local_maniac_data(P, rt, entry, radial)
     local gauge = P and P._gauge
+    local pub = gauge and gauge._info_meter_publication or nil
+    if type(pub) == "table" and pub.known == true then
+        local stamp = rt and rt._maniac_publication or nil
+        if type(stamp) == "table" and stamp.manager == rt._manager
+            and stamp.root_gen == rt._generation
+            and stamp.entry == entry and stamp.radial == radial
+            and stamp.entry_panel == entry._panel then
+            if not finite(pub.current) or pub.current < 0 then
+                if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_invalid_publication", "current", "finite_valid", pub.current) end
+                return nil
+            end
+            if not finite(pub.total) or pub.total < 0 then
+                if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_invalid_publication", "total", "finite_valid", pub.total) end
+                return nil
+            end
+            if not finite(pub.max) or pub.max <= 0 then
+                if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_invalid_publication", "max", "finite_valid", pub.max) end
+                return nil
+            end
+            if pub.total <= 0 and pub.current <= 0 then
+                if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_inactive_publication", "current_total", "positive", 0) end
+                return nil
+            end
+            return pub
+        end
+    end
     local effects = gauge and gauge._health_effects
     local im = type(effects) == "table" and effects.info_meter or nil
-    if type(im) ~= "table" or im.known ~= true then return nil end
-    if not finite(im.current) or im.current < 0 then return nil end
-    if not finite(im.total) or im.total < 0 then return nil end
-    if not finite(im.max) or im.max <= 0 then return nil end
-    if im.total <= 0 and im.current <= 0 then return nil end
+    if type(im) ~= "table" or im.known ~= true then
+        if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_unknown", "known", true, type(im) == "table" and im.known) end
+        return nil
+    end
+    if not finite(im.current) or im.current < 0 then
+        if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_invalid_cache", "current", "finite_valid", im.current) end
+        return nil
+    end
+    if not finite(im.total) or im.total < 0 then
+        if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_invalid_cache", "total", "finite_valid", im.total) end
+        return nil
+    end
+    if not finite(im.max) or im.max <= 0 then
+        if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_invalid_cache", "max", "finite_valid", im.max) end
+        return nil
+    end
+    if im.total <= 0 and im.current <= 0 then
+        if rt:_maniac_diag_live() then rt:_maniac_diag_report("sync", "source_inactive_cache", "current_total", "positive", 0) end
+        return nil
+    end
     return im
 end
 
-local function local_dodge_data(P)
+local function local_dodge_fresh(fresh)
+    if type(fresh) ~= "table" or fresh.known ~= true then return nil end
+    local current, total, ratio = fresh.current, fresh.total, fresh.ratio
+    if not finite(current) or current < 0 then return nil end
+    if not finite(total) or total < 0 then return nil end
+    if not finite(ratio) or ratio < 0 or ratio > 1 then return nil end
+    if total > 0 then
+        local expected = current / total
+        if expected < 0 then expected = 0 elseif expected > 1 then expected = 1 end
+        if math.abs(ratio - expected) > 1e-6 then return nil end
+    elseif current > 0 then
+        return nil
+    end
+    return {known = true, current = current, total = total, ratio = ratio}
+end
+
+local function local_dodge_data(P, fresh)
+    local f = local_dodge_fresh(fresh)
+    if f then return f end
     local gauge = P and P._gauge
     local effects = gauge and gauge._health_effects
     local cr = type(effects) == "table" and effects.custom_radial or nil
@@ -6637,6 +6956,16 @@ function RT:_release_local_maniac()
     if not (self._h5_groups and self._h5_groups[H5_LOCAL_MANIAC_GROUP]) then
         self._maniac_binding = nil
     end
+    -- An actual source/identity release also drops the managed publication
+    -- binding and the gauge's owned publication, so a stale applied source can
+    -- never outlive the lease it was proven against.
+    if self._maniac_publication ~= nil then
+        self._maniac_publication = nil
+        local gauge = kyohud.hud.player and kyohud.hud.player._gauge
+        if gauge and type(gauge.apply_info_meter) == "function" then
+            pcall(gauge.apply_info_meter, gauge, nil)
+        end
+    end
 end
 
 function RT:_release_local_dodge()
@@ -6672,25 +7001,7 @@ function RT:_sync_local_maniac()
         or kyohud.settings.enable_hud_foundation ~= true
         or settings.enable_player ~= true or is_vr()
         or self._disabled or self._freeflight or not self._mounted then
-        self:_release_local_maniac()
-        return
-    end
-    local im = local_maniac_data(P)
-    if not im then
-        self:_release_local_maniac()
-        return
-    end
-    local gauge = P._gauge
-    local bg = gauge and gauge._info_meter_bg or nil
-    local fill = gauge and gauge._info_meter_fill or nil
-    if not bg or not panel_alive(bg) or not fill or not panel_alive(fill) then
-        self:_release_local_maniac()
-        return
-    end
-    local bs, bg_visible = safe_call(bg, "visible")
-    local fs, fill_visible = safe_call(fill, "visible")
-    if bs ~= CALL_OK or bg_visible ~= true
-        or fs ~= CALL_OK or fill_visible ~= true then
+        if self:_maniac_diag_live() then self:_maniac_diag_report("sync", "player_eligibility", "eligibility", true, false) end
         self:_release_local_maniac()
         return
     end
@@ -6698,12 +7009,43 @@ function RT:_sync_local_maniac()
     local entry = type(panels) == "table" and panels[h5_player_slot()] or nil
     local entry_panel = type(entry) == "table" and entry._panel or nil
     if not entry_panel or not panel_alive(entry_panel) then
+        if self:_maniac_diag_live() then self:_maniac_diag_report("sync", "native_entry", "eligibility", true, false) end
         self:_release_local_maniac()
         return
     end
     local player = h5_child_verified(entry_panel, "player")
     local radial = player and h5_child_verified(player, "radial_health_panel") or nil
     if not radial or not panel_alive(radial) then
+        if self:_maniac_diag_live() then self:_maniac_diag_report("sync", "native_radial", "eligibility", true, false) end
+        self:_release_local_maniac()
+        return
+    end
+    local gauge = P._gauge
+    local bg = gauge and gauge._info_meter_bg or nil
+    local fill = gauge and gauge._info_meter_fill or nil
+    if not bg or not panel_alive(bg) or not fill or not panel_alive(fill) then
+        if self:_maniac_diag_live() then self:_maniac_diag_report("sync", "owned_info_primitives", "eligibility", true, false) end
+        self:_release_local_maniac()
+        return
+    end
+    local bs, bg_visible = safe_call(bg, "visible")
+    local fs, fill_visible = safe_call(fill, "visible")
+    if bs ~= CALL_OK or bg_visible ~= true
+        or fs ~= CALL_OK or fill_visible ~= true then
+        if self:_maniac_diag_live() then
+            if bs ~= CALL_OK or bg_visible ~= true then
+                self:_maniac_diag_report("sync", "owned_info_visibility", "info_bg_visible", true, bg_visible)
+            else
+                self:_maniac_diag_report("sync", "owned_info_visibility", "info_fill_visible", true, fill_visible)
+            end
+        end
+        self:_release_local_maniac()
+        return
+    end
+    -- The publication binding needs the current entry/radial identity, so the
+    -- source read happens after the exact panel chain is resolved.
+    local im = local_maniac_data(P, self, entry, radial)
+    if not im then
         self:_release_local_maniac()
         return
     end
@@ -6713,10 +7055,11 @@ function RT:_sync_local_maniac()
     local rimbg = h5_child_verified(radial, "radial_info_meter_bg")
     if rimbg then leaves[#leaves + 1] = rimbg end
     if #leaves < 1 then
+        if self:_maniac_diag_live() then self:_maniac_diag_report("sync", "native_info_leaves", "eligibility", true, false) end
         self:_release_local_maniac()
         return
     end
-    if not local_deck_owned_verified(P) then
+    if not local_deck_owned_verified(P, "maniac") then
         self:_release_local_maniac()
         return
     end
@@ -6763,7 +7106,7 @@ function RT:_sync_local_maniac()
         self:_release_local_maniac()
         return
     end
-    if not local_deck_owned_verified(P) then
+    if not local_deck_owned_verified(P, "maniac") then
         self:_release_local_maniac()
         return
     end
@@ -6777,7 +7120,7 @@ end
 -- state, and only then leases the native leaf alpha 0. The lease is never gated
 -- on a previous gauge frame; any inactive/lost/held-mismatched leaf releases,
 -- hides the owned bar and restores the exact native alpha.
-function RT:_sync_local_dodge()
+function RT:_sync_local_dodge(fresh)
     local P = kyohud.hud.player
     local settings = kyohud.settings
     local mgr = self._manager
@@ -6837,10 +7180,24 @@ function RT:_sync_local_dodge()
         self:_release_local_dodge()
         return
     end
-    -- Prefer the live captured ratio; otherwise derive one from the native leaf
-    -- color and fall back to a full owned bar for a confirmed active leaf.
+    local fresh_data = local_dodge_fresh(fresh)
+    -- A validated fresh source is authoritative. An ordinary tick without one
+    -- must never overwrite the last authoritative publication with a stale gauge
+    -- cache; fail closed instead so the owned bar cannot resurrect a superseded
+    -- ratio after the real publication that replaced it.
+    if fresh_data == nil and gauge._dodge_fresh_authoritative == true then
+        self:_release_local_dodge()
+        return
+    end
+    -- Prefer the fresh managed channel; otherwise the live captured ratio. A
+    -- validated zero shader source releases the owned bar instead of falling
+    -- back to the last held ratio.
+    local cr = local_dodge_data(P, fresh)
+    if cr ~= nil and finite(cr.ratio) and cr.ratio <= 0 then
+        self:_release_local_dodge()
+        return
+    end
     local ratio = 1
-    local cr = local_dodge_data(P)
     if cr ~= nil and finite(cr.ratio) and cr.ratio > 0 then
         ratio = cr.ratio
     elseif finite(state.ratio) and state.ratio > 0 then
@@ -6848,7 +7205,8 @@ function RT:_sync_local_dodge()
     elseif held and finite(binding.ratio) and binding.ratio > 0 then
         ratio = binding.ratio
     end
-    local apply_ok, applied, changed = pcall(gauge.apply_dodge, gauge, ratio)
+    local apply_ok, applied, changed = pcall(gauge.apply_dodge, gauge, ratio,
+        fresh_data ~= nil)
     if not apply_ok or applied ~= true then
         self:_release_local_dodge()
         return
@@ -6860,7 +7218,7 @@ function RT:_sync_local_dodge()
             return
         end
     end
-    if not local_deck_owned_verified(P) then
+    if not local_deck_owned_verified(P, "dodge") then
         self:_release_local_dodge()
         return
     end
@@ -6899,12 +7257,76 @@ function RT:_sync_local_dodge()
         self:_release_local_dodge()
         return
     end
-    if not local_deck_owned_verified(P) then
+    if not local_deck_owned_verified(P, "dodge") then
         self:_release_local_dodge()
         return
     end
     binding.leased = true
     binding.certified = true
+end
+
+-- Managed publication commit: render and certify the owned bar from the fresh
+-- actors source only. Native acquisition stays in the seam transaction exit so
+-- the exact leaves are re-masked once, after this proof succeeds.
+function RT:_perk_dodge_commit(rec, fresh)
+    local P = kyohud.hud.player
+    if not P or type(rec) ~= "table" or rec.kind ~= "dodge" then return false end
+    if rec.generation ~= self._generation then return false end
+    local radial = rec.radial
+    if not radial or not panel_alive(radial) then return false end
+    local f = local_dodge_fresh(fresh)
+    if not f then return false end
+    local gauge = P._gauge
+    if not gauge or type(gauge.apply_dodge) ~= "function" then return false end
+    if f.ratio <= 0 then
+        pcall(gauge.apply_dodge, gauge, nil)
+        rec._dodge_outcome = "zero"
+        rec._dodge_ratio = nil
+        return true
+    end
+    local ok, applied = pcall(gauge.apply_dodge, gauge, f.ratio, true)
+    if not ok or applied ~= true then return false end
+    -- Re-prove the owned render from the real panel state on every positive
+    -- publication, even when the applied ratio is unchanged: a same-ratio event
+    -- may otherwise reuse a stale owned proof before the native leaves are
+    -- re-masked. The fresh targeted certifier is never cached; never assume it.
+    if not local_deck_owned_verified(P, "dodge") then return false end
+    rec._dodge_outcome = "ok"
+    rec._dodge_ratio = f.ratio
+    return true
+end
+
+-- Managed Maniac publication commit: apply the fresh actors capture as the
+-- owned info-meter publication bound to the committing entry/generation,
+-- refresh the real owned gauge through the real capture path so the gauge
+-- cache and the publication agree, then certify with the fresh targeted
+-- verifier. Native acquisition stays in the seam transaction exit so the
+-- exact leaves are re-masked once, after this proof succeeds. The gauge cache
+-- is never hand-written here and the publication is never a certificate.
+function RT:_perk_maniac_commit(rec, fresh)
+    local P = kyohud.hud.player
+    if not P or type(rec) ~= "table" or rec.kind ~= "maniac" then return false end
+    if rec.generation ~= self._generation then return false end
+    local radial = rec.radial
+    if not radial or not panel_alive(radial) then return false end
+    local f = local_maniac_fresh(fresh)
+    if not f then return false end
+    local gauge = P._gauge
+    if not gauge or type(gauge.apply_info_meter) ~= "function" then return false end
+    local ok, applied = pcall(gauge.apply_info_meter, gauge, f)
+    if not ok or applied ~= true then return false end
+    self._maniac_publication = {
+        manager = rec.manager,
+        entry = rec.entry,
+        entry_panel = rec.entry and rec.entry._panel or nil,
+        radial = radial,
+        root_gen = rec.generation,
+    }
+    if type(P._capture_and_render) == "function" then
+        local captured = pcall(P._capture_and_render, P, rec.manager)
+        if not captured then return false end
+    end
+    return local_deck_owned_verified(P, "maniac") == true
 end
 
 local function local_deck_post_priority(rt, t, key, binding)
@@ -6915,6 +7337,8 @@ local function local_deck_post_priority(rt, t, key, binding)
         released = true
         if key == H5_LOCAL_MANIAC_GROUP then
             rt:_release_local_maniac()
+        elseif key == "local_p_absorption" then
+            rt:_release_local_absorption()
         else
             rt:_release_local_dodge()
         end
@@ -6965,6 +7389,7 @@ end
 
 function RT:_local_maniac_post_priority(t)
     local_deck_post_priority(self, t, H5_LOCAL_MANIAC_GROUP, self._maniac_binding)
+    local_deck_post_priority(self, t, "local_p_absorption", self._absorption_binding)
 end
 
 function RT:_local_dodge_post_priority(t)
@@ -8079,6 +8504,11 @@ function RT:_sync_crew_perkdeck(mgr, t)
 end
 
 function RT:_sync_local_backdrop(t, crew_receipt)
+    local diag_previous_phase = self._maniac_diag_phase
+    if self._stoic_trace_enabled == true then
+        pcall(self._maniac_diag_poll, self, true)
+        if self:_maniac_diag_live() then self._maniac_diag_phase = "sync" end
+    end
     self:_sync_delayed_replacement(self._manager)
     self:_sync_reserve_replacement(self._manager)
     self:_sync_copr_replacement(self._manager)
@@ -8100,6 +8530,7 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     if timed then self:_residual_record(active_phase, hacker_start) end
     self:_sync_crew_perkdeck(self._manager, t)
     self:_apply_native_priority(t)
+    if self:_maniac_diag_live() then self._maniac_diag_phase = "post_priority" end
     self:_delayed_replacement_post_priority(t)
     self:_reserve_replacement_post_priority(t)
     self:_copr_replacement_post_priority(t)
@@ -8114,6 +8545,7 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     self._h5_coord_cache_pass = t ~= nil
     local certifications = self:_coordinate_h5_native_duplicates(crew_receipt)
     self._h5_coord_cache_pass = false
+    self._maniac_diag_phase = diag_previous_phase
     if t ~= nil then
         if self._last_backdrop_sync ~= nil and t >= self._last_backdrop_sync
             and (t - self._last_backdrop_sync) < BG_THROTTLE then

@@ -1,38 +1,308 @@
-"""LOCAL player Maniac (radial_info_meter) and dodge (radial_custom) port.
+"""LOCAL player Maniac (radial_info_meter), dodge (radial_custom) and absorption.
 
-RED-first contract for the two local decks still missing from the owned player
-HUD. The native teammate chain of the LOCAL player slot is built at the owned
-player rectangle with:
+RED-first contract for the local decks still missing from the owned player HUD.
+The native teammate chain of the LOCAL player slot is built at the owned player
+rectangle with:
 
   entry -> player -> radial_health_panel
       -> radial_info_meter       (Maniac hysteria, alpha .7)
       -> radial_info_meter_bg    (Maniac capacity,  alpha .5)
       -> radial_custom           (dodge ring,       alpha .8)
+      -> radial_absorb_shield_active / radial_absorb_health_active (hidden)
 
 The real runtime, player, actors, gauge, native_visibility and runtime chunks
 are loaded through ``test_hud_player._lua`` with the live local damage source
 from ``test_hud_player_delayed_replacement.SETUP``. The Maniac source is the
 genuine ``cocaine_stacking`` PlayerManager path read by actors; the dodge source
-is published through the real ``ACT:_on_custom_radial`` callback.
+is published through the real ``ACT:_on_custom_radial`` callback; absorption is
+published through the real ``HUDManager:set_absorb_active`` relay.
 
-Expected contract after the ordinary runtime update:
-
-* the owned gauge info meter (``P._gauge._info_meter_bg``/``_info_meter_fill``)
-  is visible and the whole player render certifies, showing the Maniac ratio;
-* the owned blue dodge indicator (``P._gauge._dodge_bg``/``_dodge_indicator``)
-  is visible and certifies;
-* the native radial_info_meter/radial_info_meter_bg/radial_custom leaves are
-  leased to alpha 0 by the local H5 groups while their native visibility is
-  untouched;
-* the native-priority guard no longer yields the LOCAL player block.
-
-Clearing both sources must hide the owned primitives, release the H5 groups and
-restore the exact original native alphas, then the same primitives reacquire.
+The native HUDTeammate class is a portable excerpt of
+``lib/managers/hud/hudteammate.lua`` (lines 2508-2615) plus the exact ``over``
+helper from ``core/lib/utils/coreevent.lua`` and the native
+``set_custom_radial`` body. ``HUDManager:set_teammate_custom_radial`` forwards to
+that body and then runs the real registered actors PostHook once through the
+shared Hooks double, mirroring the native relay without test-side repair. New native-write tests invoke the
+actual ``HUDTeammate:set_info_meter`` animation and the actual
+``_animate_update_absorb`` coroutine on the real teammate ``self``; they do not
+write native leaves directly and do not register synthetic production hooks.
+The proposed production seam ``lua/hud/perk_native_writes.lua`` must exist and
+is loaded literally when present; a missing seam fails an explicit assertion.
 """
 import unittest
+from pathlib import Path
 
 from test_hud_player import _lua
 from test_hud_player_delayed_replacement import SETUP
+
+ROOT = Path(__file__).resolve().parents[1]
+PERK_NATIVE_WRITES_PATH = ROOT / "lua" / "hud" / "perk_native_writes.lua"
+
+
+def _read(path):
+    return path.read_text(encoding="utf-8-sig") if path.is_file() else None
+
+
+def _load_perk_native_writes(lua, case, required):
+    source = _read(PERK_NATIVE_WRITES_PATH)
+    if source is None:
+        if required:
+            case.fail(
+                "RED: lua/hud/perk_native_writes.lua must provide the native "
+                "write seam for HUDTeammate:set_info_meter and _animate_update_absorb")
+        return False
+    lua.execute(source)
+    return True
+
+
+NATIVE_CLASS_FIXTURE = r'''
+-- Portable native excerpts. HUDTeammate:set_info_meter, _animate_update_absorb,
+-- animate_update_absorb_active and set_absorb_active are copied verbatim from
+-- Payday-2-LuaJIT-Complete lib/managers/hud/hudteammate.lua:2508-2615. over is
+-- copied verbatim from core/lib/utils/coreevent.lua:228-244. HUDManager relays
+-- are copied from lib/managers/hudmanagerpd2.lua:432-438. No test logic is
+-- inserted into these bodies; they receive the real teammate self.
+if not math.lerp then
+    function math.lerp(a, b, t) return a + (b - a) * t end
+end
+if not math.clamp then
+    function math.clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+end
+if not math.step then
+    function math.step(v, target, amount)
+        if target < v then return math.max(v - amount, target) end
+        return math.min(v + amount, target)
+    end
+end
+
+function over(seconds, f, fixed_dt)
+    local t = 0
+
+    while true do
+        local dt = coroutine.yield()
+
+        t = t + (fixed_dt and 0.03333333333333333 or dt)
+
+        if seconds <= t then
+            break
+        end
+
+        f(t / seconds, t)
+    end
+
+    f(1, seconds)
+end
+
+-- Compact native-shaped animation scheduler: panel:animate starts the coroutine
+-- immediately with no dt; _KY_step_animations(dt) is the explicit later frame
+-- resume. stop() only prevents further resumes, like the engine panel.
+local Panel = getmetatable(_G.panel_double)
+if type(Panel) ~= "table" then
+    error("panel_double must expose its Panel metatable")
+end
+_G._KY_ANIMS = {}
+_G._KY_ANIM_ERROR = nil
+
+local function resume_animation(rec, ...)
+    if rec.stopped or rec.done then return end
+    local ok, err = coroutine.resume(rec.co, ...)
+    if not ok then
+        rec.done = true
+        _G._KY_ANIM_ERROR = tostring(err)
+        return
+    end
+    if coroutine.status(rec.co) == "dead" then rec.done = true end
+end
+
+function Panel:animate(fn, ...)
+    if type(fn) ~= "function" then return end
+    local rec = {panel = self, co = coroutine.create(fn), args = {...},
+        stopped = false, done = false}
+    _G._KY_ANIMS[#_G._KY_ANIMS + 1] = rec
+    resume_animation(rec, self, unpack(rec.args))
+end
+
+function Panel:stop()
+    for _, rec in ipairs(_G._KY_ANIMS) do
+        if rec.panel == self then rec.stopped = true end
+    end
+end
+
+function Panel:set_rotation(r) self._rotation = r end
+function Panel:rotation() return self._rotation or 0 end
+
+function _KY_step_animations(dt)
+    for _, rec in ipairs(_G._KY_ANIMS) do
+        if not rec.stopped and not rec.done then
+            resume_animation(rec, dt)
+        end
+    end
+end
+
+-- The shared Hooks double only records callbacks. This wrapper runs the real
+-- registered PostHook once, after the native body, with the same receiver and
+-- positional arguments. The fixture never calls production callbacks by hand.
+_G._KY_DISPATCH_COUNTS = _G._KY_DISPATCH_COUNTS or {}
+local function _KY_install_post_dispatch(class, method)
+    local native = class[method]
+    if type(native) ~= "function" then return end
+    class[method] = function(self, ...)
+        local args = {n = select("#", ...), ...}
+        local r1, r2, r3, r4 = native(self, unpack(args, 1, args.n))
+        local ran = 0
+        for _, entry in ipairs(Hooks._all or {}) do
+            if entry.kind == "post" and entry.class == class
+                and entry.method == method then
+                entry.fn(self, unpack(args, 1, args.n))
+                ran = ran + 1
+            end
+        end
+        _G._KY_DISPATCH_COUNTS[method] = ran
+        return r1, r2, r3, r4
+    end
+end
+
+HUDTeammate = {}
+HUDTeammate.__index = HUDTeammate
+
+function HUDManager:set_info_meter(i, data)
+    self._teammate_panels[i or HUDManager.PLAYER_PANEL]:set_info_meter(data)
+end
+
+function HUDManager:set_absorb_active(i, absorb_amount)
+    self._teammate_panels[i or HUDManager.PLAYER_PANEL]:set_absorb_active(absorb_amount)
+end
+
+-- Native custom radial relay (hudmanagerpd2.lua): delegate to the teammate body
+-- and then let the real registered actors PostHook observe the publication.
+function HUDManager:set_teammate_custom_radial(i, data)
+    self._teammate_panels[i]:set_custom_radial(data)
+end
+
+_KY_install_post_dispatch(HUDManager, "set_teammate_custom_radial")
+
+-- The real actors chunk also registers KyohHUD_Actors_InfoMeter on
+-- HUDManager:set_info_meter in the HUD-manager context; dispatch that
+-- registered PostHook after the native body the same native-shaped way.
+_KY_install_post_dispatch(HUDManager, "set_info_meter")
+
+function HUDTeammate:_animate_update_absorb(o, radial_absorb_shield_name, radial_absorb_health_name, var_name, blink)
+    repeat
+        coroutine.yield()
+    until alive(self._panel) and self[var_name] and self._armor_data and self._health_data
+
+    local teammate_panel = self._panel:child("player")
+    local radial_health_panel = self._radial_health_panel
+    local radial_shield = radial_health_panel:child("radial_shield")
+    local radial_health = radial_health_panel:child("radial_health")
+    local radial_absorb_shield = radial_health_panel:child(radial_absorb_shield_name)
+    local radial_absorb_health = radial_health_panel:child(radial_absorb_health_name)
+    local radial_shield_rot = radial_shield:color().r
+    local radial_health_rot = radial_health:color().r
+
+    radial_absorb_shield:set_rotation((1 - radial_shield_rot) * 360)
+    radial_absorb_health:set_rotation((1 - radial_health_rot) * 360)
+
+    local current_absorb = 0
+    local current_shield, current_health
+    local step_speed = 1
+    local lerp_speed = 1
+    local dt, update_absorb
+    local t = 0
+
+    while alive(teammate_panel) do
+        dt = coroutine.yield()
+
+        if self[var_name] and self._armor_data and self._health_data then
+            update_absorb = false
+            current_shield = self._armor_data.current
+            current_health = self._health_data.current
+
+            if radial_shield:color().r ~= radial_shield_rot or radial_health:color().r ~= radial_health_rot then
+                radial_shield_rot = radial_shield:color().r
+                radial_health_rot = radial_health:color().r
+
+                radial_absorb_shield:set_rotation((1 - radial_shield_rot) * 360)
+                radial_absorb_health:set_rotation((1 - radial_health_rot) * 360)
+
+                update_absorb = true
+            end
+
+            if current_absorb ~= self[var_name] then
+                current_absorb = math.lerp(current_absorb, self[var_name], lerp_speed * dt)
+                current_absorb = math.step(current_absorb, self[var_name], step_speed * dt)
+                update_absorb = true
+            end
+
+            if blink then
+                t = (t + dt * 0.5) % 1
+
+                radial_absorb_shield:set_alpha(math.abs(math.sin(t * 180)) * 0.25 + 0.75)
+                radial_absorb_health:set_alpha(math.abs(math.sin(t * 180)) * 0.25 + 0.75)
+            end
+
+            if update_absorb and current_absorb > 0 then
+                local shield_ratio = current_shield == 0 and 0 or math.min(current_absorb / current_shield, 1)
+                local health_ratio = current_health == 0 and 0 or math.min((current_absorb - shield_ratio * current_shield) / current_health, 1)
+                local shield = math.clamp(shield_ratio * radial_shield_rot, 0, 1)
+                local health = math.clamp(health_ratio * radial_health_rot, 0, 1)
+
+                radial_absorb_shield:set_color(Color(1, shield, 1, 1))
+                radial_absorb_health:set_color(Color(1, health, 1, 1))
+                radial_absorb_shield:set_visible(shield > 0)
+                radial_absorb_health:set_visible(health > 0)
+            end
+        end
+    end
+end
+
+function HUDTeammate:animate_update_absorb_active(o)
+    self:_animate_update_absorb(o, "radial_absorb_shield_active", "radial_absorb_health_active", "_absorb_active_amount", true)
+end
+
+function HUDTeammate:set_absorb_active(absorb_amount)
+    self._absorb_active_amount = absorb_amount
+
+    if self._main_player then
+        managers.network:session():send_to_peers("sync_damage_absorption_hud", self._absorb_active_amount)
+    end
+end
+
+function HUDTeammate:set_custom_radial(data)
+    local radial_health_panel = self._radial_health_panel
+    local radial_custom = radial_health_panel:child("radial_custom")
+    local red = data.current / data.total
+    radial_custom:set_color(Color(1, red, 1, 1))
+    radial_custom:set_visible(red > 0)
+end
+
+function HUDTeammate:set_info_meter(data)
+    local teammate_panel = self._panel:child("player")
+    local radial_health_panel = self._radial_health_panel
+    local radial_info_meter = radial_health_panel:child("radial_info_meter")
+    local radial_info_meter_bg = radial_health_panel:child("radial_info_meter_bg")
+    local red = math.clamp(data.total / data.max, 0, 1)
+
+    radial_info_meter_bg:set_color(Color(1, red, 1, 1))
+    radial_info_meter_bg:set_visible(red > 0)
+    radial_info_meter_bg:set_rotation(red * 360)
+
+    local red = math.clamp(data.current / data.max, 0, 1)
+
+    radial_info_meter:stop()
+    radial_info_meter:animate(function(o)
+        local s = radial_info_meter:color().r
+        local e = red
+
+        over(0.2, function(p)
+            local c = math.lerp(s, e, p)
+
+            radial_info_meter:set_color(Color(1, c, 1, 1))
+            radial_info_meter:set_visible(c > 0)
+        end)
+    end)
+end
+'''
 
 
 PRELIM = r'''
@@ -42,6 +312,7 @@ local ACT = kyohud.hud.actors
 local mgr = managers.hud
 local PP = HUDManager.PLAYER_PANEL
 local cd = _KY_test_damage
+local HUDTeammate = _G.HUDTeammate
 
 local function near(a, b, eps)
     if type(a) ~= "number" or type(b) ~= "number" then return a == b end
@@ -77,6 +348,16 @@ local function build_local_chain()
     radial:set_visible(true)
     radial:set_alpha(1)
 
+    local radial_shield = radial:bitmap({name = "radial_shield"})
+    radial_shield:set_shape(0, 0, pw, ph)
+    radial_shield:set_visible(true)
+    radial_shield:set_color(Color(1, 0.7, 0, 0))
+
+    local radial_health = radial:bitmap({name = "radial_health"})
+    radial_health:set_shape(0, 0, pw, ph)
+    radial_health:set_visible(true)
+    radial_health:set_color(Color(1, 0.6, 0, 0))
+
     local rim = radial:bitmap({name = "radial_info_meter"})
     rim:set_shape(0, 0, pw, ph)
     rim:set_visible(true)
@@ -95,17 +376,50 @@ local function build_local_chain()
     custom:set_color(Color(1, 0.7, 1, 1))
     custom:set_alpha(0.8)
 
+    local absorb_shield = radial:bitmap({name = "radial_absorb_shield_active"})
+    absorb_shield:set_shape(0, 0, pw, ph)
+    absorb_shield:set_color(Color(1, 0, 0, 0))
+    absorb_shield:set_visible(false)
+
+    local absorb_health = radial:bitmap({name = "radial_absorb_health_active"})
+    absorb_health:set_shape(0, 0, pw, ph)
+    absorb_health:set_color(Color(1, 0, 0, 0))
+    absorb_health:set_visible(false)
+
     local entry_state = mgr._teammate_panels[PP] or {}
     entry_state._peer_id = nil
     entry_state._ai = false
     entry_state._panel = entry
     entry_state._special_equipment = entry_state._special_equipment or {}
+    entry_state._radial_health_panel = radial
+    entry_state._health_data = {current = cd._health, total = cd._health_max}
+    entry_state._armor_data = {current = cd._armor, total = cd._armor_max}
+    entry_state._main_player = false
+    entry_state._absorb_active_amount = 0
+    setmetatable(entry_state, HUDTeammate)
     mgr._teammate_panels[PP] = entry_state
 
     return {
         entry = entry, player = player, radial = radial,
-        rim = rim, rimbg = rimbg, custom = custom, pw = pw, ph = ph,
+        rim = rim, rimbg = rimbg, custom = custom,
+        radial_shield = radial_shield, radial_health = radial_health,
+        absorb_shield = absorb_shield, absorb_health = absorb_health,
+        teammate = entry_state, pw = pw, ph = ph,
     }
+end
+
+local function leaf_leased(leaf)
+    local groups = RT._h5_groups
+    if type(groups) ~= "table" then return false end
+    for _, state in pairs(groups) do
+        if type(state) == "table" and state.property == "alpha"
+            and type(state.targets) == "table" then
+            for i = 1, #state.targets do
+                if state.targets[i] == leaf then return true end
+            end
+        end
+    end
+    return false
 end
 
 local function mount_positive()
@@ -249,6 +563,119 @@ _recover_maniac_visible = P._gauge._info_meter_fill:visible() == true
 _recover_dodge_visible = P._gauge._dodge_indicator:visible() == true
 '''
 
+INFO_METER_NATIVE_DISPATCH = r'''
+local chain = mount_positive()
+
+RT:update(mgr, 1.0, 0.1)
+_info_initial_player_visible = P._root ~= nil and P._root:visible() == true
+_info_initial_player_verified = P:verify() == true
+_info_initial_rim_alpha = chain.rim:alpha()
+_info_initial_rimbg_alpha = chain.rimbg:alpha()
+_info_initial_rim_leased = leaf_leased(chain.rim)
+_info_initial_rimbg_leased = leaf_leased(chain.rimbg)
+
+-- PlayerManager publishes through the native HUDManager relay, which calls the
+-- actual HUDTeammate:set_info_meter on this exact teammate self. The background
+-- write is synchronous; the foreground write happens in the native over(0.2)
+-- animation closure and is resumed here with explicit later dt frames.
+mgr:set_info_meter(PP, {current = 0.6, total = 0.8, max = 1})
+_KY_step_animations(0.1)
+_KY_step_animations(0.1)
+RT:update(mgr, 1.1, 0.1)
+
+_info_native_player_visible = P._root ~= nil and P._root:visible() == true
+_info_native_player_verified = P:verify() == true
+_info_rim_alpha = chain.rim:alpha()
+_info_rimbg_alpha = chain.rimbg:alpha()
+_info_rim_leased = leaf_leased(chain.rim)
+_info_rimbg_leased = leaf_leased(chain.rimbg)
+_info_maniac_leased = RT._maniac_binding ~= nil
+    and RT._maniac_binding.leased == true
+    and RT._maniac_binding.certified == true
+_info_anim_error = _KY_ANIM_ERROR
+
+-- A second native dispatch must stay bracketed the same way.
+mgr:set_info_meter(PP, {current = 0.6, total = 0.8, max = 1})
+_KY_step_animations(0.1)
+_KY_step_animations(0.1)
+RT:update(mgr, 1.2, 0.1)
+
+_info_second_player_visible = P._root ~= nil and P._root:visible() == true
+_info_second_rim_alpha = chain.rim:alpha()
+_info_second_rimbg_alpha = chain.rimbg:alpha()
+_info_second_rim_leased = leaf_leased(chain.rim)
+_info_second_rimbg_leased = leaf_leased(chain.rimbg)
+'''
+
+ABSORB_NATIVE_ANIMATION = r'''
+local chain = mount_positive()
+managers.player.damage_absorption = function() return 5 end
+
+RT:update(mgr, 1.0, 0.1)
+_absorb_initial_player_visible = P._root ~= nil and P._root:visible() == true
+_absorb_initial_player_verified = P:verify() == true
+local gauge = P._gauge
+_absorb_owned_visible = gauge ~= nil and gauge._absorb_armor ~= nil
+    and gauge._absorb_armor:visible() == true
+
+-- Native creation starts this animation on radial_absorb_health_active. Start
+-- the same coroutine with the real method and the real teammate self; the first
+-- resume is immediate (warmup), the later resumes are explicit dt frames.
+chain.absorb_health:animate(function(o)
+    chain.teammate:animate_update_absorb_active(o)
+end)
+
+mgr:set_absorb_active(PP, 5)
+_KY_step_animations(0.016)
+_KY_step_animations(0.05)
+RT:update(mgr, 1.1, 0.1)
+
+_absorb_exact_shield = chain.radial:child("radial_absorb_shield_active") == chain.absorb_shield
+_absorb_exact_health = chain.radial:child("radial_absorb_health_active") == chain.absorb_health
+_absorb_player_visible = P._root ~= nil and P._root:visible() == true
+_absorb_player_verified = P:verify() == true
+_absorb_shield_alpha = chain.absorb_shield:alpha()
+_absorb_health_alpha = chain.absorb_health:alpha()
+_absorb_shield_leased = leaf_leased(chain.absorb_shield)
+_absorb_health_leased = leaf_leased(chain.absorb_health)
+_absorb_anim_error = _KY_ANIM_ERROR
+
+-- Later blink resumes must keep the same exact replacement.
+_KY_step_animations(0.05)
+_KY_step_animations(0.05)
+RT:update(mgr, 1.2, 0.1)
+
+_absorb_blink_player_visible = P._root ~= nil and P._root:visible() == true
+_absorb_blink_shield_alpha = chain.absorb_shield:alpha()
+_absorb_blink_health_alpha = chain.absorb_health:alpha()
+_absorb_blink_shield_leased = leaf_leased(chain.absorb_shield)
+_absorb_blink_health_leased = leaf_leased(chain.absorb_health)
+_absorb_blink_anim_error = _KY_ANIM_ERROR
+'''
+
+EXTERNAL_INFO_METER_WRITE = r'''
+local chain = mount_positive()
+
+RT:update(mgr, 1.0, 0.1)
+_external_initial_player_visible = P._root ~= nil and P._root:visible() == true
+_external_initial_rimbg_alpha = chain.rimbg:alpha()
+
+-- This is an unbracketed native-leaf write, not a HUDTeammate call. It must
+-- stay fail-closed: the strict lease is released, the foreign alpha is left
+-- untouched, and the priority guard hides the owned block.
+chain.rimbg:set_color(Color(1, 0.8, 1, 1))
+chain.rimbg:set_visible(true)
+RT:update(mgr, 1.1, 0.1)
+
+_external_player_visible = P._root ~= nil and P._root:visible() == true
+_external_rimbg_alpha = chain.rimbg:alpha()
+_external_rimbg_visible = chain.rimbg:visible()
+_external_rim_alpha = chain.rim:alpha()
+_external_rimbg_leased = leaf_leased(chain.rimbg)
+_external_maniac_group_gone = (RT._h5_groups == nil)
+    or (RT._h5_groups["local_p_maniac"] == nil)
+'''
+
 
 class LocalManiacDodgePortTests(unittest.TestCase):
     def test_local_maniac_and_dodge_render_lease_and_stop_the_guard(self):
@@ -257,6 +684,7 @@ class LocalManiacDodgePortTests(unittest.TestCase):
         if not ok:
             return
 
+        lua.execute(NATIVE_CLASS_FIXTURE)
         lua.execute(PRELIM + POSITIVE)
         g = lua.globals()
 
@@ -343,6 +771,7 @@ class LocalManiacDodgePortTests(unittest.TestCase):
         if not ok:
             return
 
+        lua.execute(NATIVE_CLASS_FIXTURE)
         lua.execute(PRELIM + RELEASE)
         g = lua.globals()
 
@@ -398,6 +827,129 @@ class LocalManiacDodgePortTests(unittest.TestCase):
                       "recovery must show the owned Maniac meter again")
         self.assertIs(bool(g._recover_dodge_visible), True,
                       "recovery must show the owned dodge indicator again")
+
+    def test_native_info_meter_dispatch_keeps_maniac_lease(self):
+        lua, ok = _lua(setup=SETUP)
+        self.assertTrue(ok, "lua/hud/player.lua must exist")
+        if not ok:
+            return
+
+        lua.execute(NATIVE_CLASS_FIXTURE)
+        _load_perk_native_writes(lua, self, required=True)
+        lua.execute(PRELIM + INFO_METER_NATIVE_DISPATCH)
+        g = lua.globals()
+
+        self.assertIs(bool(g._info_initial_player_visible), True,
+                      "positive precondition: owned player visible before native dispatch")
+        self.assertIs(bool(g._info_initial_player_verified), True,
+                      "positive precondition: owned player certifies before native dispatch")
+        self.assertAlmostEqual(float(g._info_initial_rim_alpha), 0.0, places=4,
+                               msg="positive precondition: radial_info_meter is leased")
+        self.assertAlmostEqual(float(g._info_initial_rimbg_alpha), 0.0, places=4,
+                               msg="positive precondition: radial_info_meter_bg is leased")
+        self.assertIs(bool(g._info_initial_rim_leased), True)
+        self.assertIs(bool(g._info_initial_rimbg_leased), True)
+
+        self.assertIs(bool(g._info_native_player_visible), True,
+                      "native HUDTeammate:set_info_meter background and over(0.2) "
+                      "foreground writes must not hide the owned player")
+        self.assertIs(bool(g._info_native_player_verified), True,
+                      "owned player must certify after the native set_info_meter animation")
+        self.assertAlmostEqual(float(g._info_rim_alpha), 0.0, places=4,
+                               msg="native dispatcher writes must leave radial_info_meter leased")
+        self.assertAlmostEqual(float(g._info_rimbg_alpha), 0.0, places=4,
+                               msg="native dispatcher writes must leave radial_info_meter_bg leased")
+        self.assertIs(bool(g._info_rim_leased), True,
+                      "radial_info_meter must stay in an exact local lease")
+        self.assertIs(bool(g._info_rimbg_leased), True,
+                      "radial_info_meter_bg must stay in an exact local lease")
+        self.assertIs(bool(g._info_maniac_leased), True,
+                      "the Maniac binding must stay leased and certified")
+        self.assertIsNone(g._info_anim_error,
+                          "native animation and seam must not raise Lua errors")
+
+        self.assertIs(bool(g._info_second_player_visible), True,
+                      "a second native dispatch must not hide the owned player")
+        self.assertAlmostEqual(float(g._info_second_rim_alpha), 0.0, places=4)
+        self.assertAlmostEqual(float(g._info_second_rimbg_alpha), 0.0, places=4)
+        self.assertIs(bool(g._info_second_rim_leased), True)
+        self.assertIs(bool(g._info_second_rimbg_leased), True)
+
+    def test_native_absorb_animation_keeps_local_replacement(self):
+        lua, ok = _lua(setup=SETUP)
+        self.assertTrue(ok, "lua/hud/player.lua must exist")
+        if not ok:
+            return
+
+        lua.execute(NATIVE_CLASS_FIXTURE)
+        _load_perk_native_writes(lua, self, required=True)
+        lua.execute(PRELIM + ABSORB_NATIVE_ANIMATION)
+        g = lua.globals()
+
+        self.assertIs(bool(g._absorb_initial_player_visible), True,
+                      "positive precondition: owned player visible before absorption")
+        self.assertIs(bool(g._absorb_initial_player_verified), True,
+                      "positive precondition: owned player certifies before absorption")
+        self.assertIs(bool(g._absorb_owned_visible), True,
+                      "positive precondition: owned gauge renders the absorption amount")
+
+        self.assertIs(bool(g._absorb_exact_shield), True,
+                      "the native absorb shield must stay the exact radial child")
+        self.assertIs(bool(g._absorb_exact_health), True,
+                      "the native absorb health leaf must stay the exact radial child")
+        self.assertIs(bool(g._absorb_player_visible), True,
+                      "native _animate_update_absorb resumes must not hide the owned player")
+        self.assertIs(bool(g._absorb_player_verified), True,
+                      "the owned player including the absorb replacement must certify")
+        self.assertAlmostEqual(float(g._absorb_shield_alpha), 0.0, places=4,
+                               msg="radial_absorb_shield_active must be leased to alpha 0")
+        self.assertAlmostEqual(float(g._absorb_health_alpha), 0.0, places=4,
+                               msg="radial_absorb_health_active must be leased to alpha 0")
+        self.assertIs(bool(g._absorb_shield_leased), True,
+                      "radial_absorb_shield_active must stay in an exact local lease")
+        self.assertIs(bool(g._absorb_health_leased), True,
+                      "radial_absorb_health_active must stay in an exact local lease")
+        self.assertIsNone(g._absorb_anim_error,
+                          "native absorption coroutine and seam must not raise Lua errors")
+
+        self.assertIs(bool(g._absorb_blink_player_visible), True,
+                      "later native blink resumes must not hide the owned player")
+        self.assertAlmostEqual(float(g._absorb_blink_shield_alpha), 0.0, places=4)
+        self.assertAlmostEqual(float(g._absorb_blink_health_alpha), 0.0, places=4)
+        self.assertIs(bool(g._absorb_blink_shield_leased), True)
+        self.assertIs(bool(g._absorb_blink_health_leased), True)
+        self.assertIsNone(g._absorb_blink_anim_error,
+                          "later native absorption resumes must not raise Lua errors")
+
+    def test_unbracketed_external_info_meter_write_stays_fail_closed(self):
+        lua, ok = _lua(setup=SETUP)
+        self.assertTrue(ok, "lua/hud/player.lua must exist")
+        if not ok:
+            return
+
+        lua.execute(NATIVE_CLASS_FIXTURE)
+        _load_perk_native_writes(lua, self, required=False)
+        lua.execute(PRELIM + EXTERNAL_INFO_METER_WRITE)
+        g = lua.globals()
+
+        self.assertIs(bool(g._external_initial_player_visible), True,
+                      "positive precondition: owned player visible before external write")
+        self.assertAlmostEqual(float(g._external_initial_rimbg_alpha), 0.0, places=4,
+                               msg="positive precondition: radial_info_meter_bg is leased")
+
+        self.assertIs(bool(g._external_player_visible), False,
+                      "an unbracketed external leaf write must keep the priority guard "
+                      "fail-closed instead of being mistaken for a native dispatch")
+        self.assertAlmostEqual(float(g._external_rimbg_alpha), 1.0, places=4,
+                               msg="the external native value must be preserved, not overwritten")
+        self.assertIs(bool(g._external_rimbg_visible), True,
+                      "the external native visibility must be preserved")
+        self.assertAlmostEqual(float(g._external_rim_alpha), 0.7, places=4,
+                               msg="releasing the group must restore the untouched sibling alpha")
+        self.assertIs(bool(g._external_rimbg_leased), False,
+                      "the conflicting external write must release the exact lease")
+        self.assertIs(bool(g._external_maniac_group_gone), True,
+                      "the Maniac group must be released, not silently reacquired")
 
 
 if __name__ == "__main__":

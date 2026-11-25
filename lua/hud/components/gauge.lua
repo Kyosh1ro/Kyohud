@@ -31,6 +31,17 @@ local INK_NUMERIC_BG = Color(1, .03, .035, .043)
 local INK_NUMERIC_FRAME = Color(1, 0.35, 0.38, 0.42)
 local GEOMETRY_KEYS = {"x", "y", "w", "h"}
 local RGB_KEYS = {"r", "g", "b"}
+local OUTLINE_EDGES = {"top", "bottom", "left", "right"}
+
+-- Diagnostic-only side channel; no reads, formatting or retained primitive
+-- references when the reserved capture is disabled or complete.
+local function maniac_diag(verifier, predicate, property, expected, actual, index)
+    local rt = kyohud.hud.runtime
+    if rt and rt._stoic_trace_enabled == true and rt._maniac_diag_active == true
+        and rt._maniac_diag_done ~= true then
+        pcall(rt._maniac_diag_report, rt, verifier, predicate, property, expected, actual, index)
+    end
+end
 
 local function safe_get(fn)
     local ok, val = pcall(fn)
@@ -43,6 +54,17 @@ local function isfinite(v)
     if v ~= v then return false end
     if v == math.huge or v == -math.huge then return false end
     return true
+end
+
+local function maniac_diag_fit(verifier, d, tw, th, index)
+    local rt = kyohud.hud.runtime
+    if not rt or not rt:_maniac_diag_live() then return end
+    -- Use the actual rejected measurements, including height-only failures.
+    local property, expected, actual = "text_height", d.h + 0.5, th
+    if not isfinite(tw) or tw < 0 or tw > d.w + 0.5 then
+        property, expected, actual = "text_width", d.w + 0.5, tw
+    end
+    maniac_diag(verifier, "text_fit", property, expected, actual, index)
 end
 
 local function clamp01(v)
@@ -165,6 +187,7 @@ function M.new(parent, name)
     self._copr_seg_w = { 0, 0, 0, 0 }
     self._dodge_override = nil
     self._dodge_hidden = false
+    self._dodge_fresh_authoritative = false
     self._rendered_dodge_ratio = nil
 
     local ok = pcall(function()
@@ -196,13 +219,31 @@ function M.new(parent, name)
             self._delayed_health[i] = dh
         end
 
-        -- Absorption overlays: thin cyan lower stripes, independent from debt.
+        -- Absorption overlays: cyan prefixes, independent from debt. Each
+        -- preserved strip is the TOP edge of a four-sided owned contour drawn
+        -- from the left; the outline primitives are allocated once here.
         self._absorb_health = {}
+        self._absorb_health_outline = {}
         for i = 1, 4 do
             local ah = self.health_fill:rect({ name = name .. "_habs" .. i, layer = 3 })
             ah:set_visible(false)
             pcall(function() ah:set_color(INK_ABSORB) end)
             self._absorb_health[i] = ah
+            local edges = {}
+            for _, edge in ipairs(OUTLINE_EDGES) do
+                if edge == "top" then
+                    edges[edge] = ah
+                else
+                    local ep = self.health_fill:rect({
+                        name = name .. "_habs" .. i .. "_" .. edge,
+                        layer = 3,
+                    })
+                    ep:set_visible(false)
+                    pcall(function() ep:set_color(INK_ABSORB) end)
+                    edges[edge] = ep
+                end
+            end
+            self._absorb_health_outline[i] = edges
         end
 
         -- Custom progress stripes: retained top magenta bands whose prefix
@@ -240,10 +281,23 @@ function M.new(parent, name)
         self._delayed_armor:set_visible(false)
         pcall(function() self._delayed_armor:set_color(INK_DEBT) end)
 
-        -- Absorption overlay on the armor track: a thin lower cyan stripe.
+        -- Absorption overlay on the armor track: a cyan prefix contour. The
+        -- preserved primitive is the TOP edge; the other three edges are
+        -- allocated once alongside it.
         self._absorb_armor = self.root:rect({ name = name .. "_aabs", layer = 2 })
         self._absorb_armor:set_visible(false)
         pcall(function() self._absorb_armor:set_color(INK_ABSORB) end)
+        self._absorb_armor_outline = {}
+        for _, edge in ipairs(OUTLINE_EDGES) do
+            if edge == "top" then
+                self._absorb_armor_outline[edge] = self._absorb_armor
+            else
+                local ep = self.root:rect({ name = name .. "_aabs_" .. edge, layer = 2 })
+                ep:set_visible(false)
+                pcall(function() ep:set_color(INK_ABSORB) end)
+                self._absorb_armor_outline[edge] = ep
+            end
+        end
 
         self.armor_text = self.root:text({ name = name .. "_atxt", font = FONT, align = "center", vertical = "center" })
         self.armor_text:set_visible(true)
@@ -413,6 +467,36 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
         -- Do not certify a guessed numeric fit if the native measure failed.
         return math.max(nominal, #text * fs * 0.6)
     end
+    -- Shared four-sided absorption contour. The prefix box is LEFT-anchored;
+    -- the four strokes stay INSIDE it at min(2*e, width, height) and are
+    -- certified through the ordinary place path. A missing owned edge fails
+    -- closed instead of being silently skipped.
+    local function place_outline(outline, ox, oy, ow, oh, layer, visible, alpha)
+        local stroke = 0
+        if isfinite(ow) and isfinite(oh) and ow > 0 and oh > 0 then
+            stroke = math.min(2 * e, ow, oh)
+        end
+        if not isfinite(stroke) or stroke < 0 then stroke = 0 end
+        if type(outline) ~= "table" then
+            self._render_ok = false
+            self._primitive_lost = true
+            return stroke
+        end
+        local top, bottom = outline.top, outline.bottom
+        local left, right = outline.left, outline.right
+        if not (top and bottom and left and right) then
+            self._render_ok = false
+            self._primitive_lost = true
+            return stroke
+        end
+        place(top, ox, oy, ow, stroke, INK_ABSORB, nil, nil, layer, alpha, visible)
+        place(bottom, ox, oy + oh - stroke, ow, stroke,
+            INK_ABSORB, nil, nil, layer, alpha, visible)
+        place(left, ox, oy, stroke, oh, INK_ABSORB, nil, nil, layer, alpha, visible)
+        place(right, ox + ow - stroke, oy, stroke, oh,
+            INK_ABSORB, nil, nil, layer, alpha, visible)
+        return stroke
+    end
     local hfs, afs = 24 * e, 24 * e
     local hw = number_width(self.health_text, ht, hfs, 40 * e)
     local aw = number_width(self.armor_text, at, afs, 40 * e)
@@ -422,9 +506,14 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     local bw = self._w - 28 * e - hw - aw - 24 * e
     if bw <= 16 * e then self._render_ok = false; return end
     -- Cocaine info meter: total/max is the capacity track, current/max the
-    -- consumed fill. Unknown or non-finite inputs hide both instead of
-    -- inventing ratios; a zero current still keeps the known capacity visible.
-    local im = health_effects and health_effects.info_meter
+    -- consumed fill. An explicit manager publication applied through
+    -- apply_info_meter wins over the possibly stale health-effects snapshot so
+    -- a later _layout does not revert it. Unknown or non-finite inputs hide
+    -- both instead of inventing ratios; a zero current still keeps the known
+    -- capacity visible.
+    local publication = self._info_meter_publication
+    local im = publication ~= nil and publication
+        or (health_effects and health_effects.info_meter)
     local im_bg_w, im_fill_w = 0, 0
     local show_im = false
     if im ~= nil and im.known == true
@@ -465,15 +554,22 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
         armor_absorb, health_absorb, armor_absorb_total = split_effect_amount(health, armor, ab.amount)
     end
     local absorb_ok = armor_absorb ~= nil
+    self._absorption_render_known = absorb_ok
+    self._absorption_render_amount = absorb_ok and ab.amount or nil
     local show_armor_absorb = absorb_ok and armor_absorb > 0
-    local armor_absorb_x, armor_absorb_w = bx, 0
+    -- Absorption is a LEFT-anchored prefix inside the native armor box. The
+    -- amount is already clipped to current armor by split_effect_amount and is
+    -- normalized against the armor total; the box stays 26*e high at bx/by.
+    local armor_absorb_w = 0
     if show_armor_absorb then
-        armor_absorb_w = bw * math.min(clamp01(armor_absorb / armor_absorb_total), ar)
-        armor_absorb_x = bx + bw * ar - armor_absorb_w
+        armor_absorb_w = bw * clamp01(armor_absorb / armor_absorb_total)
     end
     local show_health_absorb = absorb_ok and health_absorb > 0
-    local absorb_hi = hr
-    local absorb_lo = show_health_absorb and (hr - health_absorb / health.total) or hr
+    local health_absorb_frac = 0
+    if show_health_absorb and health ~= nil
+        and isfinite(health.total) and health.total > 0 then
+        health_absorb_frac = clamp01(health_absorb / health.total)
+    end
     -- Custom progress is its own channel: known, finite, in range and consistent
     -- with clamp01(current/total). It never inflates current HP nor adds health.
     local custom = health_effects and health_effects.custom_radial
@@ -494,13 +590,17 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     -- release suppresses any stale source until the next positive sync.
     local dodge_ratio = nil
     if self._dodge_hidden ~= true then
-        if custom ~= nil and custom.known == true then
+        local override = self._dodge_override
+        local override_valid = isfinite(override) and override > 0 and override <= 1
+        if self._dodge_fresh_authoritative == true and override_valid then
+            -- Explicit fresh-authoritative mode: a validated managed source wins
+            -- over the possibly frozen health-effects cache. Legacy one-arg
+            -- callers never set this mode and keep the original precedence.
+            dodge_ratio = override
+        elseif custom ~= nil and custom.known == true then
             dodge_ratio = custom_ratio
-        else
-            local override = self._dodge_override
-            if isfinite(override) and override > 0 and override <= 1 then
-                dodge_ratio = override
-            end
+        elseif override_valid then
+            dodge_ratio = override
         end
     end
     place(self.root, self._x, self._y, self._w, self._h)
@@ -509,8 +609,20 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     place(self.armor_fill, bx, by, bw * ar, 26 * e, INK_ARMOR)
     place(self._delayed_armor, armor_debt_x, by, armor_debt_w, 26 * e,
         INK_DEBT, nil, nil, 2, nil, show_armor_debt)
-    place(self._absorb_armor, armor_absorb_x, 26 * e, armor_absorb_w, 3 * e,
-        INK_ABSORB, nil, nil, 2, nil, show_armor_absorb)
+    -- Armor absorption contour: LEFT-anchored prefix over the full native armor
+    -- box height. The preserved _absorb_armor reuses the computed TOP edge so
+    -- it and outline.top certify the exact same geometry.
+    local armor_absorb_box_w = show_armor_absorb and armor_absorb_w or 0
+    if not absorb_ok or ab.amount <= 0 then
+        self._absorb_pulse_armor = nil
+        self._absorb_pulse_health = nil
+    end
+    if not self._absorb_armor_outline
+        or self._absorb_armor_outline.top ~= self._absorb_armor then
+        self._render_ok = false
+    end
+    place_outline(self._absorb_armor_outline, bx, by,
+        armor_absorb_box_w, 26 * e, 2, show_armor_absorb, self._absorb_pulse_armor)
     place(self._info_meter_bg, bx, 3 * e, im_bg_w, 2 * e,
         INK_INFO_BG, nil, nil, 3, nil, show_im)
     place(self._info_meter_fill, bx, 3 * e, im_fill_w, 2 * e,
@@ -578,13 +690,23 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
         local debt_w = sw * (db - da)
         place(self._delayed_health[i], x + sw * da, 0, debt_w, ih,
             INK_DEBT, nil, nil, 2, nil, show_health_debt and db > da)
-        -- Absorption uses the same gap-clipped intervals but stays a thin lower
-        -- cyan stripe so the underlying orange debt remains visible.
-        local aa = clamp01((absorb_lo - lo) / SEGMENT_RATIOS[i])
-        local ab_edge = clamp01((absorb_hi - lo) / SEGMENT_RATIOS[i])
-        local absorb_w = sw * (ab_edge - aa)
-        place(self._absorb_health[i], x + sw * aa, 11 * e, absorb_w, 3 * e,
-            INK_ABSORB, nil, nil, 3, nil, show_health_absorb and ab_edge > aa)
+        -- Absorption health prefix is drawn FROM 0 through the same segment
+        -- ratios, real gaps and health_fill coordinates, never as an end
+        -- interval. The preserved strip is the prefix TOP edge; the four edges
+        -- share the stroke so none can become a full cyan fill.
+        local absorb_frac = 0
+        if show_health_absorb then
+            absorb_frac = clamp01((health_absorb_frac - lo) / SEGMENT_RATIOS[i])
+        end
+        local absorb_w = sw * absorb_frac
+        local absorb_visible = show_health_absorb and absorb_frac > 1e-9
+        local health_outline = self._absorb_health_outline
+            and self._absorb_health_outline[i]
+        if not health_outline or health_outline.top ~= self._absorb_health[i] then
+            self._render_ok = false
+        end
+        place_outline(health_outline, x, 0, absorb_w, ih,
+            3, absorb_visible, self._absorb_pulse_health)
         -- Custom prefix [0, ratio] mapped through this segment's real usable
         -- width. Hidden unless the custom channel is known and consistent.
         local custom_fill = custom_ratio ~= nil
@@ -716,6 +838,15 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
             expected[i] = nil
         end
     end
+    -- Cache descriptor bindings, never verification results or native values.
+    local index = self._perk_expected_index or {}
+    for p in pairs(index) do index[p] = nil end
+    for i = 1, #expected do
+        local p = expected[i].p
+        if p then index[p] = i end
+    end
+    self._perk_expected_index = index
+    self._perk_expected_source = expected
 end
 
 -- Runtime-driven dodge bar. The local dodge sync reads the native radial_custom
@@ -723,13 +854,18 @@ end
 -- the owned geometry through the ordinary layout keeps the certification table
 -- coherent; the second return value lets the caller demand a fresh readback
 -- before the lease. A nil ratio hides the owned bar and fails closed.
-function G:apply_dodge(ratio)
+function G:apply_dodge(ratio, fresh_authoritative)
     if not self.root or not alive(self.root) then return false, false end
     local bg = self._dodge_bg
     local fill = self._dodge_indicator
     if not bg or not alive(bg) or not fill or not alive(fill) then return false, false end
     local wanted = nil
     if isfinite(ratio) and ratio > 0 then wanted = clamp01(ratio) end
+    -- Only a strictly true, already validated fresh source may take precedence
+    -- over the captured health-effects channel. Any release (nil/zero) or a
+    -- legacy one-arg caller clears the authority so the old precedence returns.
+    local authoritative = fresh_authoritative == true and wanted ~= nil
+    self._dodge_fresh_authoritative = authoritative
     local current = self._rendered_dodge_ratio
     local same = (wanted == nil and current == nil)
         or (wanted ~= nil and current ~= nil and math.abs(wanted - current) <= 1e-6)
@@ -761,40 +897,272 @@ function G:apply_dodge(ratio)
 end
 
 function G:verify()
-    if not self._render_ok or not self._expected then return false end
+    if not self._render_ok or not self._expected then maniac_diag("full", "gauge_state", "render_ok", true, self._render_ok); return false end
     self._primitive_lost = false
     local ok, result = pcall(function()
-        for _, d in ipairs(self._expected) do
+        for diag_index, d in ipairs(self._expected) do
             local p = d.p
-            if not p or not alive(p) then self._primitive_lost = true; return false end
+            if not p or not alive(p) then self._primitive_lost = true; maniac_diag("full", "primitive_alive", "alive", true, false, diag_index); return false end
             for _, key in ipairs(GEOMETRY_KEYS) do
                 local value = p[key](p)
-                if not isfinite(value) or math.abs(value - d[key]) > 0.01 then return false end
+                if not isfinite(value) or math.abs(value - d[key]) > 0.01 then maniac_diag("full", "geometry", key, d[key], value, diag_index); return false end
             end
-            if p:visible() ~= d.visible then return false end
+            local diag_visible = p:visible()
+            if diag_visible ~= d.visible then maniac_diag("full", "visibility", "visible", d.visible, diag_visible, diag_index); return false end
             local alpha = p:alpha()
-            if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then return false end
+            if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then maniac_diag("full", "alpha", "alpha", d.alpha, alpha, diag_index); return false end
             if d.text then
                 local fs = p:font_size()
-                if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then return false end
+                if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then maniac_diag("full", "text_style", "text_or_font_size", d.fs, fs, diag_index); return false end
                 local _, _, tw, th = p:text_rect()
-                if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then return false end
+                if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then maniac_diag_fit("full", d, tw, th, diag_index); return false end
             end
             if d.color then
-                if type(p.color) ~= "function" or type(p.alpha) ~= "function" then return false end
+                if type(p.color) ~= "function" or type(p.alpha) ~= "function" then maniac_diag("full", "color_getter", "color", "callable", "missing", diag_index); return false end
                 local color = p:color()
                 for _, key in ipairs(RGB_KEYS) do
-                    if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then return false end
+                    if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then maniac_diag("full", "color", key, d.color[key], color and color[key], diag_index); return false end
                 end
             end
             if d.layer then
-                if type(p.layer) ~= "function" then return false end
+                if type(p.layer) ~= "function" then maniac_diag("full", "layer_getter", "layer", "callable", "missing", diag_index); return false end
                 local l = p:layer()
-                if not isfinite(l) or math.abs(l - d.layer) > 0.01 then return false end
+                if not isfinite(l) or math.abs(l - d.layer) > 0.01 then maniac_diag("full", "layer", "layer", d.layer, l, diag_index); return false end
             end
         end
         return true
     end)
+    if not ok then maniac_diag("full", "gauge_getter_error", "error", "readable", result) end
+    return ok and result == true
+end
+
+local function expected_entry_valid(d, diag_verifier, diag_index)
+    local p = d and d.p
+    if not p or not alive(p) then if diag_verifier then maniac_diag(diag_verifier, "primitive_alive", "alive", true, false, diag_index) end; return false end
+    for _, key in ipairs(GEOMETRY_KEYS) do
+        local value = p[key](p)
+        if not isfinite(value) or math.abs(value - d[key]) > 0.01 then if diag_verifier then maniac_diag(diag_verifier, "geometry", key, d[key], value, diag_index) end; return false end
+    end
+    local diag_visible = p:visible()
+    if diag_visible ~= d.visible then if diag_verifier then maniac_diag(diag_verifier, "visibility", "visible", d.visible, diag_visible, diag_index) end; return false end
+    local alpha = p:alpha()
+    if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then if diag_verifier then maniac_diag(diag_verifier, "alpha", "alpha", d.alpha, alpha, diag_index) end; return false end
+    if d.text then
+        local fs = p:font_size()
+        if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then if diag_verifier then maniac_diag(diag_verifier, "text_style", "text_or_font_size", d.fs, fs, diag_index) end; return false end
+        local _, _, tw, th = p:text_rect()
+        if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then if diag_verifier then maniac_diag_fit(diag_verifier, d, tw, th, diag_index) end; return false end
+    end
+    if d.color then
+        if type(p.color) ~= "function" or type(p.alpha) ~= "function" then if diag_verifier then maniac_diag(diag_verifier, "color_getter", "color", "callable", "missing", diag_index) end; return false end
+        local color = p:color()
+        for _, key in ipairs(RGB_KEYS) do
+            if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then if diag_verifier then maniac_diag(diag_verifier, "color", key, d.color[key], color and color[key], diag_index) end; return false end
+        end
+    end
+    if d.layer then
+        if type(p.layer) ~= "function" then if diag_verifier then maniac_diag(diag_verifier, "layer_getter", "layer", "callable", "missing", diag_index) end; return false end
+        local l = p:layer()
+        if not isfinite(l) or math.abs(l - d.layer) > 0.01 then if diag_verifier then maniac_diag(diag_verifier, "layer", "layer", d.layer, l, diag_index) end; return false end
+    end
+    return true
+end
+
+local function expected_has_valid_primitive(expected, index, p, diag_verifier)
+    if not p or not alive(p) then return false end
+    local position = index[p]
+    local d = position and expected[position]
+    if diag_verifier and (d == nil or d.p ~= p) then
+        maniac_diag(diag_verifier, "expected_identity", "descriptor", "current", "missing", position)
+    end
+    return d ~= nil and d.p == p and expected_entry_valid(d, diag_verifier, position)
+end
+
+local function apply_outline_pulse(self, outline, parent, alpha)
+    if type(outline) ~= "table" then return false end
+    for _, edge in ipairs(OUTLINE_EDGES) do
+        local p = outline[edge]
+        if not p or not alive(p) or p:parent() ~= parent then return false end
+        local position = self._perk_expected_index[p]
+        local d = position and self._expected[position]
+        if not d or d.p ~= p then return false end
+        local current = p:alpha()
+        if not isfinite(current) then return false end
+        if math.abs(current - alpha) > 1e-7 then
+            if p:set_alpha(alpha) == false then return false end
+            current = p:alpha()
+            if not isfinite(current) or math.abs(current - alpha) > 0.001 then return false end
+        end
+        d.alpha = alpha
+    end
+    return true
+end
+
+-- Native animation intent only: no layout, clock or geometry repair here.
+function G:apply_absorption_pulse(armor_alpha, health_alpha)
+    if not isfinite(armor_alpha) or armor_alpha < 0 or armor_alpha > 1
+        or not isfinite(health_alpha) or health_alpha < 0 or health_alpha > 1 then
+        return false
+    end
+    if self._render_ok ~= true or self._perk_expected_source ~= self._expected
+        or type(self._perk_expected_index) ~= "table" then return false end
+    if not self._absorb_armor_outline
+        or self._absorb_armor_outline.top ~= self._absorb_armor
+        or type(self._absorb_health_outline) ~= "table"
+        or type(self._absorb_health) ~= "table" then return false end
+    if not apply_outline_pulse(self, self._absorb_armor_outline, self.root, armor_alpha) then
+        return false
+    end
+    for i = 1, 4 do
+        local outline = self._absorb_health_outline[i]
+        if not outline or outline.top ~= self._absorb_health[i] then return false end
+        if not apply_outline_pulse(self, outline, self.health_fill, health_alpha) then return false end
+    end
+    self._absorb_pulse_armor = armor_alpha
+    self._absorb_pulse_health = health_alpha
+    return true
+end
+
+-- Runtime-driven manager publication for the cocaine info meter. The source is
+-- copied as DATA (known/current/total/max), never as an on-screen certificate
+-- and never through _health_effects; render prefers it over the possibly stale
+-- snapshot so a later _layout does not revert it. Geometry reuses the canonical
+-- _perk_expected_index/_expected descriptors and the base armor_bg box width,
+-- updating only the two owned shapes/visibility and their descriptor geometry
+-- while preserving RGB/layer/alpha and original identities. A nil source
+-- explicitly clears the publication without inventing data.
+function G:apply_info_meter(source)
+    if source == nil then
+        -- A clear is unconditional: a released lease must never leave a stale
+        -- owned publication behind, even with a broken render state.
+        self._info_meter_publication = nil
+        return true
+    end
+    if not self.root or not alive(self.root) then return false end
+    if self._render_ok ~= true or type(self._expected) ~= "table" then return false end
+    local index = self._perk_expected_index
+    if self._perk_expected_source ~= self._expected or type(index) ~= "table" then return false end
+    if type(source) ~= "table" then return false end
+    if source.known ~= true then return false end
+    if not isfinite(source.current) or source.current < 0 then return false end
+    if not isfinite(source.total) or source.total < 0 then return false end
+    if not isfinite(source.max) or source.max <= 0 then return false end
+    local total_ratio = source.total / source.max
+    local fill_ratio = source.current / source.max
+    if not isfinite(total_ratio) or not isfinite(fill_ratio) then return false end
+    self._info_meter_publication = {
+        known = true,
+        current = source.current,
+        total = source.total,
+        max = source.max,
+    }
+    local e = self._reference_scale or math.min(self._w / 440, self._h / 42)
+    if not isfinite(e) or e <= 0 then return false end
+    local bg_pos = index[self._info_meter_bg]
+    local fill_pos = index[self._info_meter_fill]
+    local armor_pos = index[self._armor_bg]
+    if not bg_pos or not fill_pos or not armor_pos then return false end
+    local expected = self._expected
+    local bd, fd, ad = expected[bg_pos], expected[fill_pos], expected[armor_pos]
+    if not bd or bd.p ~= self._info_meter_bg then return false end
+    if not fd or fd.p ~= self._info_meter_fill then return false end
+    if not ad or ad.p ~= self._armor_bg then return false end
+    if not expected_entry_valid(ad) then return false end
+    local base_x, base_y, base_w = ad.x, ad.y, ad.w
+    if not isfinite(base_x) or not isfinite(base_y)
+        or not isfinite(base_w) or base_w <= 0 then return false end
+    local show_im = source.total > 0 or source.current > 0
+    local im_bg_w = show_im and base_w * clamp01(total_ratio) or 0
+    local im_fill_w = show_im and base_w * clamp01(fill_ratio) or 0
+    local function republish(d, p, w, visible)
+        if not p or not alive(p) then return false end
+        local ok_parent, is_owned = pcall(function()
+            return p:parent() == self.root
+        end)
+        if not ok_parent or is_owned ~= true then return false end
+        local ok = pcall(function()
+            p:set_shape(base_x, base_y, w, 2 * e)
+            p:set_visible(visible)
+            if d.color then p:set_color(d.color) end
+            p:set_alpha(d.alpha)
+            if d.layer then p:set_layer(d.layer) end
+        end)
+        if not ok then return false end
+        d.x, d.y, d.w, d.h = base_x, base_y, w, 2 * e
+        d.visible = visible
+        return true
+    end
+    local ok_bg = republish(bd, self._info_meter_bg, im_bg_w, show_im)
+    local ok_fill = republish(fd, self._info_meter_fill, im_fill_w, show_im)
+    return ok_bg and ok_fill
+end
+
+function G:verify_perk(kind)
+    if kind ~= "maniac" and kind ~= "absorption" and kind ~= "dodge" then
+        return false
+    end
+    if self._render_ok ~= true or type(self._expected) ~= "table" then
+        if kind == "maniac" then maniac_diag("perk", "gauge_state", "render_ok", true, self._render_ok) end
+        return false
+    end
+    local expected = self._expected
+    local index = self._perk_expected_index
+    if self._perk_expected_source ~= expected or type(index) ~= "table" then
+        if kind == "maniac" then maniac_diag("perk", "expected_generation", "expected_index", "current", "missing_or_stale") end
+        return false
+    end
+    local ok, result = pcall(function()
+        local function valid(p, parent)
+            if not p or not alive(p) or p:parent() ~= (parent or self.root) then
+                if kind == "maniac" then maniac_diag("perk", "primitive_parent_or_alive", "parent", "owned", "unavailable_or_unexpected", index[p]) end
+                return false
+            end
+            return expected_has_valid_primitive(expected, index, p, kind == "maniac" and "perk" or nil)
+        end
+        if not valid(self.root, self._parent) then return false end
+        if not valid(self._armor_bg) then return false end
+        if not valid(self.armor_fill) then return false end
+        if not valid(self._health_bg) then return false end
+        if not valid(self.health_fill) then return false end
+        local segments = self.health_segments
+        if type(segments) ~= "table" then
+            if kind == "maniac" then maniac_diag("perk", "segments", "segments", "table", type(segments)) end
+            return false
+        end
+        for i = 1, 4 do
+            local segment = segments[i]
+            if type(segment) ~= "table" then
+                if kind == "maniac" then maniac_diag("perk", "segment", "segment", "table", type(segment), i) end
+                return false
+            end
+            if not valid(segment.background, self.health_fill) then return false end
+            if not valid(segment.fill, self.health_fill) then return false end
+        end
+        if kind == "maniac" then
+            if not valid(self._info_meter_bg) then return false end
+            if not valid(self._info_meter_fill) then return false end
+        elseif kind == "absorption" then
+            local armor_outline = self._absorb_armor_outline
+            if type(armor_outline) ~= "table" or armor_outline.top ~= self._absorb_armor then return false end
+            for _, edge in ipairs(OUTLINE_EDGES) do
+                if not valid(armor_outline[edge]) then return false end
+            end
+            local health_outline = self._absorb_health_outline
+            if type(health_outline) ~= "table" or type(self._absorb_health) ~= "table" then return false end
+            for i = 1, 4 do
+                local edges = health_outline[i]
+                if type(edges) ~= "table" or edges.top ~= self._absorb_health[i] then return false end
+                for _, edge in ipairs(OUTLINE_EDGES) do
+                    if not valid(edges[edge], self.health_fill) then return false end
+                end
+            end
+        else
+            if not valid(self._dodge_bg) then return false end
+            if not valid(self._dodge_indicator) then return false end
+        end
+        return true
+    end)
+    if not ok and kind == "maniac" then maniac_diag("perk", "gauge_getter_error", "error", "readable", result) end
     return ok and result == true
 end
 
@@ -806,6 +1174,10 @@ function G:destroy()
     self.health_fill = nil
     self.health_segments = nil
     self._expected = nil
+    self._perk_expected_index = nil
+    self._perk_expected_source = nil
+    self._absorb_pulse_armor = nil
+    self._absorb_pulse_health = nil
     self.armor_fill = nil
     self.markers = nil
     self.health_text = nil
@@ -820,20 +1192,26 @@ function G:destroy()
     self._stored_health_fill = nil
     self._info_meter_bg = nil
     self._info_meter_fill = nil
+    self._info_meter_publication = nil
     self._dodge_bg = nil
     self._dodge_indicator = nil
     self._dodge_override = nil
     self._dodge_hidden = false
+    self._dodge_fresh_authoritative = false
     self._rendered_dodge_ratio = nil
     self._delayed_armor = nil
     self._delayed_health = nil
     self._absorb_armor = nil
+    self._absorb_armor_outline = nil
     self._absorb_health = nil
+    self._absorb_health_outline = nil
     self._custom_health = nil
     self._copr_markers = nil
     self._copr_seg_x = nil
     self._copr_seg_w = nil
     self._health_effects = nil
+    self._absorption_render_known = nil
+    self._absorption_render_amount = nil
     self._parent = nil
 end
 

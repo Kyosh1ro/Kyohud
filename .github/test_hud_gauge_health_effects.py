@@ -828,6 +828,7 @@ local function sample()
         verify = inst:verify(),
         armor_bg = geom(inst._armor_bg),
         armor_fill = geom(inst.armor_fill),
+        armor_fill_layer = inst.armor_fill:layer(),
         health_fill = geom(inst.health_fill),
         health_fill_layer = inst.health_fill:layer(),
         armor = {
@@ -964,11 +965,12 @@ def _luma(color):
 
 
 class GaugeAbsorptionStripeTests(unittest.TestCase):
-    """Absorption is a lower cyan stripe; absolute amount, no smoothing/blink.
+    """Absorption is an upper cyan contour edge; absolute amount, no smoothing.
 
     Source amount 60 splits armor current 25 first, then 35 health. The armor
-    stripe mirrors the whole armor fill at y = 26*e (h = 3*e); health stripes
-    use the [.25,.6] interval over gap-excluded SEGMENT_RATIOS like debt.
+    stripe is the TOP contour edge at the armor track top (y = 3*e,
+    h = min(2*e, prefix)). Health stripes use the from-zero prefix [0, .35]
+    over gap-excluded SEGMENT_RATIOS, so only segments 1-2 light up.
     Missing _absorb_* primitives fail RED explicitly; no runtime/native writes.
     """
 
@@ -1009,21 +1011,24 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                     delta=0.05, msg=f"scale {scale}: armor track starts at y=3*e")
                 self.assertAlmostEqual(float(positive.armor_bg.h), 26 * scale,
                     delta=0.05, msg=f"scale {scale}: armor track h must be 26*e")
-                self.assertAlmostEqual(float(armor.geom.y), 26 * scale,
-                    delta=0.05, msg=f"scale {scale}: armor stripe y must be 26*e")
-                self.assertAlmostEqual(float(armor.geom.h), 3 * scale,
-                    delta=0.05, msg=f"scale {scale}: armor stripe h must be 3*e")
-                self.assertAlmostEqual(
-                    float(armor.geom.y) + float(armor.geom.h),
-                    float(positive.armor_bg.y) + float(positive.armor_bg.h),
+                self.assertAlmostEqual(float(armor.geom.y),
+                    float(positive.armor_bg.y), delta=0.05,
+                    msg=f"scale {scale}: armor stripe must start at armor "
+                        f"track top")
+                self.assertAlmostEqual(float(armor.geom.h), 2 * scale,
                     delta=0.05,
-                    msg=f"scale {scale}: armor stripe must end at armor track bottom")
-                self.assertEqual(int(armor.layer), 2,
-                    f"scale {scale}: armor stripe layer must be 2")
+                    msg=f"scale {scale}: armor stripe h must be min(2*e, prefix)")
+                self.assertLessEqual(
+                    float(armor.geom.y) + float(armor.geom.h),
+                    float(positive.armor_bg.y)
+                        + float(positive.armor_bg.h) + 0.05,
+                    f"scale {scale}: armor stripe must stay inside the armor "
+                    f"track")
+                self.assertGreater(int(armor.layer),
+                    int(positive.armor_fill_layer),
+                    f"scale {scale}: armor stripe must sit above armor fill")
                 self.assertTrue(bool(armor.on_root),
                     f"scale {scale}: armor stripe must stay on root")
-                self.assertLess(int(armor.layer), int(positive.health_fill_layer),
-                    f"scale {scale}: armor stripe must sit below health_fill")
 
                 ink = armor.color
                 self.assertGreater(float(ink.b), float(ink.r),
@@ -1043,7 +1048,9 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                     f"scale {scale}: absorption cyan must differ from debt orange")
 
                 ratios = (0.3, 0.2, 0.25, 0.25)
-                lo, hi = 0.25, 0.6
+                # Absorption is a from-zero prefix: only [0, 35/100] is covered,
+                # so segment 1 is full and segment 2 keeps its left quarter.
+                lo, hi = 0.0, 0.35
 
                 def intervals():
                     cursor = 0.0
@@ -1054,8 +1061,8 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                         cursor += ratio
 
                 visible = {i for i, _, _ in intervals()}
-                self.assertEqual(visible, {0, 1, 2},
-                    f"scale {scale}: absorption interval must cover segments 1-3")
+                self.assertEqual(visible, {0, 1},
+                    f"scale {scale}: absorption prefix must cover segments 1-2")
                 for i, cursor, span in intervals():
                     seg = positive.segments[i + 1]
                     stripe = positive.health[i + 1]
@@ -1069,10 +1076,10 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                     self.assertAlmostEqual(float(stripe.geom.w),
                         seg_w * span / ratios[i], delta=0.05,
                         msg=f"scale {scale}: absorption segment {i + 1} w")
-                    self.assertAlmostEqual(float(stripe.geom.y), 11 * scale,
+                    self.assertAlmostEqual(float(stripe.geom.y), 0.0,
                         delta=0.05,
                         msg=f"scale {scale}: absorption segment {i + 1} y")
-                    self.assertAlmostEqual(float(stripe.geom.h), 3 * scale,
+                    self.assertAlmostEqual(float(stripe.geom.h), 2 * scale,
                         delta=0.05,
                         msg=f"scale {scale}: absorption segment {i + 1} h")
                     self.assertLessEqual(
@@ -1103,7 +1110,7 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                     if i not in visible:
                         self.assertFalse(bool(positive.health[i + 1].visible),
                             f"scale {scale}: absorption segment {i + 1} "
-                            f"outside [.25,.6] must be hidden")
+                            f"outside [0,.35] must be hidden")
 
                 sim = cases.simultaneous
                 self.assertTrue(bool(sim.verify),
@@ -1116,9 +1123,10 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                     f"scale {scale}: simultaneous debt must remain visible")
                 self.assertTrue(_same_geom(sim.armor.geom, armor.geom),
                     f"scale {scale}: simultaneous absorption must stay skinny")
-                self.assertAlmostEqual(float(sim.armor.geom.h), 3 * scale,
+                self.assertAlmostEqual(float(sim.armor.geom.h), 2 * scale,
                     delta=0.05,
-                    msg=f"scale {scale}: simultaneous absorption h must be 3*e")
+                    msg=f"scale {scale}: simultaneous absorption h must be "
+                        f"min(2*e, prefix)")
                 self.assertAlmostEqual(float(sim.debt.geom.h),
                     float(sim.armor_fill.h), delta=0.05,
                     msg=f"scale {scale}: simultaneous debt must keep full height")
@@ -1137,15 +1145,17 @@ class GaugeAbsorptionStripeTests(unittest.TestCase):
                     self.assertTrue(bool(stripe.visible) and bool(debt.visible),
                         f"scale {scale}: simultaneous segment {i + 1} both visible")
                     self.assertAlmostEqual(float(stripe.geom.x),
-                        float(debt.geom.x), delta=0.05,
-                        msg=f"scale {scale}: simultaneous segment {i + 1} x")
+                        float(seg.x), delta=0.05,
+                        msg=f"scale {scale}: simultaneous segment {i + 1} "
+                            f"stripe x from zero")
                     self.assertAlmostEqual(float(stripe.geom.w),
-                        float(debt.geom.w), delta=0.05,
-                        msg=f"scale {scale}: simultaneous segment {i + 1} w")
-                    self.assertAlmostEqual(float(stripe.geom.y), 11 * scale,
+                        float(seg.w) * span / ratios[i], delta=0.05,
+                        msg=f"scale {scale}: simultaneous segment {i + 1} "
+                            f"stripe prefix width")
+                    self.assertAlmostEqual(float(stripe.geom.y), 0.0,
                         delta=0.05,
                         msg=f"scale {scale}: simultaneous segment {i + 1} stripe y")
-                    self.assertAlmostEqual(float(stripe.geom.h), 3 * scale,
+                    self.assertAlmostEqual(float(stripe.geom.h), 2 * scale,
                         delta=0.05,
                         msg=f"scale {scale}: simultaneous segment {i + 1} stripe h")
                     self.assertAlmostEqual(float(debt.geom.y), 0.0,

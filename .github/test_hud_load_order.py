@@ -30,7 +30,8 @@ class ModTxtStructureTests(unittest.TestCase):
                      "lua/hud/assault.lua", "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
                      "lua/hud/player.lua", "lua/hud/components/weapon.lua", "lua/hud/weapons.lua",
                      "lua/hud/components/equipment.lua", "lua/hud/equipment.lua",
-                     "lua/hud/components/crew_card.lua", "lua/hud/crew.lua"}
+                     "lua/hud/components/crew_card.lua", "lua/hud/crew.lua",
+                     "lua/hud/perk_native_writes.lua"}
         foundation_paths = {p for p in paths if p.startswith("lua/hud/") and p not in consumers}
         expected = {"lua/hud/layout.lua", "lua/hud/native_visibility.lua", "lua/hud/runtime.lua"}
         self.assertEqual(foundation_paths, expected,
@@ -116,7 +117,8 @@ class ManifestIntegrationAcceptanceTests(unittest.TestCase):
         "lua/ky_hud_banners.lua", "lua/ky_killfeed_render.lua",
         "lua/ky_stealth.lua", "lua/ky_pager.lua",
         "lua/hud/layout.lua", "lua/hud/native_visibility.lua",
-        "lua/hud/runtime.lua", "lua/hud/mission.lua", "lua/hud/objectives.lua",
+        "lua/hud/runtime.lua", "lua/hud/perk_native_writes.lua",
+        "lua/hud/mission.lua", "lua/hud/objectives.lua",
         "lua/hud/alerts.lua", "lua/hud/assault.lua",
         "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
         "lua/hud/player.lua",
