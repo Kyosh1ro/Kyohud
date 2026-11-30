@@ -86,18 +86,18 @@ local function finite(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
-local function lookup_method(obj, method_name)
-    return obj[method_name]
+local function lookup_and_invoke(obj, method_name, ...)
+    local method = obj[method_name]
+    if type(method) ~= "function" then return CALL_MISSING, nil end
+    local result = method(obj, ...)
+    return CALL_OK, result
 end
 
 local function safe_call(obj, method_name, ...)
     if obj == nil then return CALL_MISSING, nil end
-    local ok_get, method_or_err = pcall(lookup_method, obj, method_name)
-    if not ok_get then return CALL_ERROR, nil end
-    if type(method_or_err) ~= "function" then return CALL_MISSING, nil end
-    local ok_call, result = pcall(method_or_err, obj, ...)
-    if not ok_call then return CALL_ERROR, nil end
-    return CALL_OK, result
+    local ok, status, result = pcall(lookup_and_invoke, obj, method_name, ...)
+    if not ok then return CALL_ERROR, nil end
+    return status, result
 end
 
 -- Temporary opt-in residual diagnostic. It exists only when the runtime chunk
@@ -219,6 +219,10 @@ function RT:_residual_load()
             mission_layout = {count = 0, sum = 0, max = 0},
             mission_verify = {count = 0, sum = 0, max = 0},
             mission_labels_verify = {count = 0, sum = 0, max = 0},
+            damage_feedback_verify = {count = 0, sum = 0, max = 0},
+            damage_feedback_idle_clean = {count = 0, sum = 0, max = 0},
+            damage_feedback_idle_write = {count = 0, sum = 0, max = 0},
+            damage_feedback_active = {count = 0, sum = 0, max = 0},
         },
     }
 end
@@ -609,6 +613,7 @@ function RT:_residual_finish()
         .. "; kingpin_publication_capture times only the two publication capture callbacks (_capture_activity and _capture_kingpin_activity), excluding the local rejection fallback, the pre-seam gate and the native setter/event seam; kingpin_throttle_full times the full throttled equipment update including render and all certification but not the equipment_throttled preamble; both are wall elapsed, not CPU or presented frames; publication includes capture/event and throttle includes verification/render; runtime/event scopes overlap and independent maxima must never be added or subtracted"
         .. "; kingpin_prepare_attempt/fast/full and kingpin_reject_dirty/cache/activation/snapshot/layout/identity/cooldown/verify/render/source/exception/postverify/other are count-only counters, not timings; only count is emitted, sum/max remain zero"
         .. "; harmony_duplicates_sig/collect/validate are nested-inclusive sub-phases under harmony_duplicates and are never additive: sig covers the crew coverage signature build, its prev/new compare and the memo store; collect covers every coordination target collection (crew per position plus the local player/weapons/equipment/cooldown collections); validate covers the per-position validation reads (card visibility, seen_slots, has_pos, owner_matches and entry_panel resolution) excluding collection and native acquisition"
+        .. "; damage_feedback_verify is inclusive around the real pcall P.verify inside _sync_damage_feedback on every frame reaching it, throttled or not; damage_feedback_idle_clean covers the fresh pre-write root/edge certification of a stable zero-native-alpha frame where all 19 historical setters are skipped, read-only, no construction and no group acquisition; damage_feedback_idle_write covers the historical setter block plus its fresh certification for zero-native-alpha frames that wrote (transition to zero, idle resumes after mismatch, first mounts at zero), also including the failed pre-write certification when one exists, excluding construction and group acquisition; damage_feedback_active covers the same block for positive native alpha; the three write/clean buckets are mutually exclusive and nested under runtime; all four damage_feedback buckets are nested under harmony_duplicates for every caller"
     if p.mode == "completion" then
         label = label .. "; mode=completion"
     elseif p.mode == "kingpin" then
@@ -636,6 +641,10 @@ function RT:_residual_finish()
         .. "mission_title_sync %d %.3f %.3f; "
         .. "mission_layout %d %.3f %.3f; mission_verify %d %.3f %.3f; "
         .. "mission_labels_verify %d %.3f %.3f; "
+        .. "damage_feedback_verify %d %.3f %.3f; "
+        .. "damage_feedback_idle_clean %d %.3f %.3f; "
+        .. "damage_feedback_idle_write %d %.3f %.3f; "
+        .. "damage_feedback_active %d %.3f %.3f; "
         .. "perk_native_write %d %.3f %.3f; perk_native_sync %d %.3f %.3f; "
         .. "perk_native_txn %d %.3f %.3f; perk_owned_verify %d %.3f %.3f; perk_owned_apply %d %.3f %.3f; "
         .. "harmony_delayed_sync %d %.3f %.3f; harmony_priority %d %.3f %.3f; "
@@ -693,6 +702,10 @@ function RT:_residual_finish()
         ph.mission_layout.count, ph.mission_layout.sum * 1000, ph.mission_layout.max * 1000,
         ph.mission_verify.count, ph.mission_verify.sum * 1000, ph.mission_verify.max * 1000,
         ph.mission_labels_verify.count, ph.mission_labels_verify.sum * 1000, ph.mission_labels_verify.max * 1000,
+        ph.damage_feedback_verify.count, ph.damage_feedback_verify.sum * 1000, ph.damage_feedback_verify.max * 1000,
+        ph.damage_feedback_idle_clean.count, ph.damage_feedback_idle_clean.sum * 1000, ph.damage_feedback_idle_clean.max * 1000,
+        ph.damage_feedback_idle_write.count, ph.damage_feedback_idle_write.sum * 1000, ph.damage_feedback_idle_write.max * 1000,
+        ph.damage_feedback_active.count, ph.damage_feedback_active.sum * 1000, ph.damage_feedback_active.max * 1000,
         ph.perk_native_write.count, ph.perk_native_write.sum * 1000, ph.perk_native_write.max * 1000,
         ph.perk_native_sync.count, ph.perk_native_sync.sum * 1000, ph.perk_native_sync.max * 1000,
         ph.perk_native_txn.count, ph.perk_native_txn.sum * 1000, ph.perk_native_txn.max * 1000,
@@ -3614,6 +3627,11 @@ local function h5_group_pending(nv, owner, generation)
     return false
 end
 
+-- Private unique sentinel returned by _h5_acquire_group exclusively on the
+-- h5_consume_sync_receipt readback path (the branch that proves the lease
+-- without writing). Identity-compare only; never persisted or cached.
+local H5_SYNC_RECEIPT_OK = {}
+
 -- Consume the seam's single-use sync receipt only while the canonical NV
 -- ledger still proves the exact lease ready() just validated. Any mismatch
 -- discards the receipt and the caller falls through to the original strict
@@ -3736,7 +3754,7 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
             if group_key == H5_FLASH_GROUP then old.flash_source = source_id end
             if not old._release_pending then
                 if h5_consume_sync_receipt(self, group_key, old, property, value, nv) then
-                    return
+                    return H5_SYNC_RECEIPT_OK
                 end
                 local ok = nv:acquire(old.owner, old.generation, old.requests)
                 if not ok then
@@ -3806,18 +3824,18 @@ if RT._h5_acquire_group ~= RT._residual_h5_acquire_wrapper then
     local wrapped = function(self, group_key, targets, source_id, property)
         local probe = self._residual_probe
         if not probe or probe.done or not probe.active then
-            raw_acquire_group(self, group_key, targets, source_id, property)
-            return
+            return raw_acquire_group(self, group_key, targets, source_id, property)
         end
         local phase = h5_acquire_phase(group_key)
         local start
         if phase ~= nil and type(self._residual_stamp) == "function" then
             start = self:_residual_stamp()
         end
-        raw_acquire_group(self, group_key, targets, source_id, property)
+        local result = raw_acquire_group(self, group_key, targets, source_id, property)
         if phase ~= nil and start ~= nil and type(self._residual_record) == "function" then
             self:_residual_record(phase, start)
         end
+        if result ~= nil then return result end
     end
     RT._residual_h5_acquire_wrapper = wrapped
     RT._h5_acquire_group = wrapped
@@ -3831,23 +3849,28 @@ local function df_bounds(prim)
     local hs, h = safe_call(prim, "h")
     if xs ~= CALL_OK or ys ~= CALL_OK or ws ~= CALL_OK or hs ~= CALL_OK then return nil end
     if not finite(x) or not finite(y) or not finite(w) or not finite(h) then return nil end
-    return {x = x, y = y, w = w, h = h}
+    return x, y, w, h
 end
 
-local function df_shape_matches(prim, x, y, w, h)
-    local b = df_bounds(prim)
-    if not b then return false end
-    return math.abs(b.x - x) <= 0.51 and math.abs(b.y - y) <= 0.51
-        and math.abs(b.w - w) <= 0.51 and math.abs(b.h - h) <= 0.51
+local function df_shape_matches(prim, x, y, w, h, tol)
+    local ax, ay, aw, ah = df_bounds(prim)
+    if ax == nil then return false end
+    if tol == nil then tol = 0.51 end
+    return math.abs(ax - x) <= tol and math.abs(ay - y) <= tol
+        and math.abs(aw - w) <= tol and math.abs(ah - h) <= tol
 end
 
-local function df_edge_ok(root, edge, name, sx, sy, sw, sh, expected_alpha)
-    if not edge or not panel_alive(edge) then return false end
-    local ps, parent = safe_call(edge, "parent")
-    if ps ~= CALL_OK or parent ~= root then return false end
-    local cs, child = safe_call(root, "child", name)
-    if cs ~= CALL_OK or child ~= edge then return false end
-    if not df_shape_matches(edge, sx, sy, sw, sh) then return false end
+local DF_IDLE_TOLERANCE = 0.001
+
+local function df_edge_ok(root, edge, name, sx, sy, sw, sh, expected_alpha, idle_strict)
+    if not idle_strict then
+        if not edge or not panel_alive(edge) then return false end
+        local ps, parent = safe_call(edge, "parent")
+        if ps ~= CALL_OK or parent ~= root then return false end
+        local cs, child = safe_call(root, "child", name)
+        if cs ~= CALL_OK or child ~= edge then return false end
+    end
+    if not df_shape_matches(edge, sx, sy, sw, sh, idle_strict and DF_IDLE_TOLERANCE or nil) then return false end
     local ls, layer = safe_call(edge, "layer")
     if ls ~= CALL_OK or not finite(layer)
         or math.abs(layer - DAMAGE_FEEDBACK_EDGE_LAYER) > 0.01 then return false end
@@ -3860,22 +3883,49 @@ local function df_edge_ok(root, edge, name, sx, sy, sw, sh, expected_alpha)
     if not finite(color.b) or math.abs(color.b) > 0.001 then return false end
     local as, alpha = safe_call(edge, "alpha")
     if as ~= CALL_OK or not finite(alpha)
-        or math.abs(alpha - expected_alpha) > 0.001 then return false end
+        or (idle_strict and alpha ~= 0)
+        or (not idle_strict and math.abs(alpha - expected_alpha) > 0.001) then return false end
     return true
 end
 
-local function df_root_ok(P, root, x, y, w, h, expected_alpha)
-    if not root or not panel_alive(root) then return false end
-    local ps, parent = safe_call(root, "parent")
-    if ps ~= CALL_OK or parent ~= P._root then return false end
-    local cs, child = safe_call(P._root, "child", DAMAGE_FEEDBACK_ROOT_NAME)
-    if cs ~= CALL_OK or child ~= root then return false end
-    if not df_shape_matches(root, x, y, w, h) then return false end
+local function df_root_ok(P, root, x, y, w, h, expected_alpha, idle_strict)
+    if not idle_strict then
+        if not root or not panel_alive(root) then return false end
+        local ps, parent = safe_call(root, "parent")
+        if ps ~= CALL_OK or parent ~= P._root then return false end
+        local cs, child = safe_call(P._root, "child", DAMAGE_FEEDBACK_ROOT_NAME)
+        if cs ~= CALL_OK or child ~= root then return false end
+    end
+    if not df_shape_matches(root, x, y, w, h, idle_strict and DF_IDLE_TOLERANCE or nil) then return false end
     local ls, layer = safe_call(root, "layer")
     if ls ~= CALL_OK or not finite(layer)
         or math.abs(layer - DAMAGE_FEEDBACK_ROOT_LAYER) > 0.01 then return false end
     local vs, visible = safe_call(root, "visible")
     if vs ~= CALL_OK or visible ~= (expected_alpha > 0) then return false end
+    return true
+end
+
+local function df_edge_shape(i, w, h, thickness)
+    if i == 1 then
+        return 0, 0, w, thickness
+    elseif i == 2 then
+        return 0, h - thickness, w, thickness
+    elseif i == 3 then
+        return 0, 0, thickness, h
+    else
+        return w - thickness, 0, thickness, h
+    end
+end
+
+local function df_idle_clean(P, root, edges, bx, by, bw, bh, thickness, expected_alpha)
+    if not root then return false end
+    if not df_root_ok(P, root, bx, by, bw, bh, expected_alpha, true) then return false end
+    for i = 1, 4 do
+        local edge = edges[i]
+        if not edge then return false end
+        local sx, sy, sw, sh = df_edge_shape(i, bw, bh, thickness)
+        if not df_edge_ok(root, edge, DAMAGE_FEEDBACK_EDGE_NAMES[i], sx, sy, sw, sh, expected_alpha, true) then return false end
+    end
     return true
 end
 
@@ -3922,36 +3972,36 @@ function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
     if als ~= CALL_OK or not finite(native_alpha)
         or native_alpha < 0 or native_alpha > 1 then release(); return end
     if type(P.verify) ~= "function" then release(); return end
+    local capturing = self._residual_probe and not self._residual_probe.done
+        and self._residual_probe.active
+        and type(self._residual_record) == "function"
+    local verify_start
+    if capturing then verify_start = self:_residual_stamp() end
     local verify_ok, verified = pcall(P.verify, P)
+    if capturing and verify_start ~= nil then
+        self:_residual_record("damage_feedback_verify", verify_start)
+    end
     if not verify_ok or verified ~= true then release(); return end
     local gauge = P._gauge
     local gauge_root = gauge and gauge.root
     local gps, gauge_parent = safe_call(gauge_root, "parent")
     if gps ~= CALL_OK or gauge_parent ~= P._root then release(); return end
-    local gauge_bounds = df_bounds(gauge_root)
-    if not gauge_bounds or gauge_bounds.w <= 0 or gauge_bounds.h <= 0 then release(); return end
+    local gx, gy, gw, gh = df_bounds(gauge_root)
+    if not gx or gw <= 0 or gh <= 0 then release(); return end
     local armor_bg = gauge._armor_bg
     if not armor_bg or not panel_alive(armor_bg) then release(); return end
     local aps, armor_parent = safe_call(armor_bg, "parent")
     if aps ~= CALL_OK or armor_parent ~= gauge_root then release(); return end
-    local armor_bounds = df_bounds(armor_bg)
-    if not armor_bounds or armor_bounds.w <= 0 or armor_bounds.h <= 0 then release(); return end
-    local bounds = {
-        x = gauge_bounds.x + armor_bounds.x,
-        y = gauge_bounds.y + armor_bounds.y,
-        w = armor_bounds.w,
-        h = armor_bounds.h,
-    }
+    local ax, ay, aw, ah = df_bounds(armor_bg)
+    if not ax or aw <= 0 or ah <= 0 then release(); return end
+    local bx = gx + ax
+    local by = gy + ay
+    local bw = aw
+    local bh = ah
     local rws, root_w = safe_call(P._root, "w")
     if rws ~= CALL_OK or not finite(root_w) or root_w <= 0 then release(); return end
     local thickness = DAMAGE_FEEDBACK_THICKNESS * root_w / 380
-    if thickness <= 0 or thickness > bounds.w or thickness > bounds.h then release(); return end
-    local shapes = {
-        {0, 0, bounds.w, thickness},
-        {0, bounds.h - thickness, bounds.w, thickness},
-        {0, 0, thickness, bounds.h},
-        {bounds.w - thickness, 0, thickness, bounds.h},
-    }
+    if thickness <= 0 or thickness > bw or thickness > bh then release(); return end
     local expected_alpha = native_alpha * DAMAGE_FEEDBACK_ALPHA_FACTOR
     local feedback = P._damage_feedback
     local root = feedback and feedback.root
@@ -3987,17 +4037,16 @@ function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
                 name = DAMAGE_FEEDBACK_ROOT_NAME,
                 layer = DAMAGE_FEEDBACK_ROOT_LAYER,
             })
-            new_root:set_shape(bounds.x, bounds.y, bounds.w, bounds.h)
+            new_root:set_shape(bx, by, bw, bh)
             new_root:set_layer(DAMAGE_FEEDBACK_ROOT_LAYER)
             new_root:set_visible(false)
             local new_edges = {}
             for i = 1, 4 do
-                local shape = shapes[i]
                 local edge = new_root:rect({
                     name = DAMAGE_FEEDBACK_EDGE_NAMES[i],
                     layer = DAMAGE_FEEDBACK_EDGE_LAYER,
                 })
-                edge:set_shape(shape[1], shape[2], shape[3], shape[4])
+                edge:set_shape(df_edge_shape(i, bw, bh, thickness))
                 edge:set_color(Color(1, 1, 0, 0))
                 edge:set_alpha(0)
                 edge:set_visible(true)
@@ -4024,33 +4073,54 @@ function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
         root = built.root
         edges = built.edges
     end
-    safe_call(root, "set_shape", bounds.x, bounds.y, bounds.w, bounds.h)
-    safe_call(root, "set_layer", DAMAGE_FEEDBACK_ROOT_LAYER)
-    safe_call(root, "set_visible", expected_alpha > 0)
-    for i = 1, 4 do
-        local shape = shapes[i]
-        local edge = edges[i]
-        safe_call(edge, "set_shape", shape[1], shape[2], shape[3], shape[4])
-        safe_call(edge, "set_layer", DAMAGE_FEEDBACK_EDGE_LAYER)
-        safe_call(edge, "set_alpha", expected_alpha)
-        safe_call(edge, "set_visible", true)
+    local idle_start
+    if capturing and reusable and native_alpha == 0 then
+        idle_start = self:_residual_stamp()
     end
-    local certified = df_root_ok(P, root, bounds.x, bounds.y, bounds.w, bounds.h, expected_alpha)
-    if certified then
+    -- Idle skips duplicate ownership checks: reusable was freshly validated
+    -- this same update for root and all four edges, with no mutation in between.
+    local idle_clean = reusable and native_alpha == 0
+        and df_idle_clean(P, root, edges, bx, by, bw, bh, thickness, expected_alpha)
+    if idle_clean then
+        if capturing and idle_start ~= nil then
+            self:_residual_record("damage_feedback_idle_clean", idle_start)
+        end
+    else
+        local write_start
+        if capturing then
+            write_start = idle_start ~= nil and idle_start or self:_residual_stamp()
+        end
+        safe_call(root, "set_shape", bx, by, bw, bh)
+        safe_call(root, "set_layer", DAMAGE_FEEDBACK_ROOT_LAYER)
+        safe_call(root, "set_visible", expected_alpha > 0)
         for i = 1, 4 do
-            local shape = shapes[i]
-            if not df_edge_ok(root, edges[i], DAMAGE_FEEDBACK_EDGE_NAMES[i],
-                shape[1], shape[2], shape[3], shape[4], expected_alpha) then
-                certified = false
-                break
+            local edge = edges[i]
+            safe_call(edge, "set_shape", df_edge_shape(i, bw, bh, thickness))
+            safe_call(edge, "set_layer", DAMAGE_FEEDBACK_EDGE_LAYER)
+            safe_call(edge, "set_alpha", expected_alpha)
+            safe_call(edge, "set_visible", true)
+        end
+        local certified = df_root_ok(P, root, bx, by, bw, bh, expected_alpha)
+        if certified then
+            for i = 1, 4 do
+                local ex, ey, ew, eh = df_edge_shape(i, bw, bh, thickness)
+                if not df_edge_ok(root, edges[i], DAMAGE_FEEDBACK_EDGE_NAMES[i],
+                    ex, ey, ew, eh, expected_alpha) then
+                    certified = false
+                    break
+                end
             end
         end
-    end
-    if not certified then
-        safe_call(root, "set_visible", false)
-        self:_h5_release_group(H5_DAMAGE_GROUP)
-        handled_keys[H5_DAMAGE_GROUP] = true
-        return
+        if capturing and write_start ~= nil then
+            self:_residual_record(native_alpha == 0
+                and "damage_feedback_idle_write" or "damage_feedback_active", write_start)
+        end
+        if not certified then
+            safe_call(root, "set_visible", false)
+            self:_h5_release_group(H5_DAMAGE_GROUP)
+            handled_keys[H5_DAMAGE_GROUP] = true
+            return
+        end
     end
     local targets = {indicator}
     self:_h5_acquire_group(H5_DAMAGE_GROUP, targets, {
@@ -7097,7 +7167,7 @@ function RT:_sync_local_maniac()
     end
     -- Always reassert the lease: this readbacks the exact alpha 0 and fails
     -- closed if a third party rewrote the native value.
-    self:_h5_acquire_group(H5_LOCAL_MANIAC_GROUP, leaves, {
+    local acquired = self:_h5_acquire_group(H5_LOCAL_MANIAC_GROUP, leaves, {
         entry_panel = entry_panel,
         manager = mgr,
         root_gen = self._generation,
@@ -7106,7 +7176,10 @@ function RT:_sync_local_maniac()
         self:_release_local_maniac()
         return
     end
-    if not local_deck_owned_verified(P, "maniac") then
+    -- Skip the second local verify only when the exact receipt readback path
+    -- already proved this same-frame lease (pre-verify ran above); every
+    -- acquire/fallback path still runs the full second verify.
+    if acquired ~= H5_SYNC_RECEIPT_OK and not local_deck_owned_verified(P, "maniac") then
         self:_release_local_maniac()
         return
     end
@@ -7375,8 +7448,9 @@ local function local_deck_post_priority(rt, t, key, binding)
         end
     end
     if not released then
-        local alpha = _effective_alpha(P._root, {})
-        if _effective_visible(P._root, {}) ~= true
+        local cache = {}
+        local alpha = _effective_alpha(P._root, cache)
+        if _effective_visible(P._root, cache) ~= true
             or alpha == nil or alpha <= 0 then
             release()
         end

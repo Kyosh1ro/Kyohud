@@ -75,14 +75,17 @@ local function panel_alive(p)
     return p ~= nil
 end
 
+local function lookup_and_invoke(obj, method_name, ...)
+    local method = obj[method_name]
+    if type(method) ~= "function" then return CALL_MISSING, nil end
+    return CALL_OK, method(obj, ...)
+end
+
 local function safe_call(obj, method_name, ...)
     if obj == nil then return CALL_MISSING, nil end
-    local ok_get, method_or_err = pcall(function() return obj[method_name] end)
-    if not ok_get then return CALL_ERROR, nil end
-    if type(method_or_err) ~= "function" then return CALL_MISSING, nil end
-    local ok_call, result = pcall(method_or_err, obj, ...)
-    if not ok_call then return CALL_ERROR, nil end
-    return CALL_OK, result
+    local ok, status, result = pcall(lookup_and_invoke, obj, method_name, ...)
+    if not ok then return CALL_ERROR, nil end
+    return status, result
 end
 
 local function is_finite(v)
@@ -289,8 +292,10 @@ function P:_create_primitives()
 end
 
 local PLAYER_FONT = "fonts/font_medium_mf"
+local VERIFY_LAYOUT_TOKEN = {}
+local retained_verify_layout = nil
 
-function P:_desired_layout()
+function P:_desired_layout(purpose)
     local lc = self._layout_cache
     if not lc then return nil end
     local w, h = lc.w, lc.h
@@ -303,8 +308,15 @@ function P:_desired_layout()
     local metrics = self._downs_metrics
     if metrics and metrics.primitive==self._downs_text and metrics.text==self._exp_downs_text
         and metrics.fs==24*ge then text_h=math.max(text_h,metrics.height) end
+    if purpose == VERIFY_LAYOUT_TOKEN and retained_verify_layout then
+        local rr = retained_verify_layout.root
+        local rdt = retained_verify_layout.downs_text
+        if rr.x == lc.x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h then
+            return retained_verify_layout
+        end
+    end
     local text_y = 192*e+16*ge-text_h/2
-    return {
+    local dl = {
         root = { x = lc.x, y = lc.y, w = w, h = h },
         gauge = { x = DOWNS_RESERVE * e, y = 192 * e, w = gauge_w, h = box_h },
         gauge_scale = ge,
@@ -319,6 +331,8 @@ function P:_desired_layout()
         downs_text_fs = 24*ge,
         condition_text_fs = 22*e,
     }
+    if purpose == VERIFY_LAYOUT_TOKEN then retained_verify_layout = dl end
+    return dl
 end
 
 function P:_apply_layout()
@@ -473,6 +487,82 @@ function P:render(snapshot, multiplier)
     end
 end
 
+local function verify_downs_style(self)
+    local c=self._downs_bg:color()
+    return math.abs(c.r-.03)<.001 and math.abs(c.g-.035)<.001 and math.abs(c.b-.043)<.001
+        and math.abs(self._downs_bg:alpha()-.86)<.001
+end
+
+local function verify_downs_text_fit(self, dl)
+    local _,_,w,h=self._downs_text:text_rect()
+    return is_finite(w) and is_finite(h) and w>=0 and h>=0
+        and w<=dl.downs_text.w+.5 and h<=dl.downs_text.h+.5
+end
+
+local function chk_geom(prim, desired)
+    local s1, ax = safe_call(prim, "x")
+    if s1 ~= CALL_OK or not is_finite(ax) then maniac_diag("full", "geometry_getter", "x", desired.x, ax); return false end
+    local s2, ay = safe_call(prim, "y")
+    if s2 ~= CALL_OK or not is_finite(ay) then maniac_diag("full", "geometry_getter", "y", desired.y, ay); return false end
+    local s3, aw = safe_call(prim, "w")
+    if s3 ~= CALL_OK or not is_finite(aw) then maniac_diag("full", "geometry_getter", "w", desired.w, aw); return false end
+    local s4, ah = safe_call(prim, "h")
+    if s4 ~= CALL_OK or not is_finite(ah) then maniac_diag("full", "geometry_getter", "h", desired.h, ah); return false end
+    if math.abs(ax - desired.x) > 0.5 then maniac_diag("full", "geometry", "x", desired.x, ax); return false end
+    if math.abs(ay - desired.y) > 0.5 then maniac_diag("full", "geometry", "y", desired.y, ay); return false end
+    if math.abs(aw - desired.w) > 0.5 then maniac_diag("full", "geometry", "w", desired.w, aw); return false end
+    if math.abs(ah - desired.h) > 0.5 then maniac_diag("full", "geometry", "h", desired.h, ah); return false end
+    return true
+end
+
+local function chk_visible(prim)
+    local s, v = safe_call(prim, "visible")
+    if s ~= CALL_OK then return true end
+    return v == true
+end
+
+local function chk_font_size(prim, size)
+    local s, f = safe_call(prim, "font_size")
+    return s == CALL_OK and is_finite(f) and math.abs(f - size) <= 0.01
+end
+
+local function chk_text(prim, expected)
+    if expected == nil then return true end
+    local s, t = safe_call(prim, "text")
+    if s ~= CALL_OK then maniac_diag("full", "player_text_readable", "predicate", true, false); return false, true end
+    return t == expected
+end
+
+local function chk_text_item(self, prim, rect, exp_text, fs)
+    if not prim or not panel_alive(prim) then
+        self._render_verified = false
+        maniac_diag("full", "player_text_alive", "predicate", true, false)
+        return false
+    end
+    if not chk_geom(prim, rect) then
+        self._render_verified = false
+        return false
+    end
+    local visible=chk_visible(prim)
+    if (prim==self._downs_label and visible) or (prim~=self._downs_label and not visible) then
+        self._render_verified = false
+        maniac_diag("full", "player_text_visibility", "predicate", true, false)
+        return false
+    end
+    if not chk_font_size(prim, fs) then
+        self._render_verified = false
+        maniac_diag("full", "player_text_font_size", "predicate", true, false)
+        return false
+    end
+    local ok, diag_done = chk_text(prim, exp_text)
+    if not ok then
+        self._render_verified = false
+        if not diag_done then maniac_diag("full", "player_text_content", "predicate", true, false) end
+        return false
+    end
+    return true
+end
+
 function P:verify()
     -- quality split approved 2026-11-10
     self._verify_ok_now = false
@@ -491,47 +581,14 @@ function P:verify()
         maniac_diag("full", "player_parent_alive", "predicate", true, false)
         return false
     end
-    local dl = self:_desired_layout()
+    local dl = self:_desired_layout(VERIFY_LAYOUT_TOKEN)
     if not dl then
         self._render_verified = false
         maniac_diag("full", "desired_layout", "predicate", true, false)
         return false
     end
-    local diag_geometry_failed = false
-    local function chk_geom(prim, desired)
-        local s1, ax = safe_call(prim, "x")
-        if s1 ~= CALL_OK or not is_finite(ax) then diag_geometry_failed = true; maniac_diag("full", "geometry_getter", "x", desired.x, ax); return false end
-        local s2, ay = safe_call(prim, "y")
-        if s2 ~= CALL_OK or not is_finite(ay) then diag_geometry_failed = true; maniac_diag("full", "geometry_getter", "y", desired.y, ay); return false end
-        local s3, aw = safe_call(prim, "w")
-        if s3 ~= CALL_OK or not is_finite(aw) then diag_geometry_failed = true; maniac_diag("full", "geometry_getter", "w", desired.w, aw); return false end
-        local s4, ah = safe_call(prim, "h")
-        if s4 ~= CALL_OK or not is_finite(ah) then diag_geometry_failed = true; maniac_diag("full", "geometry_getter", "h", desired.h, ah); return false end
-        if math.abs(ax - desired.x) > 0.5 then diag_geometry_failed = true; maniac_diag("full", "geometry", "x", desired.x, ax); return false end
-        if math.abs(ay - desired.y) > 0.5 then diag_geometry_failed = true; maniac_diag("full", "geometry", "y", desired.y, ay); return false end
-        if math.abs(aw - desired.w) > 0.5 then diag_geometry_failed = true; maniac_diag("full", "geometry", "w", desired.w, aw); return false end
-        if math.abs(ah - desired.h) > 0.5 then diag_geometry_failed = true; maniac_diag("full", "geometry", "h", desired.h, ah); return false end
-        return true
-    end
-    local function chk_visible(prim)
-        local s, v = safe_call(prim, "visible")
-        if s ~= CALL_OK then return true end
-        return v == true
-    end
-    local function chk_font_size(prim, size)
-        local s, f = safe_call(prim, "font_size")
-        return s == CALL_OK and is_finite(f) and math.abs(f - size) <= 0.01
-    end
-    local diag_text_failed = false
-    local function chk_text(prim, expected)
-        if expected == nil then return true end
-        local s, t = safe_call(prim, "text")
-        if s ~= CALL_OK then diag_text_failed = true; maniac_diag("full", "player_text_readable", "predicate", true, false); return false end
-        return t == expected
-    end
     if not chk_geom(self._root, dl.root) then
         self._render_verified = false
-        if not diag_geometry_failed then maniac_diag("full", "player_root_geometry", "predicate", true, false) end
         return false
     end
     if not chk_visible(self._root) then
@@ -539,19 +596,27 @@ function P:verify()
         maniac_diag("full", "player_root_visible", "predicate", true, false)
         return false
     end
-    if not panel_alive(self._downs_bg) or not chk_geom(self._downs_bg,dl.downs_box) or chk_visible(self._downs_bg) then
-        self._render_verified=false;if not diag_geometry_failed then maniac_diag("full", "downs_box", "predicate", true, false) end; return false
+    if not panel_alive(self._downs_bg) then
+        self._render_verified=false;maniac_diag("full", "downs_box", "predicate", true, false); return false
+    end
+    if not chk_geom(self._downs_bg,dl.downs_box) then
+        self._render_verified=false; return false
+    end
+    if chk_visible(self._downs_bg) then
+        self._render_verified=false;maniac_diag("full", "downs_box", "predicate", true, false); return false
     end
     if self._downs_icon and self._downs_icon_available then
-        if not panel_alive(self._downs_icon) or not chk_geom(self._downs_icon, dl.downs_icon) or not chk_visible(self._downs_icon) then
-            self._render_verified=false;if not diag_geometry_failed then maniac_diag("full", "downs_icon", "predicate", true, false) end; return false
+        if not panel_alive(self._downs_icon) then
+            self._render_verified=false;maniac_diag("full", "downs_icon", "predicate", true, false); return false
+        end
+        if not chk_geom(self._downs_icon, dl.downs_icon) then
+            self._render_verified=false; return false
+        end
+        if not chk_visible(self._downs_icon) then
+            self._render_verified=false;maniac_diag("full", "downs_icon", "predicate", true, false); return false
         end
     end
-    local style_ok,style_valid=pcall(function()
-        local c=self._downs_bg:color()
-        return math.abs(c.r-.03)<.001 and math.abs(c.g-.035)<.001 and math.abs(c.b-.043)<.001
-            and math.abs(self._downs_bg:alpha()-.86)<.001
-    end)
+    local style_ok,style_valid=pcall(verify_downs_style, self)
     if not style_ok or not style_valid then self._render_verified=false;maniac_diag("full", "downs_style", "predicate", true, false); return false end
     if not self._gauge then
         self._render_verified = false
@@ -563,45 +628,10 @@ function P:verify()
         self._render_verified = false
         return false
     end
-    local text_checks = {
-
-        { prim = self._downs_label, rect = dl.downs_label, exp_text = self._exp_downs_label_text, fs = dl.downs_label_fs },
-        { prim = self._downs_text, rect = dl.downs_text, exp_text = self._exp_downs_text, fs = dl.downs_text_fs },
-        { prim = self._condition_text, rect = dl.condition_text, exp_text = self._exp_condition_text, fs = dl.condition_text_fs },
-    }
-    for _, tc in ipairs(text_checks) do
-        if not tc.prim or not panel_alive(tc.prim) then
-            self._render_verified = false
-            maniac_diag("full", "player_text_alive", "predicate", true, false)
-            return false
-        end
-        if not chk_geom(tc.prim, tc.rect) then
-            self._render_verified = false
-            if not diag_geometry_failed then maniac_diag("full", "player_text_geometry", "predicate", true, false) end
-            return false
-        end
-        local visible=chk_visible(tc.prim)
-        if (tc.prim==self._downs_label and visible) or (tc.prim~=self._downs_label and not visible) then
-            self._render_verified = false
-            maniac_diag("full", "player_text_visibility", "predicate", true, false)
-            return false
-        end
-        if not chk_font_size(tc.prim, tc.fs) then
-            self._render_verified = false
-            maniac_diag("full", "player_text_font_size", "predicate", true, false)
-            return false
-        end
-        if not chk_text(tc.prim, tc.exp_text) then
-            self._render_verified = false
-            if not diag_text_failed then maniac_diag("full", "player_text_content", "predicate", true, false) end
-            return false
-        end
-    end
-    local fit_ok,fit=pcall(function()
-        local _,_,w,h=self._downs_text:text_rect()
-        return is_finite(w) and is_finite(h) and w>=0 and h>=0
-            and w<=dl.downs_text.w+.5 and h<=dl.downs_text.h+.5
-    end)
+    if not chk_text_item(self, self._downs_label, dl.downs_label, self._exp_downs_label_text, dl.downs_label_fs) then return false end
+    if not chk_text_item(self, self._downs_text, dl.downs_text, self._exp_downs_text, dl.downs_text_fs) then return false end
+    if not chk_text_item(self, self._condition_text, dl.condition_text, self._exp_condition_text, dl.condition_text_fs) then return false end
+    local fit_ok,fit=pcall(verify_downs_text_fit, self, dl)
     if not fit_ok or not fit then self._render_verified=false;maniac_diag("full", "downs_text_fit", "predicate", true, false); return false end
     self._render_verified = true
     -- quality split approved 2026-11-10
@@ -795,7 +825,7 @@ function P:verify_perk(kind)
     end
     if not reached_top then if kind == "maniac" then maniac_depth_diag(root) end; return false end
     if not self._layout_cache then if kind == "maniac" then maniac_diag("perk", "layout_cache", "predicate", true, false) end; return false end
-    local dl = self:_desired_layout()
+    local dl = self:_desired_layout(VERIFY_LAYOUT_TOKEN)
     if not dl then if kind == "maniac" then maniac_diag("perk", "desired_layout", "predicate", true, false) end; return false end
     if not chk_prim_geometry(root, dl.root) then if kind == "maniac" then maniac_diag("perk", "player_root_geometry", "predicate", true, false) end; return false end
     local gauge = self._gauge

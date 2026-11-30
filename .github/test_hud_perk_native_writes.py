@@ -952,6 +952,23 @@ class NativePerkWriteSafetyTests(unittest.TestCase):
             'repaired Maniac group must be acquired')
         """)
 
+    def test_stable_maniac_sync_certifies_once_per_update(self):
+        lua = fixture()
+        lua.execute("""
+        local verify = _P.verify_perk
+        local calls = 0
+        _P.verify_perk = function(self, kind, ...)
+            if kind == 'maniac' then calls = calls + 1 end
+            return verify(self, kind, ...)
+        end
+        for i = 1, 20 do
+            _RT:update(_mgr, 1 + i * .016, .016)
+            assert(_RT._h5_groups.local_p_maniac)
+            assert(_chain.rim:alpha() == 0 and _chain.rimbg:alpha() == 0)
+        end
+        assert(calls == 20, 'expected one fresh Maniac proof per stable update, got ' .. calls)
+        """)
+
     def test_real_native_work_bounds_after_positive_setup(self):
         for kind in ("maniac", "absorption"):
             with self.subTest(kind=kind):

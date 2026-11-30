@@ -16,8 +16,8 @@ local INK_ARMOR = Color(1, 1, 1)
 local INK_DARK = Color(11 / 255, 12 / 255, 14 / 255)
 local INK_TRACK = Color(0.10, 0.10, 0.10)
 local INK_STORED_HEALTH = Color(0.20, 0.65, 0.95)
-local INK_INFO_BG = Color(0.16, 0.06, 0.26)
-local INK_INFO_FILL = Color(0.62, 0.42, 0.92)
+local INK_INFO_BG = Color(0.15, 0.35, 0.70)
+local INK_INFO_FILL = Color(0.35, 0.65, 1.0)
 local INK_DEBT = Color(1, 0.55, 0.12)
 local INK_ABSORB = Color(0.20, 0.85, 0.95)
 -- Custom progress ink (Swansong-like). Distinct from HP green and debt orange.
@@ -334,8 +334,9 @@ function M.new(parent, name)
         self._stored_health_fill:set_visible(false)
         pcall(function() self._stored_health_fill:set_color(INK_STORED_HEALTH) end)
 
-        -- Cocaine info meter: capacity track and consumed fill share the upper
-        -- armor rim, sitting above the armor inks so both stay readable.
+        -- Cocaine info meter: capacity track and consumed fill are a full-area
+        -- overlay across the armor box, sitting above the armor inks so both
+        -- stay readable.
         self._info_meter_bg = self.root:rect({ name = name .. "_imbg", layer = 3 })
         self._info_meter_bg:set_visible(false)
         pcall(function() self._info_meter_bg:set_color(INK_INFO_BG) end)
@@ -344,7 +345,8 @@ function M.new(parent, name)
         self._info_meter_fill:set_visible(false)
         pcall(function() self._info_meter_fill:set_color(INK_INFO_FILL) end)
 
-        -- Dodge radial_custom replacement: a blue owned bar on the gauge bottom.
+        -- Dodge radial_custom replacement: a translucent blue owned overlay over
+        -- the full armor track area.
         self._dodge_bg = self.root:rect({ name = name .. "_dbg", layer = 3 })
         self._dodge_bg:set_visible(false)
         pcall(function() self._dodge_bg:set_color(INK_OUTER_TRACK) end)
@@ -383,6 +385,17 @@ end
 
 function G:_layout()
     self:render(self._health, self._armor, self._mode, self._multiplier, self._peer_color, self._health_effects)
+end
+
+local function apply_primitive(p, x, y, w, h, wanted_visible, color, wanted_alpha, text, fs, layer)
+    p:set_shape(x, y, w, h)
+    p:set_visible(wanted_visible)
+    if color then
+        p:set_color(color)
+    end
+    p:set_alpha(wanted_alpha)
+    if text then p:set_text(text); p:set_font_size(fs) end
+    if layer then p:set_layer(layer) end
 end
 
 function G:render(health, armor, mode, multiplier, peer_color, health_effects)
@@ -434,16 +447,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
             self._render_ok = false
             return
         end
-        local ok = pcall(function()
-            p:set_shape(x, y, w, h)
-            p:set_visible(wanted_visible)
-            if color then
-                p:set_color(color)
-            end
-            p:set_alpha(wanted_alpha)
-            if text then p:set_text(text); p:set_font_size(fs) end
-            if layer then p:set_layer(layer) end
-        end)
+        local ok = pcall(apply_primitive, p, x, y, w, h, wanted_visible, color, wanted_alpha, text, fs, layer)
         if not ok then self._render_ok = false end
     end
     -- Measurement changes only the numeric budgets, never the ratios or units.
@@ -623,10 +627,10 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     end
     place_outline(self._absorb_armor_outline, bx, by,
         armor_absorb_box_w, 26 * e, 2, show_armor_absorb, self._absorb_pulse_armor)
-    place(self._info_meter_bg, bx, 3 * e, im_bg_w, 2 * e,
-        INK_INFO_BG, nil, nil, 3, nil, show_im)
-    place(self._info_meter_fill, bx, 3 * e, im_fill_w, 2 * e,
-        INK_INFO_FILL, nil, nil, 3, nil, show_im)
+    place(self._info_meter_bg, bx, by, im_bg_w, 26 * e,
+        INK_INFO_BG, nil, nil, 2, 0.3, show_im)
+    place(self._info_meter_fill, bx, by, im_fill_w, 26 * e,
+        INK_INFO_FILL, nil, nil, 2, 0.65, show_im)
     place(self._health_bg, bx + 6 * e, by + 6 * e, iw, ih, INK_DARK)
     place(self.health_fill, bx + 6 * e, by + 6 * e, iw, ih)
     -- Ex-President reserve: value comes from stored stock, never extra current HP.
@@ -642,9 +646,10 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
         INK_DARK, nil, nil, 2, nil, show_stored)
     place(self._stored_health_fill, bx, 35 * e, show_stored and bw * stored_fill_ratio or 0, 4 * e,
         INK_STORED_HEALTH, nil, nil, 3, nil, show_stored)
-    -- Dodge: the native radial_custom custom channel is replaced by a blue bar
-    -- spanning the gauge bottom. Unknown, non-finite, zero or inconsistent
-    -- ratios hide both owned primitives instead of inventing progress.
+    -- Dodge: the native radial_custom custom channel is replaced by a
+    -- translucent blue overlay over the full armor track area. Unknown,
+    -- non-finite, zero or inconsistent ratios hide both owned primitives
+    -- instead of inventing progress.
     if self.root and alive(self.root) then
         if not self._dodge_bg then
             local ok, prim = pcall(function()
@@ -667,10 +672,10 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     end
     local show_dodge = dodge_ratio ~= nil and dodge_ratio > 0
     local dodge_w = show_dodge and bw * clamp01(dodge_ratio) or 0
-    place(self._dodge_bg, bx, 40 * e, bw, 2 * e,
-        INK_OUTER_TRACK, nil, nil, 3, nil, show_dodge)
-    place(self._dodge_indicator, bx, 40 * e, dodge_w, 2 * e,
-        INK_DODGE, nil, nil, 3, nil, show_dodge)
+    place(self._dodge_bg, bx, by, bw, 26 * e,
+        INK_OUTER_TRACK, nil, nil, 2, 0.35, show_dodge)
+    place(self._dodge_indicator, bx, by, dodge_w, 26 * e,
+        INK_DODGE, nil, nil, 2, 0.55, show_dodge)
     self._rendered_dodge_ratio = show_dodge and clamp01(dodge_ratio) or nil
     local x, lo = 0, 0
     for i = 1, 4 do
@@ -969,7 +974,8 @@ local function expected_entry_valid(d, diag_verifier, diag_index)
 end
 
 local function expected_has_valid_primitive(expected, index, p, diag_verifier)
-    if not p or not alive(p) then return false end
+    -- No alive probe here: the only caller (verify_perk's valid helper) checks
+    -- alive before the parent, and expected_entry_valid re-checks alive.
     local position = index[p]
     local d = position and expected[position]
     if diag_verifier and (d == nil or d.p ~= p) then
@@ -1023,6 +1029,40 @@ function G:apply_absorption_pulse(armor_alpha, health_alpha)
     return true
 end
 
+-- File-scope helpers for the runtime-driven info-meter republish path so no
+-- closures are allocated per publication. The parent probe is a protected
+-- method call and the setter block is one protected function reached with
+-- explicit arguments.
+local function info_meter_parent(p)
+    return p:parent()
+end
+
+local function info_meter_setters(p, x, y, w, h, visible, color, alpha, layer)
+    p:set_shape(x, y, w, h)
+    p:set_visible(visible)
+    if color then p:set_color(color) end
+    p:set_alpha(alpha)
+    if layer then p:set_layer(layer) end
+end
+
+local function republish_info_meter(d, p, root, base_x, base_y, base_h, w, visible)
+    if not p or not alive(p) then return false end
+    local ok_parent, parent = pcall(info_meter_parent, p)
+    if not ok_parent or parent ~= root then return false end
+    if d.x == base_x and d.y == base_y and d.w == w and d.h == base_h
+        and d.visible == visible then
+        local ok_valid, valid = pcall(expected_entry_valid, d)
+        if not ok_valid then return false end
+        if valid == true then return true end
+    end
+    local ok = pcall(info_meter_setters, p, base_x, base_y, w, base_h,
+        visible, d.color, d.alpha, d.layer)
+    if not ok then return false end
+    d.x, d.y, d.w, d.h = base_x, base_y, w, base_h
+    d.visible = visible
+    return true
+end
+
 -- Runtime-driven manager publication for the cocaine info meter. The source is
 -- copied as DATA (known/current/total/max), never as an on-screen certificate
 -- and never through _health_effects; render prefers it over the possibly stale
@@ -1050,12 +1090,20 @@ function G:apply_info_meter(source)
     local total_ratio = source.total / source.max
     local fill_ratio = source.current / source.max
     if not isfinite(total_ratio) or not isfinite(fill_ratio) then return false end
-    self._info_meter_publication = {
-        known = true,
-        current = source.current,
-        total = source.total,
-        max = source.max,
-    }
+    local publication = self._info_meter_publication
+    if type(publication) ~= "table"
+        or publication.known ~= true
+        or publication.current ~= source.current
+        or publication.total ~= source.total
+        or publication.max ~= source.max then
+        publication = {
+            known = true,
+            current = source.current,
+            total = source.total,
+            max = source.max,
+        }
+        self._info_meter_publication = publication
+    end
     local e = self._reference_scale or math.min(self._w / 440, self._h / 42)
     if not isfinite(e) or e <= 0 then return false end
     local bg_pos = index[self._info_meter_bg]
@@ -1068,32 +1116,17 @@ function G:apply_info_meter(source)
     if not fd or fd.p ~= self._info_meter_fill then return false end
     if not ad or ad.p ~= self._armor_bg then return false end
     if not expected_entry_valid(ad) then return false end
-    local base_x, base_y, base_w = ad.x, ad.y, ad.w
+    local base_x, base_y, base_w, base_h = ad.x, ad.y, ad.w, ad.h
     if not isfinite(base_x) or not isfinite(base_y)
-        or not isfinite(base_w) or base_w <= 0 then return false end
+        or not isfinite(base_w) or base_w <= 0
+        or not isfinite(base_h) or base_h <= 0 then return false end
     local show_im = source.total > 0 or source.current > 0
     local im_bg_w = show_im and base_w * clamp01(total_ratio) or 0
     local im_fill_w = show_im and base_w * clamp01(fill_ratio) or 0
-    local function republish(d, p, w, visible)
-        if not p or not alive(p) then return false end
-        local ok_parent, is_owned = pcall(function()
-            return p:parent() == self.root
-        end)
-        if not ok_parent or is_owned ~= true then return false end
-        local ok = pcall(function()
-            p:set_shape(base_x, base_y, w, 2 * e)
-            p:set_visible(visible)
-            if d.color then p:set_color(d.color) end
-            p:set_alpha(d.alpha)
-            if d.layer then p:set_layer(d.layer) end
-        end)
-        if not ok then return false end
-        d.x, d.y, d.w, d.h = base_x, base_y, w, 2 * e
-        d.visible = visible
-        return true
-    end
-    local ok_bg = republish(bd, self._info_meter_bg, im_bg_w, show_im)
-    local ok_fill = republish(fd, self._info_meter_fill, im_fill_w, show_im)
+    local ok_bg = republish_info_meter(bd, self._info_meter_bg, self.root,
+        base_x, base_y, base_h, im_bg_w, show_im)
+    local ok_fill = republish_info_meter(fd, self._info_meter_fill, self.root,
+        base_x, base_y, base_h, im_fill_w, show_im)
     return ok_bg and ok_fill
 end
 

@@ -537,22 +537,26 @@ function M:_verify_backgrounds()
     return true
 end
 
-function M:_verify_labels()
+function M:_verify_labels(check_timer)
     local g = self._layout_cache
     if not g then return false end
+    -- _verify_labels only reads shapes in this same read-only check
+    if check_timer == nil then
+        check_timer = self._timer_known and self:_is_timer_enabled() or false
+    end
     local fit = self._title_fit
     local labels = {
         {self._title_prim, g.title, fit and fit.text, g.font_size, true},
         {self._bags_label_prim, g.bags_label, self._bags_label_text, 14*g.e, true},
         {self._bags_prim, g.bags, self._bags_known and tostring(self._bags_count) or "--", 18*g.e, true}
     }
-    if self._timer_known and self:_is_timer_enabled() then
+    if check_timer then
         labels[#labels+1] = {self._timer_prim,g.timer,self._timer_text,g.font_size,true}
     end
     if not ink_matches(self._title_prim, TITLE_COLOR)
         or not ink_matches(self._bags_label_prim, LABEL_COLOR)
         or not ink_matches(self._bags_prim, LABEL_COLOR) then return false end
-    if self._timer_known and self:_is_timer_enabled()
+    if check_timer
         and not ink_matches(self._timer_prim, TIMER_COLOR) then return false end
     if not fit or fit.source ~= (self._title_text or "") or fit.w ~= g.title.w or fit.fs ~= g.font_size then return false end
     for _, item in ipairs(labels) do
@@ -789,7 +793,8 @@ function M:_verify_render(restoring_objectives)
         self._render_verified = false
         return self:_mission_trace_verdict(false, "backgrounds")
     end
-    if not self:_verify_labels() then
+    local check_timer = self._timer_known and self:_is_timer_enabled() or false
+    if not self:_verify_labels(check_timer) then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "labels")
     end
@@ -809,8 +814,7 @@ function M:_verify_render(restoring_objectives)
         self._render_verified = false
         return self:_mission_trace_verdict(false, "root_shape")
     end
-    local timer_enabled = self:_is_timer_enabled()
-    if not self._timer_known or not timer_enabled then
+    if not check_timer then
         if self:_native_objectives_conflict(restoring_objectives) then
             self._render_verified = false
             return self:_mission_trace_verdict(false,
@@ -828,19 +832,7 @@ function M:_verify_render(restoring_objectives)
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_geometry")
     end
-    if self._root_panel and panel_alive(self._root_panel) then
-        if not actual_shape_matches(self._root_panel, {
-            x = geom.root_x, y = geom.root_y,
-            w = geom.root_w, h = geom.root_h
-        }) then
-            self._render_verified = false
-            return self:_mission_trace_verdict(false, "root_shape")
-        end
-    end
-    if not actual_shape_matches(self._timer_prim, geom.timer) then
-        self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_shape")
-    end
+    -- The active timer shape was already read by _verify_labels above.
     local ok_text, text = pcall(function() return self._timer_prim:text() end)
     if not ok_text or type(text) ~= "string" then
         self._render_verified = false
@@ -864,24 +856,6 @@ function M:_verify_render(restoring_objectives)
     if math.abs(fs - geom.font_size) > 0.5 then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_font_size")
-    end
-    if self._title_prim and panel_alive(self._title_prim) then
-        if not actual_shape_matches(self._title_prim, geom.title) then
-            self._render_verified = false
-            return self:_mission_trace_verdict(false, "title_shape")
-        end
-    end
-    if self._bags_prim and panel_alive(self._bags_prim) then
-        if not actual_shape_matches(self._bags_prim, geom.bags) then
-            self._render_verified = false
-            return self:_mission_trace_verdict(false, "bags_shape")
-        end
-    end
-    if self._bags_label_prim and panel_alive(self._bags_label_prim) then
-        if not actual_shape_matches(self._bags_label_prim, geom.bags_label) then
-            self._render_verified = false
-            return self:_mission_trace_verdict(false, "bags_label_shape")
-        end
     end
     if self:_native_objectives_conflict(restoring_objectives) then
         self._render_verified = false

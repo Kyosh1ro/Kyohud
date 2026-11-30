@@ -1675,8 +1675,8 @@ check_main("final_positive")
 class GaugeInfoMeterTests(unittest.TestCase):
     """Info meter: total/max is the track, current/max is the fill.
 
-    Both are owned root rects on layer 3 inside the armor upper rim
-    (y = 3*e, h = 2*e) starting at _armor_bg.x. Total and current stay
+    Both are owned root rects on layer 2 spanning the full armor track
+    (y = 3*e, h = 26*e) starting at _armor_bg.x. Total and current stay
     distinct, colors stay non-white and readable, and zero/unknown/max-invalid
     states hide both without bad geometry. RED: the two primitives do not
     exist yet; no production edits, native writes or other effects here.
@@ -1715,8 +1715,8 @@ class GaugeInfoMeterTests(unittest.TestCase):
                     prim = getattr(positive, name)
                     self.assertTrue(bool(prim.visible),
                         f"scale {scale}: positive info {name} must be visible")
-                    self.assertEqual(int(prim.layer), 3,
-                        f"scale {scale}: info {name} must sit on layer 3")
+                    self.assertEqual(int(prim.layer), 2,
+                        f"scale {scale}: info {name} must sit on layer 2")
                     self.assertTrue(bool(prim.on_root),
                         f"scale {scale}: info {name} must be a root rect")
                     self.assertAlmostEqual(float(prim.geom.x), track_x,
@@ -1725,9 +1725,9 @@ class GaugeInfoMeterTests(unittest.TestCase):
                     self.assertAlmostEqual(float(prim.geom.y), 3 * scale,
                         delta=0.01,
                         msg=f"scale {scale}: info {name} y must be 3*e")
-                    self.assertAlmostEqual(float(prim.geom.h), 2 * scale,
+                    self.assertAlmostEqual(float(prim.geom.h), 26 * scale,
                         delta=0.01,
-                        msg=f"scale {scale}: info {name} h must be 2*e")
+                        msg=f"scale {scale}: info {name} h must be 26*e")
                 self.assertAlmostEqual(float(positive.bg.geom.w),
                     track_w * 0.8, delta=0.01,
                     msg=f"scale {scale}: info bg width must be total/max * "
