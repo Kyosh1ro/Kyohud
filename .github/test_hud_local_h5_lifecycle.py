@@ -740,6 +740,24 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                 _peer_id = 3, _ai = false, _panel = _REMOTE,
                 _special_equipment = {},
             }
+            -- A native slot is leased only for the remote human its owned card
+            -- really presents: make slot 3 that genuine occupant (session peer,
+            -- taken criminals record, refreshed roster and one presentation).
+            local session = managers.network:session()
+            local remote_peer = getmetatable(session:peer(2)):new(3, "Remote3", 1, 0, nil)
+            session:_register_peer(remote_peer)
+            for _, rec in ipairs(managers.criminals:characters()) do
+                if rec.data and rec.data.panel_id == 3 then
+                    rec.peer_id = 3
+                    rec.data.ai = false
+                end
+            end
+            ACT:refresh_crew(mgr, 2)
+            R:update(mgr, 1.17, .07)
+            local shown_remote = C._native_coverage and C._native_coverage[3]
+            assert(shown_remote and shown_remote.valid and shown_remote.slot == 3
+                and shown_remote.peer_id == 3 and shown_remote.ai == false,
+                "card 3 must present the remote human that owns native slot 3")
 
             _progress_before = _G._teammate_progress_calls or 0
             mgr:teammate_progress(3, 1, true, "revive", 10, nil)

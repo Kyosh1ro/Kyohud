@@ -4838,8 +4838,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     if self._h5_groups then
         local crew_decks = self._crew_perkdeck
         if crew_decks then
-            for slot = 1, CREW_DECK_MAX do
-                local binding = crew_decks[slot]
+            for _, binding in pairs(crew_decks) do
                 if binding and binding.leased == true and binding.group_key then
                     handled_keys[binding.group_key] = true
                 end
@@ -8249,20 +8248,41 @@ function RT:_sync_crew_perkdeck(mgr, t)
         self:_release_crew_perkdeck()
         return
     end
-    for slot = 1, CREW_DECK_MAX do
-        local card = C._cards and C._cards[slot]
-        local binding = self._crew_perkdeck and self._crew_perkdeck[slot] or nil
-        local group_key = CREW_DECK_GROUP_PREFIX .. slot
+    local coverage = C._native_coverage
+    local ACT = kyohud.hud.actors
+    local claimed = nil
+    for pos = 1, CREW_DECK_MAX do
+        local card = C._cards and C._cards[pos]
+        -- A native HUD slot is not a card index. Resolve the slot of the exact
+        -- remote human this card last presented, and require the live roster
+        -- to still place that same occupant here; the lease stays keyed by the
+        -- native slot that owns the leaves. Anything else keeps the native leaf.
+        local slot, peer_id = nil, nil
+        local shown = coverage and coverage[pos]
+        if type(shown) == "table" and shown.valid == true and shown.ai == false
+            and finite(shown.slot) and shown.slot >= 1 and shown.slot <= MAX_H5_SLOTS
+            and shown.slot == math.floor(shown.slot)
+            and ACT and type(ACT.crew_native_occupant) == "function" then
+            local live_pos, live_token = ACT:crew_native_occupant(shown.slot, shown.peer_id)
+            if live_pos == pos and live_token ~= nil and live_token == shown.occupant_token then
+                slot, peer_id = shown.slot, shown.peer_id
+            end
+        end
+        local binding = slot and self._crew_perkdeck and self._crew_perkdeck[slot] or nil
+        local group_key = slot and (CREW_DECK_GROUP_PREFIX .. slot) or nil
         local card_ready = false
-        if card ~= nil and type(card._all_live) == "function" then
+        if slot and card ~= nil and type(card._all_live) == "function" then
             local live_ok, live_now = pcall(card._all_live, card)
             card_ready = live_ok and live_now == true
         end
         -- The local player's dedicated panel is owned by the local per-deck
         -- subsystems and is never treated as a remote crew slot.
         if slot == h5_player_slot() then card_ready = false end
+        if card_ready then
+            claimed = claimed or {}
+            claimed[slot] = true
+        end
         if not card_ready then
-            if binding then self:_release_crew_perkdeck(slot) end
             if card and type(card.set_perkdeck) == "function" then
                 card:set_perkdeck(nil)
                 pcall(card._render_perkdeck, card)
@@ -8285,6 +8305,7 @@ function RT:_sync_crew_perkdeck(mgr, t)
             -- occupancy (nil AI flag) and bots keep the native leaf untouched,
             -- so the existing fail-closed guard behavior is preserved.
             local eligible = type(entry) == "table" and entry._ai == false
+                and entry._peer_id == peer_id
             if not eligible or not radial or not panel_alive(radial) then
                 if binding then self:_release_crew_perkdeck(slot) end
                 card:set_perkdeck(data)
@@ -8493,6 +8514,18 @@ function RT:_sync_crew_perkdeck(mgr, t)
                 local indicator_held = crew_deck_held(binding, indicator)
                 local native_alpha = type(indicator_state) == "table"
                     and indicator_state.alpha or nil
+                -- While the lease masks the rim, its mediated native writes keep
+                -- the alpha the animation asked for as the lease's restore value.
+                if indicator_held and native_alpha == 0 then
+                    local held_state = self._h5_groups and self._h5_groups[group_key]
+                    local nv = kyohud.hud.native_visibility
+                    if held_state and held_state._release_pending ~= true
+                        and nv and type(nv._held_native_alpha) == "function" then
+                        local held_alpha = nv:_held_native_alpha(
+                            held_state.owner, held_state.generation, indicator)
+                        if finite(held_alpha) then native_alpha = held_alpha end
+                    end
+                end
                 local damage_active = crew_deck_leaf_active(indicator_state, indicator_held)
                 local damage_alpha = 1
                 local damage_until = binding and binding.damage_until or nil
@@ -8570,11 +8603,26 @@ function RT:_sync_crew_perkdeck(mgr, t)
                         data = data,
                         damage_until = damage_until,
                         damage_alpha = damage_last_alpha,
+                        -- The occupant this lease was certified for. Remote
+                        -- native writes are mediated only for that occupant.
+                        position = pos,
+                        occupant_token = shown.occupant_token,
+                        peer_id = peer_id,
                         leased = true,
                     }
                 else
                     if self._crew_perkdeck then self._crew_perkdeck[slot] = nil end
                 end
+            end
+        end
+    end
+    -- A slot no card claimed in this pass (occupant gone, moved, replaced or
+    -- no longer presented) returns its leaves to the native HUD.
+    local decks = self._crew_perkdeck
+    if decks then
+        for held_slot in pairs(decks) do
+            if not (claimed and claimed[held_slot]) then
+                self:_release_crew_perkdeck(held_slot)
             end
         end
     end

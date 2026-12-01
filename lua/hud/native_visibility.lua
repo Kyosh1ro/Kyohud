@@ -250,7 +250,7 @@ function NV:_begin_native_color(owner, generation, leaf)
     if not err and actual == 0 then return record end
 end
 
-function NV:_finish_native_color(record)
+function NV:_finish_native_color(record, native_alpha)
     local leaf = record.object
     if not self:_is_allowed(leaf, "alpha") or not is_obj_alive(leaf) or record.applied_value ~= 0
         or indexed_entry(self, self:_get_entry_index(), leaf, "alpha") ~= record then
@@ -258,12 +258,27 @@ function NV:_finish_native_color(record)
     end
     local actual, err = self:_read_value(leaf, "alpha")
     if err or not is_valid_value("alpha", actual) then return false end
-    -- Some setters preserve alpha. Keep the prior restore value in that case.
-    if actual == 0 then return true end
+    -- Some setters preserve alpha. Keep the prior restore value in that case,
+    -- unless the caller names the exact alpha the native writer just asked for.
+    if actual == 0 then
+        if native_alpha == 0 then record.old_value = 0 end
+        return true
+    end
     record.old_value = actual
     if not self:_write_value(leaf, "alpha", 0) then return false end
     local after, read_error = self:_read_value(leaf, "alpha")
     return not read_error and after == 0
+end
+
+-- The alpha a known native writer last asked for on a leaf this exact lease
+-- keeps at 0. Read-only: never a way to acquire, repair or verify a lease.
+function NV:_held_native_alpha(owner, generation, leaf)
+    if not self:_is_allowed(leaf, "alpha") then return nil end
+    local record = indexed_entry(self, self:_get_entry_index(), leaf, "alpha")
+    if record and record.owner == owner and record.generation == generation
+        and record.applied_value == 0 and is_finite(record.old_value) then
+        return record.old_value
+    end
 end
 
 function NV:acquire(owner, generation, requests)

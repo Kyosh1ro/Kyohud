@@ -35,7 +35,11 @@ local function animate_leaf(entry, panel, kind, leaf, fn, ...)
             local token = rt and rt._perk_batch_begin
                 and rt:_perk_batch_begin(entry, panel, kind) or nil
             local result = pack(coroutine.resume(co, unpack(inner, 1, inner.n)))
-            if token and rt then rt:_perk_batch_end(token, result[1]) end
+            if token and rt then
+                rt:_perk_batch_end(token, result[1])
+            elseif S.crew_deck_after_batch then
+                S.crew_deck_after_batch(entry, panel)
+            end
             if not result[1] then error(result[2], 0) end
             if coroutine.status(co) == "dead" then
                 return unpack(result, 2, result.n)
@@ -73,7 +77,15 @@ local function panel_proxy(entry, panel)
                             if rt then
                                 token = rt:_perk_native_before(entry, panel, leaf, kind)
                             end
-                            local result = pack(pcall(fn, leaf, ...))
+                            local result
+                            if rt and not token and S.crew_deck_write then
+                                -- Not the managed local panel: a remote human slot
+                                -- mediates only its own held deck leaves, else writes plainly.
+                                result = pack(pcall(S.crew_deck_write, entry, panel, panel,
+                                    name, leaf, method, fn, ...))
+                            else
+                                result = pack(pcall(fn, leaf, ...))
+                            end
                             if token and rt then
                                 rt:_perk_native_after(token, result[1])
                             end
@@ -124,7 +136,11 @@ function S:install(class)
                 and rt:_perk_batch_begin(entry, panel, "maniac") or nil
             local result = pack(pcall(info, entry, ...))
             if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
-            if token and rt then rt:_perk_batch_end(token, result[1]) end
+            if token and rt then
+                rt:_perk_batch_end(token, result[1])
+            elseif S.crew_deck_after_batch then
+                S.crew_deck_after_batch(entry, panel)
+            end
             if not result[1] then error(result[2], 0) end
             return unpack(result, 2, result.n)
         end
@@ -157,7 +173,11 @@ function S:install(class)
                     and rt:_perk_batch_begin(entry, real_panel, "absorption") or nil
                 local result = pack(coroutine.resume(co, unpack(args, 1, args.n)))
                 if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
-                if token and rt then rt:_perk_batch_end(token, result[1]) end
+                if token and rt then
+                    rt:_perk_batch_end(token, result[1])
+                elseif real_panel ~= nil and S.crew_deck_after_batch then
+                    S.crew_deck_after_batch(entry, real_panel)
+                end
                 if not result[1] then error(result[2], 0) end
                 if coroutine.status(co) == "dead" then
                     return unpack(result, 2, result.n)
@@ -849,6 +869,17 @@ end
 local function dodge_teammate_call(original, entry, ...)
     local rt = runtime()
     local panel = type(entry) == "table" and entry._radial_health_panel or nil
+    if panel ~= nil and S.crew_deck_remote and S.crew_deck_remote(entry) then
+        -- A remote human slot: the untouched native body runs against the
+        -- proxy so its exact held radial_custom leaf stays masked.
+        local proxy = panel_proxy(entry, panel)
+        entry._radial_health_panel = proxy
+        local result = pack(pcall(original, entry, ...))
+        if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
+        S.crew_deck_after_batch(entry, panel)
+        if not result[1] then error(result[2], 0) end
+        return unpack(result, 2, result.n)
+    end
     if not managed_dodge_enabled(rt) or panel == nil then
         return original(entry, ...)
     end
@@ -1417,3 +1448,290 @@ local function install_crew_color(class)
 end
 
 install_crew_color(HUDTeammate)
+
+-- Remote deck writers. The native panel of a remote human keeps rewriting the
+-- leaves its owned crew card holds at alpha 0: the Maniac relay and its tween,
+-- the per-frame absorption blink, the three-second damage flash, the custom
+-- radial and the delayed-damage leaves. Each write is mediated only while the
+-- exact leaf belongs to the crew_deck lease of the occupant that is still live
+-- in that slot; nothing is cached across writes. Whether the card is shown
+-- stays the deck sync's decision: keeping a held leaf at 0 never exposes or
+-- hides anything that sync did not already settle.
+local CREW_DECK_DELAYED = {
+    radial_delayed_damage_armor = true, radial_delayed_damage_health = true,
+}
+local CREW_DECK_DIRTY_MAX = 32
+local crew_deck_dirty, crew_deck_dirty_n = {}, 0
+
+local function crew_deck_check_chain(entry, radial, parent, name, leaf)
+    local entry_panel, player = entry._panel, entry._player_panel
+    if not entry_panel or not player or entry_panel:child("player") ~= player
+        or player:parent() ~= entry_panel
+        or player:child("radial_health_panel") ~= radial or radial:parent() ~= player then
+        return false
+    end
+    if parent ~= radial and (radial:child("radial_delayed_damage") ~= parent
+        or parent:parent() ~= radial) then
+        return false
+    end
+    return parent:child(name) == leaf and leaf:parent() == parent
+end
+
+local function crew_deck_leaf_current(entry, radial, parent, name, leaf)
+    local ok, matches = pcall(crew_deck_check_chain, entry, radial, parent, name, leaf)
+    return ok and matches == true
+end
+
+-- Cheap ownership first (is this leaf in the slot's binding at all?), then the
+-- live identity of the occupant, then the exact H5 group. Read anew per write.
+local function crew_deck_state(entry, radial, leaf)
+    local rt = runtime()
+    local decks = rt and rt._crew_perkdeck
+    local binding = decks and decks[entry._id]
+    if type(binding) ~= "table" or binding.leased ~= true or type(binding.leaves) ~= "table"
+        or binding.entry_panel ~= entry._panel or binding.radial ~= radial then return nil end
+    local held = false
+    for i = 1, #binding.leaves do
+        if binding.leaves[i] == leaf then held = true; break end
+    end
+    if not held then return nil end
+    local pos, token = crew_color_position(rt, entry)
+    if not pos or token == nil or binding.position ~= pos or binding.occupant_token ~= token
+        or binding.manager ~= rt._manager then return nil end
+    local state = rt._h5_groups and rt._h5_groups[binding.group_key]
+    if not state or state._release_pending or state.property ~= "alpha"
+        or state.manager ~= rt._manager or state.root_gen ~= rt._generation
+        or state.entry_panel ~= entry._panel then return nil end
+    return state, rt
+end
+
+local function crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv, record, stamp, alpha, ok, ...)
+    if ok and select(1, ...) ~= false and H.native_visibility == nv
+        and crew_deck_state(entry, radial, leaf) == state
+        and crew_deck_leaf_current(entry, radial, parent, name, leaf)
+        and not nv:_finish_native_color(record, alpha) then
+        -- The exact owned-alpha readback failed: hand the whole deck lease back
+        -- so the native leaf, not a half-masked one, is what remains.
+        rt:_release_crew_perkdeck(entry._id)
+    end
+    if stamp then rt:_residual_record("crew_native_color", stamp) end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function crew_deck_write(entry, radial, parent, name, leaf, method, fn, ...)
+    local settings = kyohud.settings
+    if not settings or settings.enable_crew ~= true then return fn(leaf, ...) end
+    if crew_deck_dirty_n < CREW_DECK_DIRTY_MAX then
+        crew_deck_dirty_n = crew_deck_dirty_n + 1
+        crew_deck_dirty[crew_deck_dirty_n] = leaf
+    end
+    if method ~= "set_color" and method ~= "set_alpha" then return fn(leaf, ...) end
+    local state, rt = crew_deck_state(entry, radial, leaf)
+    local nv = H.native_visibility
+    if state and nv and type(nv._begin_native_color) == "function"
+        and type(nv._finish_native_color) == "function"
+        and crew_deck_leaf_current(entry, radial, parent, name, leaf) then
+        local record = nv:_begin_native_color(state.owner, state.generation, leaf)
+        if record then
+            -- set_alpha names the exact alpha the native wants back later,
+            -- including 0; set_color resets it through the colour's own alpha.
+            local alpha = nil
+            if method == "set_alpha" then alpha = (...) end
+            return crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv, record,
+                rt:_residual_stamp(), alpha, pcall(fn, leaf, ...))
+        end
+    end
+    return fn(leaf, ...)
+end
+
+-- End of one native batch (a relay body or one animation resume). A leaf the
+-- native just left visible and unmasked is not held yet: run the ordinary deck
+-- sync now, before control returns to the renderer, so it renders, certifies
+-- and leases (or fails closed) exactly as on a presented frame. A batch whose
+-- leaves all stayed masked costs two reads per written leaf.
+local function crew_deck_after_batch(entry, radial)
+    local n = crew_deck_dirty_n
+    if n == 0 then return end
+    crew_deck_dirty_n = 0
+    local exposed = false
+    for i = 1, n do
+        local leaf = crew_deck_dirty[i]
+        crew_deck_dirty[i] = nil
+        if not exposed and read(leaf, "visible") == true then
+            local alpha = read(leaf, "alpha")
+            if not finite(alpha) or alpha > 0 then exposed = true end
+        end
+    end
+    if not exposed then return end
+    local rt = runtime()
+    local pos, token = crew_color_position(rt, entry)
+    if not pos or token == nil or type(rt._sync_crew_perkdeck) ~= "function" then return end
+    pcall(rt._sync_crew_perkdeck, rt, rt._manager, nil)
+end
+
+-- A remote human slot that the live roster currently presents on a card.
+local function crew_deck_remote(entry)
+    if type(entry) ~= "table" then return false end
+    local pos, token = crew_color_position(runtime(), entry)
+    return pos ~= nil and token ~= nil
+end
+
+-- Never the dedicated local panel (its own seams own it), a bot or an unknown
+-- occupant. Ownership itself is still proved lazily at every write.
+local function crew_deck_candidate(entry)
+    if type(entry) ~= "table" or entry._ai ~= false or not HUDManager
+        or not finite(entry._id) or entry._id == HUDManager.PLAYER_PANEL then return false end
+    local settings = kyohud.settings
+    return settings ~= nil and settings.enable_hud_foundation == true
+        and settings.enable_crew == true and _G.IS_VR ~= true
+end
+
+S.crew_deck_write = crew_deck_write
+S.crew_deck_after_batch = crew_deck_after_batch
+S.crew_deck_remote = crew_deck_remote
+
+-- Run an engine-driven native animation body in its own coroutine so every
+-- resume ends on the batch boundary. Receiver, arguments and yields are kept.
+local function crew_deck_resume_batches(entry, radial, body, ...)
+    local co = coroutine.create(body)
+    local inner = pack(...)
+    while true do
+        local result = pack(coroutine.resume(co, unpack(inner, 1, inner.n)))
+        crew_deck_after_batch(entry, radial)
+        if not result[1] then error(result[2], 0) end
+        if coroutine.status(co) == "dead" then
+            return unpack(result, 2, result.n)
+        end
+        inner = pack(coroutine.yield(unpack(result, 2, result.n)))
+    end
+end
+
+local function crew_deck_leaf_proxy(entry, radial, parent, name, leaf)
+    local methods = {}
+    return setmetatable({}, {__index = function(_, method)
+        local fn = leaf[method]
+        if type(fn) ~= "function" then return fn end
+        local bound = methods[method]
+        if not bound then
+            if setters[method] then
+                bound = function(_, ...)
+                    return crew_deck_write(entry, radial, parent, name, leaf, method, fn, ...)
+                end
+            else
+                bound = function(_, ...) return fn(leaf, ...) end
+            end
+            methods[method] = bound
+        end
+        return bound
+    end})
+end
+
+local function crew_deck_real_radial(entry)
+    local radial = read(entry._player_panel, "child", "radial_health_panel")
+    if radial ~= nil and read(radial, "parent") == entry._player_panel then return radial end
+end
+
+-- The damage flash receives its leaf as an argument, not through the panel
+-- field: hand the native body a proxy of that exact leaf instead.
+local function install_crew_damage(class, installed)
+    local native = class._animate_damage_taken
+    if type(native) ~= "function" or installed.crew_damage then return end
+    local function wrapped(entry, indicator, ...)
+        local radial = crew_deck_candidate(entry) and indicator ~= nil
+            and crew_deck_real_radial(entry) or nil
+        if not radial or read(radial, "child", "damage_indicator") ~= indicator then
+            return native(entry, indicator, ...)
+        end
+        local proxy = crew_deck_leaf_proxy(entry, radial, radial, "damage_indicator", indicator)
+        return crew_deck_resume_batches(entry, radial, native, entry, proxy, ...)
+    end
+    installed.crew_damage = wrapped
+    class._animate_damage_taken = wrapped
+end
+
+-- update_delayed_damage reads its two leaves under their own container. Only
+-- that container is proxied; every other child keeps whatever the panel field
+-- already resolves to (the real panel, or the health/armor colour proxy).
+local function crew_deck_delayed_proxy(entry, radial, inner)
+    local leaves = {}
+    local container_proxy, container_real
+    local function leaf_child(_, leaf_name)
+        local leaf = container_real:child(leaf_name)
+        if not leaf or not CREW_DECK_DELAYED[leaf_name] then return leaf end
+        local cached = leaves[leaf_name]
+        if not cached or cached.leaf ~= leaf then
+            cached = {leaf = leaf, proxy = crew_deck_leaf_proxy(
+                entry, radial, container_real, leaf_name, leaf)}
+            leaves[leaf_name] = cached
+        end
+        return cached.proxy
+    end
+    local function child(_, name)
+        if name ~= "radial_delayed_damage" then return inner:child(name) end
+        local container = radial:child(name)
+        if not container then return container end
+        if container_real ~= container then
+            container_real = container
+            leaves = {}
+            container_proxy = setmetatable({}, {__index = function(_, key)
+                if key == "child" then return leaf_child end
+                local fn = container[key]
+                if type(fn) == "function" then
+                    return function(_, ...) return fn(container, ...) end
+                end
+                return fn
+            end})
+        end
+        return container_proxy
+    end
+    return setmetatable({}, {__index = function(_, key)
+        if key == "child" then return child end
+        local fn = inner[key]
+        if type(fn) == "function" then return function(_, ...) return fn(inner, ...) end end
+        return fn
+    end})
+end
+
+local function crew_deck_restore_delayed(entry, radial, current, proxy, ok, ...)
+    if entry._radial_health_panel == proxy then entry._radial_health_panel = current end
+    crew_deck_after_batch(entry, radial)
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function install_crew_delayed(class, installed)
+    local native = class.update_delayed_damage
+    if type(native) ~= "function" or installed.crew_delayed then return end
+    -- One proxy per entry while it wraps the same real panel: the native calls
+    -- this on every resume of the health tween, with the panel field restored.
+    local proxies = setmetatable({}, {__mode = "k"})
+    local function wrapped(entry, ...)
+        local current = type(entry) == "table" and entry._radial_health_panel or nil
+        local radial = current ~= nil and crew_deck_candidate(entry)
+            and crew_deck_real_radial(entry) or nil
+        if not radial then return native(entry, ...) end
+        local cached = proxies[entry]
+        if not cached or cached.radial ~= radial or cached.inner ~= current then
+            cached = {radial = radial, inner = current,
+                proxy = crew_deck_delayed_proxy(entry, radial, current)}
+            -- Only the steady state is worth keeping; a nested colour proxy
+            -- lives for one native call.
+            if current == radial then proxies[entry] = cached end
+        end
+        local proxy = cached.proxy
+        entry._radial_health_panel = proxy
+        return crew_deck_restore_delayed(entry, radial, current, proxy, pcall(native, entry, ...))
+    end
+    installed.crew_delayed = wrapped
+    class.update_delayed_damage = wrapped
+end
+
+local function install_crew_deck(class)
+    local installed = S._installed and S._installed[class]
+    if not installed then return end
+    install_crew_damage(class, installed)
+    install_crew_delayed(class, installed)
+end
+
+install_crew_deck(HUDTeammate)
