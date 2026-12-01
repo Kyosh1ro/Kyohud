@@ -94,7 +94,7 @@ delayed:set_shape(0, 0, 60, 60)
 _crew_delayed = delayed
 _crew_delayed_armor = delayed:bitmap({name = "radial_delayed_damage_armor"})
 _crew_delayed_health = delayed:bitmap({name = "radial_delayed_damage_health"})
-_deck_masks = 0
+_deck_masks, _deck_alpha_writes = 0, 0
 _deck_leaves = {_crew_abs_shield, _crew_abs_health, _crew_custom, _crew_damage,
     _crew_delayed_armor, _crew_delayed_health}
 for _, leaf in ipairs(_deck_leaves) do
@@ -108,6 +108,7 @@ for _, leaf in ipairs(_deck_leaves) do
         self._alpha = c.a  -- Diesel's Color alpha also resets alpha().
     end
     leaf.set_alpha = function(self, a)
+        _deck_alpha_writes = _deck_alpha_writes + 1
         if a == 0 then _deck_masks = _deck_masks + 1 end
         return raw_alpha(self, a)
     end
@@ -164,6 +165,11 @@ class CrewRemoteDeckWriterTests(unittest.TestCase):
             end
             local hidden, leaked = _scan(21, 140)
             _hidden, _leaked = _hidden + hidden, _leaked + leaked
+            -- The absorption value has settled: only the blink still runs.
+            local writes = _deck_alpha_writes
+            hidden, leaked = _scan(141, 260)
+            _hidden, _leaked = _hidden + hidden, _leaked + leaked
+            _blink_writes = _deck_alpha_writes - writes
             _releases = releases
             _same_group = _deck_group() == group
             _owned = C._cards[2]._deck_kingpin_shield:visible() and C:_verify_render()
@@ -179,6 +185,8 @@ class CrewRemoteDeckWriterTests(unittest.TestCase):
         self.assertEqual(int(g._leaked), 0,
             "the native absorption rim must never be visible at a frame end")
         self.assertEqual(int(g._releases), 0, "the held lease must not be released by the blink")
+        self.assertEqual(int(g._blink_writes), 0,
+            "a masked leaf's per-frame blink is kept as the restore value, not written")
         self.assertIs(bool(g._same_group), True, "the same lease is kept across frames")
         self.assertIs(bool(g._owned), True, "the owned absorption indicator stays certified")
         self.assertIs(bool(g._restored), True,

@@ -8152,6 +8152,8 @@ end
 -- Read one remote native leaf without mutating it. The color red channel is the
 -- native radial progress for meter-shaped leaves; it stays readable while the
 -- alpha lease hides the leaf.
+local function crew_deck_color_red(color) return color.r end
+
 local function crew_deck_leaf_read(leaf)
     if not leaf or not panel_alive(leaf) then return nil end
     local vs, visible = safe_call(leaf, "visible")
@@ -8160,7 +8162,7 @@ local function crew_deck_leaf_read(leaf)
     local ratio
     local cs, color = safe_call(leaf, "color")
     if cs == CALL_OK and color ~= nil then
-        local ok, r = pcall(function() return color.r end)
+        local ok, r = pcall(crew_deck_color_red, color)
         if ok and finite(r) and r >= 0 and r <= 1 then ratio = r end
     end
     return {

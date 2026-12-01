@@ -1519,9 +1519,27 @@ local function crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv
     return ...
 end
 
+-- The absorption blink and the damage fade call set_alpha on every frame. On a
+-- leaf this slot's lease already masks, that call only names the alpha the
+-- native wants back: keep it as the lease's restore value. Nothing reaches the
+-- engine, so there is no identity to prove, nothing to re-mask and no garbage.
+local function crew_deck_defer_alpha(entry, radial, leaf, alpha)
+    local nv = H.native_visibility
+    local rt = runtime()
+    local decks = rt and rt._crew_perkdeck
+    local binding = decks and decks[entry._id]
+    if not nv or type(nv._defer_native_alpha) ~= "function" or type(binding) ~= "table"
+        or binding.leased ~= true or type(binding.leaves) ~= "table"
+        or binding.entry_panel ~= entry._panel or binding.radial ~= radial then return false end
+    local state = rt._h5_groups and rt._h5_groups[binding.group_key]
+    if not state or state._release_pending or state.property ~= "alpha" then return false end
+    return nv:_defer_native_alpha(state.owner, state.generation, leaf, alpha) == true
+end
+
 local function crew_deck_write(entry, radial, parent, name, leaf, method, fn, ...)
     local settings = kyohud.settings
     if not settings or settings.enable_crew ~= true then return fn(leaf, ...) end
+    if method == "set_alpha" and crew_deck_defer_alpha(entry, radial, leaf, (...)) then return end
     if crew_deck_dirty_n < CREW_DECK_DIRTY_MAX then
         crew_deck_dirty_n = crew_deck_dirty_n + 1
         crew_deck_dirty[crew_deck_dirty_n] = leaf

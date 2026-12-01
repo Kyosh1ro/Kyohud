@@ -270,6 +270,18 @@ function NV:_finish_native_color(record, native_alpha)
     return not read_error and after == 0
 end
 
+-- A known native writer asked for this alpha on a leaf this exact lease masks.
+-- Keep it as the restore value without touching the engine: the leaf stays at
+-- the applied 0, so there is nothing to write, re-mask or verify.
+function NV:_defer_native_alpha(owner, generation, leaf, alpha)
+    if not is_valid_value("alpha", alpha) then return false end
+    local record = indexed_entry(self, self:_get_entry_index(), leaf, "alpha")
+    if not record or record.owner ~= owner or record.generation ~= generation
+        or record.applied_value ~= 0 then return false end
+    record.old_value = alpha
+    return true
+end
+
 -- The alpha a known native writer last asked for on a leaf this exact lease
 -- keeps at 0. Read-only: never a way to acquire, repair or verify a lease.
 function NV:_held_native_alpha(owner, generation, leaf)

@@ -659,6 +659,26 @@ function Card:set_perkdeck(data)
     self._perkdeck = type(data) == "table" and data or nil
 end
 
+-- Plain-value comparison and snapshot of the small deck input table.
+local function deck_same(a, b, depth)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" or depth > 3 then return false end
+    for k, v in pairs(a) do
+        if not deck_same(v, b[k], depth + 1) then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
+local function deck_copy(v, depth)
+    if type(v) ~= "table" or depth > 3 then return v end
+    local out = {}
+    for k, item in pairs(v) do out[k] = deck_copy(item, depth + 1) end
+    return out
+end
+
 function Card:_hide_perkdeck_prims()
     for _, key in ipairs(DECK_PRIM_KEYS) do
         local p = self[key]
@@ -677,11 +697,21 @@ function Card:_render_perkdeck()
         self:_hide_perkdeck_prims()
         self._deck_exp = nil
         self._deck_hidden = nil
+        self._deck_rendered = nil
         return false
     end
     local data = self._perkdeck
     if not (type(data) == "table" and data.active == true)
         and self._deck_hidden == true and self._deck_exp ~= nil then
+        if self:verify_deck() then return true end
+    end
+    -- Same card size and the same deck inputs as the last full render: the
+    -- primitives only have to be proved again, not rewritten. Any drift fails
+    -- the proof and falls through to the full render below.
+    local rendered_from = self._deck_rendered
+    if self._deck_exp ~= nil and rendered_from ~= nil
+        and rendered_from.w == g.w and rendered_from.h == g.h
+        and deck_same(rendered_from.data, data, 0) then
         if self:verify_deck() then return true end
     end
     local exp = {}
@@ -859,10 +889,12 @@ function Card:_render_perkdeck()
         self:_hide_perkdeck_prims()
         self._deck_exp = nil
         self._deck_hidden = nil
+        self._deck_rendered = nil
         return false
     end
     self._deck_exp = exp
     self._deck_hidden = not (type(data) == "table" and data.active == true)
+    self._deck_rendered = {w = g.w, h = g.h, data = deck_copy(data, 0)}
     return true
 end
 
@@ -880,48 +912,58 @@ function Card:verify_deck()
                 result = false
                 return
             end
-            local geo = ent.geo
-            if not (near(p:x(), geo.x) and near(p:y(), geo.y)
-                and near(p:w(), geo.w) and near(p:h(), geo.h)) then
-                result = false
-                return
-            end
-            if p:visible() ~= ent.visible then
-                result = false
-                return
-            end
-            if not color_near(p:alpha(), ent.alpha) then
-                result = false
-                return
-            end
-            if ent.color then
-                local c = nil
-                pcall(function() c = p:color() end)
-                if not c or not color_near(c.r or 0, ent.color.r)
-                    or not color_near(c.g or 0, ent.color.g)
-                    or not color_near(c.b or 0, ent.color.b) then
+            if ent.visible ~= true then
+                -- A hidden primitive draws nothing: proving it is still hidden
+                -- is the whole proof. Its stale shape and colour are rewritten
+                -- by the full render before it is ever shown again.
+                if p:visible() ~= false then
                     result = false
                     return
                 end
-            end
-            if ent.kind == "text" then
-                if p:text() ~= ent.text then
+            else
+                local geo = ent.geo
+                if not (near(p:x(), geo.x) and near(p:y(), geo.y)
+                    and near(p:w(), geo.w) and near(p:h(), geo.h)) then
                     result = false
                     return
                 end
-                if not near(p:font_size(), ent.fsize) then
+                if p:visible() ~= ent.visible then
                     result = false
                     return
                 end
-                if ent.visible then
-                    local tw, th = measure(p)
-                    if not tw then
+                if not color_near(p:alpha(), ent.alpha) then
+                    result = false
+                    return
+                end
+                if ent.color then
+                    -- Already inside the protected pass: a failing read fails the proof.
+                    local c = p:color()
+                    if not c or not color_near(c.r or 0, ent.color.r)
+                        or not color_near(c.g or 0, ent.color.g)
+                        or not color_near(c.b or 0, ent.color.b) then
                         result = false
                         return
                     end
-                    if tw > p:w() + 0.5 or th > p:h() + 0.5 then
+                end
+                if ent.kind == "text" then
+                    if p:text() ~= ent.text then
                         result = false
                         return
+                    end
+                    if not near(p:font_size(), ent.fsize) then
+                        result = false
+                        return
+                    end
+                    if ent.visible then
+                        local tw, th = measure(p)
+                        if not tw then
+                            result = false
+                            return
+                        end
+                        if tw > p:w() + 0.5 or th > p:h() + 0.5 then
+                            result = false
+                            return
+                        end
                     end
                 end
             end
