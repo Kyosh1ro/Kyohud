@@ -829,17 +829,23 @@ class ActorsHealthEffectsInitialSnapshotLifecycleTests(unittest.TestCase):
             end
 
             -- Native-shaped PlayerManager sources installed before refresh.
+            local peer = {id = function() return 1 end}
+            local session = {local_peer = function() return peer end}
+            managers.network = {session = function() return session end}
             local function install_native_pm(pm)
+                pm._global = {synced_cocaine_stacks = {}}
                 pm.player_unit = function(self) return unit end
                 pm.damage_absorption = function(self) return 6 end
                 pm.has_category_upgrade = function(self, category, upgrade)
                     return category == "player"
                         and upgrade == "cocaine_stacking"
                 end
-                pm.get_local_cocaine_damage_absorption_ratio = function(self)
+                pm.get_peer_cocaine_damage_absorption_ratio = function(self, id)
+                    assert(id == 1)
                     return 0.3
                 end
-                pm.get_local_cocaine_damage_absorption_max_ratio = function(self)
+                pm.get_peer_cocaine_damage_absorption_max_ratio = function(self, id)
+                    assert(id == 1)
                     return 0.9
                 end
                 pm.has_activate_temporary_upgrade = function(self, category, upgrade)

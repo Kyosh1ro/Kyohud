@@ -177,11 +177,15 @@ local LEAVES = {
     absorption = {"radial_absorb_shield_active", "radial_absorb_health_active"},
     dodge = {"radial_custom"},
 }
+local function invoke_optional(obj, key, ...)
+    local fn = obj[key]
+    if type(fn) == "function" then return fn(obj, ...) end
+end
+
 local function read(obj, key, ...)
-    local ok, fn = pcall(function() return obj[key] end)
-    if not ok or type(fn) ~= "function" then return nil end
-    local success, value = pcall(fn, obj, ...)
-    if success then return value end
+    if obj == nil then return nil end
+    local ok, value = pcall(invoke_optional, obj, key, ...)
+    if ok then return value end
 end
 local function finite(v)
     return type(v) == "number" and v == v and v > -math.huge and v < math.huge
@@ -308,50 +312,27 @@ local function source_fresh(rt, rec)
     end
     local gauge = P._gauge
     if rec.kind == "maniac" then
-        local pm = managers and managers.player
-        if type(pm) ~= "table" then return false end
         -- A real managed publication is the authoritative owned source. The
         -- stamped binding must still match this exact record; otherwise the
         -- possibly stale health-effects cache remains the unmanaged fallback.
-        local pub = gauge and gauge._info_meter_publication or nil
+        local im = gauge and gauge._info_meter_publication or nil
         local stamp = rt._maniac_publication
-        if type(pub) == "table" and pub.known == true
+        if not (type(im) == "table" and im.known == true
             and type(stamp) == "table" and stamp.manager == rec.manager
             and stamp.entry == rec.entry and stamp.radial == rec.radial
-            and stamp.root_gen == rt._generation then
-            if not finite(pub.current) or pub.current < 0 then return false end
-            if not finite(pub.total) or pub.total < 0 then return false end
-            local current_ok, current = pcall(function()
-                return pm:get_local_cocaine_damage_absorption_ratio()
-            end)
-            local total_ok, total = pcall(function()
-                return pm:get_local_cocaine_damage_absorption_max_ratio()
-            end)
-            if not current_ok or not total_ok then return false end
-            if not finite(current) or current < 0 then return false end
-            if not finite(total) or total < 0 then return false end
-            if math.abs(current - pub.current) > 0.00001 then return false end
-            if math.abs(total - pub.total) > 0.00001 then return false end
-            return true
+            and stamp.root_gen == rt._generation) then
+            local effects = gauge and gauge._health_effects
+            im = type(effects) == "table" and effects.info_meter or nil
+            if type(im) ~= "table" or im.known ~= true then return false end
         end
-        local effects = gauge and gauge._health_effects
-        if type(effects) ~= "table" then return false end
-        local im = effects.info_meter
-        if type(im) ~= "table" or im.known ~= true then return false end
         if not finite(im.current) or im.current < 0 then return false end
         if not finite(im.total) or im.total < 0 then return false end
-        local current_ok, current = pcall(function()
-            return pm:get_local_cocaine_damage_absorption_ratio()
-        end)
-        local total_ok, total = pcall(function()
-            return pm:get_local_cocaine_damage_absorption_max_ratio()
-        end)
-        if not current_ok or not total_ok then return false end
-        if not finite(current) or current < 0 then return false end
-        if not finite(total) or total < 0 then return false end
-        if math.abs(current - im.current) > 0.00001 then return false end
-        if math.abs(total - im.total) > 0.00001 then return false end
-        return true
+        local A = H.actors
+        local read_ratios = A and A._read_local_maniac_ratios
+        if type(read_ratios) ~= "function" then return false end
+        local current, total = read_ratios(managers and managers.player)
+        return current ~= nil and math.abs(current - im.current) <= 0.00001
+            and math.abs(total - im.total) <= 0.00001
     end
     local effects = gauge and gauge._health_effects
     if type(effects) ~= "table" then return false end
@@ -550,7 +531,15 @@ local function exit_txn(rt, rec, succeeded)
         return
     end
     if rec.kind ~= "dodge" and not source_fresh(rt, rec) then
-        clear_binding(rt, rec)
+        if rec.kind == "maniac" then
+            -- The lease was returned before the native write. Until a fresh
+            -- source agrees again, ordinary sync must not re-mask using the
+            -- last player snapshot (including updates without a new capture).
+            rec._maniac_source_unconfirmed = true
+            rt:_release_local_maniac()
+        else
+            clear_binding(rt, rec)
+        end
         rec.pending = nil
         rec.stable = nil
         record_txn(rt, rec)
@@ -1001,6 +990,7 @@ local function maniac_manager_call(rt, current, mgr, peer, data, ...)
                 if finite(values[2].r) and math.abs(values[2].r - ratio) <= 0.00001
                     and type(rt._perk_maniac_commit) == "function"
                     and rt:_perk_maniac_commit(rec, fresh) == true then
+                    rec._maniac_source_unconfirmed = true
                     rt:_sync_local_maniac()
                 end
             end
@@ -1163,7 +1153,8 @@ function S:attach(rt)
         local player = entry and read(entry._panel, "child", "player")
         local radial = player and read(player, "child", "radial_health_panel")
         local rec = entry and radial and context(self, entry, radial, "maniac")
-        if rec and not ready(self, rec) then
+        if rec and (not ready(self, rec) or (rec._maniac_source_unconfirmed
+            and not source_fresh(self, rec))) then
             self:_release_local_maniac()
         else
             local held = rec and self._h5_groups and self._h5_groups[GROUPS.maniac]
@@ -1179,7 +1170,10 @@ function S:attach(rt)
             clear_sync_receipt(self)
             if not ok then error(err, 0) end
             local state = self._h5_groups and self._h5_groups[GROUPS.maniac]
-            if rec and state and not state._release_pending then rec.pending = nil end
+            if rec and state and not state._release_pending then
+                rec.pending = nil
+                if rec._maniac_source_unconfirmed then rec._maniac_source_unconfirmed = nil end
+            end
         end
         self:_sync_local_absorption()
         if stamp then self:_residual_record("perk_native_sync", stamp) end
@@ -1215,3 +1209,211 @@ function S:attach(rt)
     end
 end
 S:attach(H.runtime)
+
+-- Remote base-HUD writers reset alpha through set_color(), including every
+-- resume of the health tween. Mediate only the four already leased leaves;
+-- neither the native containers nor their visibility are owned here.
+local CREW_COLOR_KEYS = {"crew_1", "crew_2", "crew_3"}
+local CREW_COLOR_RADIAL = {radial_health = true, radial_shield = true}
+local CREW_COLOR_AMMO = {ammo_clip = true, ammo_total = true}
+
+local function crew_color_position(rt, entry)
+    local settings = kyohud.settings
+    if not rt or not rt._mounted or rt._disabled or rt._freeflight or _G.IS_VR == true
+        or not settings or settings.enable_hud_foundation ~= true or settings.enable_crew ~= true then
+        return nil
+    end
+    local slots = rt._manager and rt._manager._teammate_panels
+    local slot, peer_id = entry._id, entry._peer_id
+    if type(slots) ~= "table" or not finite(slot) or slot < 1 or slot > 4
+        or not HUDManager or slot == HUDManager.PLAYER_PANEL or slots[slot] ~= entry
+        or entry._ai ~= false or not finite(peer_id) or peer_id <= 0 then return nil end
+    local A = H.actors
+    if A and type(A.crew_native_occupant) == "function" then
+        return A:crew_native_occupant(slot, peer_id)
+    end
+end
+
+local function crew_color_source(entry)
+    local rt = runtime()
+    local pos, token = crew_color_position(rt, entry)
+    local key = pos and CREW_COLOR_KEYS[pos]
+    if not key or token == nil then return nil end
+    -- Keep only source identity across a deferred native animation, never a
+    -- lease or a verification. Those are read anew at every native write.
+    return {entry = entry, entry_panel = entry._panel,
+        rt = rt, manager = rt._manager, generation = rt._generation,
+        pos = pos, token = token, key = key}
+end
+
+local function crew_roots_exposed(card, crew, foundation)
+    if not card or not crew or not foundation or card:parent() ~= crew or crew:parent() ~= foundation
+        or card:visible() ~= true or crew:visible() ~= true or foundation:visible() ~= true then
+        return false
+    end
+    local ca, ra, fa = card:alpha(), crew:alpha(), foundation:alpha()
+    return finite(ca) and ca > 0 and ra == 1 and finite(fa) and fa > 0
+end
+
+local function crew_color_group(source)
+    local rt, entry = source.rt, source.entry
+    local groups = rt._h5_groups
+    local state = groups and groups[source.key]
+    if not state or state._release_pending or state.property ~= "alpha"
+        or runtime() ~= rt or rt._manager ~= source.manager or rt._generation ~= source.generation
+        or state.manager ~= source.manager or state.root_gen ~= source.generation
+        or state.entry_panel ~= source.entry_panel or entry._panel ~= source.entry_panel then return nil end
+    local C = H.crew
+    local pos = source.pos
+    local shown = C and C._native_coverage and C._native_coverage[pos]
+    local card = C and C._cards and C._cards[pos]
+    if not C or C._mounted ~= true or C._manager ~= source.manager or C._render_verified ~= true
+        or not shown or shown.valid ~= true or shown.ai ~= false or shown.slot ~= entry._id
+        or shown.peer_id ~= entry._peer_id or shown.occupant_token ~= source.token
+        or not card or not C._expected_positions or C._expected_positions[pos] ~= true then return nil end
+    local live_pos, live_token = crew_color_position(rt, entry)
+    if live_pos ~= pos or live_token ~= source.token then return nil end
+    local ok, exposed = pcall(crew_roots_exposed, card.root, C._root, rt._root_panel)
+    if not ok or not exposed then return nil end
+    return state, card.root
+end
+
+local function crew_color_check_chain(source, panel, weapon, name, leaf)
+    local entry = source.entry
+    local entry_panel, player = entry._panel, entry._player_panel
+    if not entry_panel or not player or entry_panel:child("player") ~= player
+        or player:parent() ~= entry_panel then return false end
+    if weapon then
+        local weapons = player:child("weapons_panel")
+        if not weapons or weapons:parent() ~= player or weapons:child(weapon) ~= panel
+            or panel:parent() ~= weapons then return false end
+    else
+        -- During the synchronous native call the Lua field can be proxied;
+        -- the Diesel tree, including this canonical parent, never changes.
+        if player:child("radial_health_panel") ~= panel or panel:parent() ~= player then return false end
+    end
+    return panel:child(name) == leaf and leaf:parent() == panel
+end
+
+local function crew_color_leaf_current(source, panel, weapon, name, leaf)
+    local ok, matches = pcall(crew_color_check_chain, source, panel, weapon, name, leaf)
+    return ok and matches == true
+end
+
+local function crew_finish_color(source, panel, weapon, name, leaf, state, root, nv, record, stamp, ok, ...)
+    local rt = source.rt
+    local current = rt._h5_groups and rt._h5_groups[source.key]
+    if ok and select(1, ...) ~= false and current == state and H.native_visibility == nv then
+        local pos, token = crew_color_position(rt, source.entry)
+        if pos == source.pos and token == source.token and rt._generation == source.generation
+            and crew_color_leaf_current(source, panel, weapon, name, leaf)
+            and not nv:_finish_native_color(record) then
+            -- Let the native card win if the exact owned-alpha readback fails.
+            read(root, "set_visible", false)
+            rt:_h5_release_group(source.key)
+        end
+    end
+    if stamp then rt:_residual_record("crew_native_color", stamp) end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function crew_set_color(source, panel, weapon, name, leaf, fn, ...)
+    local rt = source.rt
+    local stamp = rt:_residual_stamp()
+    local state, root = crew_color_group(source)
+    local nv = H.native_visibility
+    if state and nv and type(nv._begin_native_color) == "function"
+        and type(nv._finish_native_color) == "function"
+        and crew_color_leaf_current(source, panel, weapon, name, leaf) then
+        local record = nv:_begin_native_color(state.owner, state.generation, leaf)
+        if record then
+            return crew_finish_color(source, panel, weapon, name, leaf, state, root, nv, record, stamp,
+                pcall(fn, leaf, ...))
+        end
+    end
+    return fn(leaf, ...)
+end
+
+local function crew_color_proxy(source, panel, names, weapon)
+    local children = {}
+    return setmetatable({}, {__index = function(_, key)
+        if key == "child" then
+            return function(_, name)
+                local leaf = panel:child(name)
+                if not leaf or not names[name] then return leaf end
+                local cached = children[name]
+                if cached and cached.leaf == leaf then return cached.proxy end
+                local proxy = setmetatable({}, {__index = function(_, method)
+                    local fn = leaf[method]
+                    if type(fn) ~= "function" then return fn end
+                    if method == "set_color" then
+                        return function(_, ...)
+                            return crew_set_color(source, panel, weapon, name, leaf, fn, ...)
+                        end
+                    end
+                    return function(_, ...) return fn(leaf, ...) end
+                end})
+                children[name] = {leaf = leaf, proxy = proxy}
+                return proxy
+            end
+        end
+        local fn = panel[key]
+        if type(fn) == "function" then return function(_, ...) return fn(panel, ...) end end
+        return fn
+    end})
+end
+
+local function crew_restore_radial(entry, panel, proxy, ok, ...)
+    if entry._radial_health_panel == proxy then entry._radial_health_panel = panel end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function install_crew_radial_color(class, installed, key)
+    local native = class[key]
+    if type(native) ~= "function" or installed[key] then return end
+    local function wrapped(entry, data, ...)
+        local panel = entry._radial_health_panel
+        if not panel or type(data) ~= "table" or not finite(data.current) or data.current < 0
+            or not finite(data.total) or data.total <= 0 then return native(entry, data, ...) end
+        local source = crew_color_source(entry)
+        if not source then return native(entry, data, ...) end
+        local proxy = crew_color_proxy(source, panel, CREW_COLOR_RADIAL)
+        entry._radial_health_panel = proxy
+        -- The setter schedules (does not yield). Its own callback retains
+        -- the leaf proxy, while the entry retains only the original panel.
+        return crew_restore_radial(entry, panel, proxy, pcall(native, entry, data, ...))
+    end
+    installed[key] = wrapped
+    class[key] = wrapped
+end
+
+local function install_crew_color(class)
+    local installed = S._installed and S._installed[class]
+    if not installed then return end
+    install_crew_radial_color(class, installed, "set_health")
+    install_crew_radial_color(class, installed, "set_armor")
+    local ammo = class.set_ammo_amount_by_type
+    if type(ammo) ~= "function" or installed.crew_ammo then return end
+    local function wrapped(entry, kind, max_clip, clip, total, max, ...)
+        local panel = ...
+        local source
+        if (kind == "secondary" or kind == "primary") and finite(clip) and clip >= 0
+            and finite(total) and total >= clip then source = crew_color_source(entry) end
+        if source then
+            local weapon = kind .. "_weapon_panel"
+            local weapons = read(entry._player_panel, "child", "weapons_panel")
+            local exact = read(weapons, "child", weapon)
+            if exact and (panel == nil or panel == exact) then
+                return ammo(entry, kind, max_clip, clip, total, max,
+                    crew_color_proxy(source, exact, CREW_COLOR_AMMO, weapon), select(2, ...))
+            end
+        end
+        return ammo(entry, kind, max_clip, clip, total, max, ...)
+    end
+    installed.crew_ammo = wrapped
+    class.set_ammo_amount_by_type = wrapped
+end
+
+install_crew_color(HUDTeammate)

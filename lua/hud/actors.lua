@@ -817,6 +817,39 @@ function ACT._is_active_manager(mgr)
     return active ~= nil and active == mgr
 end
 
+-- The native local ratio wrappers each dereference the same network chain.
+-- Resolve it once per read, and only call the underlying getters for a valid
+-- peer. This is live data, not a publication or render certificate.
+local function read_maniac_ratios(pm)
+    if type(pm) ~= "table" and type(pm) ~= "userdata" then return nil end
+    local current_ratio = pm.get_peer_cocaine_damage_absorption_ratio
+    local total_ratio = pm.get_peer_cocaine_damage_absorption_max_ratio
+    local global = pm._global
+    if type(current_ratio) ~= "function" or type(total_ratio) ~= "function"
+        or type(global) ~= "table" or type(global.synced_cocaine_stacks) ~= "table" then
+        return nil
+    end
+    local network = managers and managers.network
+    local get_session = type(network) == "table" and network.session
+    if type(get_session) ~= "function" then return nil end
+    local session = get_session(network)
+    local get_peer = type(session) == "table" and session.local_peer
+    if type(get_peer) ~= "function" then return nil end
+    local peer = get_peer(session)
+    local get_id = type(peer) == "table" and peer.id
+    if type(get_id) ~= "function" then return nil end
+    local id = get_id(peer)
+    if not finite(id) or id <= 0 or id ~= math.floor(id) then return nil end
+    return current_ratio(pm, id), total_ratio(pm, id)
+end
+
+function ACT._read_local_maniac_ratios(pm)
+    local ok, current, total = pcall(read_maniac_ratios, pm)
+    if ok and finite(current) and current >= 0 and finite(total) and total >= 0 then
+        return current, total
+    end
+end
+
 function ACT._seed_health_effects(cd, max_health, effects)
     if type(effects) ~= "table" then return end
 
@@ -868,11 +901,8 @@ function ACT._seed_health_effects(cd, max_health, effects)
             if stacked == false then
                 info_meter = {known = true, current = 0, total = 0, max = 1}
             else
-                local current, current_ok = safe_invoke(pm, "get_local_cocaine_damage_absorption_ratio")
-                local total, total_ok = safe_invoke(pm, "get_local_cocaine_damage_absorption_max_ratio")
-                if current_ok and total_ok
-                    and type(current) == "number" and finite(current) and current >= 0
-                    and type(total) == "number" and finite(total) and total >= 0 then
+                local current, total = ACT._read_local_maniac_ratios(pm)
+                if current ~= nil then
                     info_meter = {known = true, current = current, total = total, max = 1}
                 end
             end
@@ -1778,6 +1808,17 @@ local function crew_owner_current(src)
         return safe_invoke(session, "peer", src.peer_id) == src._identity_key
     end
     return true
+end
+
+-- Resolve a remote publication to its current presentation position. A HUD
+-- slot is not a card index, and a reused peer ID is not a NetworkPeer identity.
+function ACT:crew_native_occupant(slot, peer_id)
+    local pos = _crew_by_peer_id[peer_id]
+    local entry = pos and _crew_entries[pos]
+    if entry and entry.slot == slot and entry.peer_id == peer_id and entry.ai == false
+        and crew_owner_current(entry) then
+        return pos, entry.occupant_token
+    end
 end
 
 -- Scalar source eligibility only: caller-owned bounded buffers, never UI proofs.

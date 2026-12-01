@@ -156,6 +156,7 @@ function RT:_residual_load()
             player_verify = {count = 0, sum = 0, max = 0},
             player_native_acquire = {count = 0, sum = 0, max = 0},
             crew_native_acquire = {count = 0, sum = 0, max = 0},
+            crew_native_color = {count = 0, sum = 0, max = 0},
             weapons = {count = 0, sum = 0, max = 0},
             equipment = {count = 0, sum = 0, max = 0},
             equipment_collect = {count = 0, sum = 0, max = 0},
@@ -607,6 +608,7 @@ function RT:_residual_finish()
         .. "; harmony_delayed_sync/priority/delayed_post/duplicates nested under harmony but all callers count (overlaps possible); reserve aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; copr aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; hacker_active is nested-inclusive around the hacker-active event plus its pre-priority sync and post-priority checks for all callers and stays distinct from the separate harmony_priority checks; kingpin_active is nested-inclusive around the Kingpin activity event plus its pre-priority sync, post-priority checks and terminal/invalid branch for all callers, overlaps generic equipment phases, and is never summed with them; backdrop work unclassified residue; combat_draw outside runtime"
         .. "; equipment_collect/equipment_snapshot/equipment_present/equipment_verify are nested-inclusive overlapping equipment phases (snapshot and verify inside present, H5 certification verify, HUD transition callers included) and equipment_throttled counts equipment update throttle early returns; they overlap each other and the overall equipment bucket, so never sum them"
         .. "; player_capture/player_render/player_verify are nested inclusive overlapping player phases (render and verify nest under capture through the real player path) and player_native_acquire/crew_native_acquire time only the real _h5_acquire_group native acquisition for local_ prefixed and crew_ groups respectively, excluding coordination and target collection; never sum them"
+        .. "; crew_native_color covers admitted remote health/armor/ammo setters and their single-leaf alpha readback, including deferred health resumes; it excludes unleased paths, proxy setup and the full crew coordination phase"
         .. "; perk_native_write remains the real intercepted native setter count; perk_native_txn counts outermost validated release+immediate reacquire transaction batches only, not nested setters; perk_owned_verify times only the fresh targeted player:verify_perk(kind) checks, nested under the perk native/sync scopes and never the whole-verifier calls; perk_owned_apply times alpha-only contour updates nested under native transactions, not full layout/render"
         .. "; kingpin_event_prepare/chain/priority/post/final/terminal are Kingpin event ONLY nested sub-phases counted solely inside the synchronous phase==kingpin_active seam plus its existing terminal/invalid branch; they exclude normal runtime/throttled phase detail (still in the old kingpin_active total), pre-seam native work, source qualification and GPU/GC and are never additive to module or kingpin_active totals; kingpin_event_priority/post/final are recorded only on non-stable events (first acquisition, new activation, re-acquired lease or released binding) and are legitimately zero on a stable continuation because the chain has just re-verified the held lease and the prepare has just certified the owned render, while the generic priority and the per-frame throttle verification still run every frame"
         .. "; kingpin_publication_total is nested-inclusive only around the native HUD set_player_ability_radial relay plus the nested set_teammate_ability_radial capture/seam it triggers; it excludes pre-call PlayerDamage work, later same-method PostHooks and outer wrappers; it is wall elapsed, not CPU or presented frames; overlapping inner scopes do not add"
@@ -628,7 +630,7 @@ function RT:_residual_finish()
         .. "player %d %.3f %.3f; "
         .. "player_capture %d %.3f %.3f; player_render %d %.3f %.3f; "
         .. "player_verify %d %.3f %.3f; "
-        .. "player_native_acquire %d %.3f %.3f; crew_native_acquire %d %.3f %.3f; "
+        .. "player_native_acquire %d %.3f %.3f; crew_native_acquire %d %.3f %.3f; crew_native_color %d %.3f %.3f; "
         .. "weapons %d %.3f %.3f; equipment %d %.3f %.3f; "
         .. "equipment_collect %d %.3f %.3f; equipment_snapshot %d %.3f %.3f; "
         .. "equipment_present %d %.3f %.3f; equipment_verify %d %.3f %.3f; "
@@ -681,6 +683,7 @@ function RT:_residual_finish()
         ph.player_verify.count, ph.player_verify.sum * 1000, ph.player_verify.max * 1000,
         ph.player_native_acquire.count, ph.player_native_acquire.sum * 1000, ph.player_native_acquire.max * 1000,
         ph.crew_native_acquire.count, ph.crew_native_acquire.sum * 1000, ph.crew_native_acquire.max * 1000,
+        ph.crew_native_color.count, ph.crew_native_color.sum * 1000, ph.crew_native_color.max * 1000,
         ph.weapons.count, ph.weapons.sum * 1000, ph.weapons.max * 1000,
         ph.equipment.count, ph.equipment.sum * 1000, ph.equipment.max * 1000,
         ph.equipment_collect.count, ph.equipment_collect.sum * 1000, ph.equipment_collect.max * 1000,

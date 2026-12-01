@@ -952,6 +952,109 @@ class NativePerkWriteSafetyTests(unittest.TestCase):
             'repaired Maniac group must be acquired')
         """)
 
+    def test_maniac_source_loss_during_native_resume_does_not_remask(self):
+        for managed in (False, True):
+            for missing in ("network", "session", "peer", "id", "invalid_id", "registry", "getter"):
+                with self.subTest(managed=managed, missing=missing):
+                    lua = fixture(native_info_source=managed)
+                    lua.globals().missing = missing
+                    lua.globals().managed = managed
+                    lua.execute(r'''
+                    _KY_INFO_CURRENT, _KY_INFO_TOTAL = .4, .7
+                    local function publish()
+                        local data = {current=.4, total=.7, max=1}
+                        if managed then
+                            _mgr:set_info_meter(_PP, data)
+                        else
+                            _chain.teammate:set_info_meter(data)
+                        end
+                    end
+                    publish()
+                    _KY_step_animations(.1)
+                    _RT:update(_mgr, 1.1, .1)
+                    publish()
+                    local rim, bg = _chain.rim, _chain.rimbg
+                    local owned = _P._gauge._info_meter_fill
+                    assert(owned and owned:visible())
+                    assert(_RT._h5_groups.local_p_maniac and rim:alpha() == 0 and bg:alpha() == 0)
+                    assert((_RT._maniac_publication ~= nil) == managed)
+
+                    local local_calls, peer_calls = 0, 0
+                    local network, session, peer = {}, {}, {}
+                    function network:session()
+                        if missing ~= 'session' then return session end
+                    end
+                    function session:local_peer()
+                        if missing ~= 'peer' then return peer end
+                    end
+                    function peer:id()
+                        if missing == 'id' then return nil end
+                        if missing == 'invalid_id' then return '1' end
+                        return 1
+                    end
+                    managers.network = network
+                    if missing == 'network' then managers.network = nil end
+                    local pm = managers.player
+                    function pm:get_peer_cocaine_damage_absorption_ratio(id)
+                        peer_calls = peer_calls + 1
+                        return _KY_INFO_CURRENT
+                    end
+                    function pm:get_peer_cocaine_damage_absorption_max_ratio(id)
+                        peer_calls = peer_calls + 1
+                        return _KY_INFO_TOTAL
+                    end
+                    -- Real native delegation shape; count the attempt before a missing
+                    -- prerequisite can raise inside the protected production call.
+                    function pm:get_local_cocaine_damage_absorption_ratio()
+                        local_calls = local_calls + 1
+                        return self:get_peer_cocaine_damage_absorption_ratio(
+                            managers.network:session():local_peer():id())
+                    end
+                    function pm:get_local_cocaine_damage_absorption_max_ratio()
+                        local_calls = local_calls + 1
+                        return self:get_peer_cocaine_damage_absorption_max_ratio(
+                            managers.network:session():local_peer():id())
+                    end
+                    local registry = pm._global.synced_cocaine_stacks
+                    local total_getter = pm.get_peer_cocaine_damage_absorption_max_ratio
+                    if missing == 'registry' then pm._global.synced_cocaine_stacks = nil end
+                    if missing == 'getter' then pm.get_peer_cocaine_damage_absorption_max_ratio = nil end
+                    local function native_fallback()
+                        assert(local_calls == 0 and peer_calls == 0,
+                            'no Maniac getter may run without a valid local peer: '
+                            .. local_calls .. ' local, ' .. peer_calls .. ' by peer')
+                        assert(not _RT._h5_groups.local_p_maniac)
+                        local binding = _RT._maniac_binding
+                        assert(not binding or (not binding.leased and not binding.certified))
+                        assert(rim:alpha() == 1 and bg:alpha() == 1,
+                            'both exact native intentions must be restored')
+                    end
+                    _KY_step_animations(.1)
+                    assert(_KY_ANIM_ERROR == nil)
+                    native_fallback()
+                    _RT:update(_mgr, 1.11, .01)
+                    assert(_P._update_ran_now == false)
+                    native_fallback()
+                    _RT:update(_mgr, 1.2, .09)
+                    native_fallback()
+                    local snapshot = kyohud.hud.actors:get_actor(_PP).health_effects.info_meter
+                    assert(snapshot.known == false, 'unavailable source is not known zero')
+                    if managed then
+                        publish()
+                        native_fallback()
+                    end
+
+                    missing = nil
+                    managers.network = network
+                    pm._global.synced_cocaine_stacks = registry
+                    pm.get_peer_cocaine_damage_absorption_max_ratio = total_getter
+                    _RT:update(_mgr, 1.3, .1)
+                    _RT:update(_mgr, 1.4, .1)
+                    assert(_RT._h5_groups.local_p_maniac and rim:alpha() == 0 and bg:alpha() == 0)
+                    assert(_RT._maniac_binding.leased and _RT._maniac_binding.certified)
+                    assert(_P._gauge._info_meter_fill == owned and owned:visible())
+                    ''')
+
     def test_stable_maniac_sync_certifies_once_per_update(self):
         lua = fixture()
         lua.execute("""

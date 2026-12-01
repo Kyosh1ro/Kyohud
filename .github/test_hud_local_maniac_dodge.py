@@ -326,11 +326,25 @@ _KY_INFO_TOTAL = 0.8
 managers.player.has_category_upgrade = function(self, category, name)
     return category == "player" and name == "cocaine_stacking"
 end
-managers.player.get_local_cocaine_damage_absorption_ratio = function(self)
+local maniac_peer = {id = function() return 1 end}
+local maniac_session = {local_peer = function() return maniac_peer end}
+managers.network = {session = function() return maniac_session end}
+local pm = managers.player
+pm._global = pm._global or {}
+pm._global.synced_cocaine_stacks = {}
+function pm:get_peer_cocaine_damage_absorption_ratio(id)
+    assert(self == pm and id == 1)
     return _KY_INFO_CURRENT
 end
-managers.player.get_local_cocaine_damage_absorption_max_ratio = function(self)
+function pm:get_peer_cocaine_damage_absorption_max_ratio(id)
+    assert(self == pm and id == 1)
     return _KY_INFO_TOTAL
+end
+function pm:get_local_cocaine_damage_absorption_ratio()
+    return self:get_peer_cocaine_damage_absorption_ratio(managers.network:session():local_peer():id())
+end
+function pm:get_local_cocaine_damage_absorption_max_ratio()
+    return self:get_peer_cocaine_damage_absorption_max_ratio(managers.network:session():local_peer():id())
 end
 
 local function build_local_chain()

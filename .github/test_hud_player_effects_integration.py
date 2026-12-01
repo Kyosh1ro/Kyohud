@@ -261,12 +261,17 @@ cd._stored_health_amount = 20
 cd._max_stored_health_amount = 40
 
 local function install_positive_pm()
+    local peer = {id = function() return 1 end}
+    local session = {local_peer = function() return peer end}
+    managers.network = {session = function() return session end}
+    pm._global = pm._global or {}
+    pm._global.synced_cocaine_stacks = {}
     pm.damage_absorption = function(self) return 60 end
     pm.has_category_upgrade = function(self, category, upgrade)
         return category == "player" and upgrade == "cocaine_stacking"
     end
-    pm.get_local_cocaine_damage_absorption_ratio = function(self) return 0.2 end
-    pm.get_local_cocaine_damage_absorption_max_ratio = function(self) return 0.8 end
+    pm.get_peer_cocaine_damage_absorption_ratio = function(self) return 0.2 end
+    pm.get_peer_cocaine_damage_absorption_max_ratio = function(self) return 0.8 end
     pm.has_activate_temporary_upgrade = function(self, category, upgrade)
         return category == "temporary" and upgrade == "copr_ability"
     end
@@ -427,8 +432,6 @@ cd._stored_health_amount = 0
 cd._max_stored_health_amount = 40
 pm.damage_absorption = function(self) return 0 end
 pm.has_category_upgrade = function(self, category, upgrade) return false end
-pm.get_local_cocaine_damage_absorption_ratio = function(self) return 0 end
-pm.get_local_cocaine_damage_absorption_max_ratio = function(self) return 0 end
 pm.has_activate_temporary_upgrade = function(self, category, upgrade) return false end
 pm.upgrade_value = function(self, category, upgrade, default) return default end
 
