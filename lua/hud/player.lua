@@ -815,7 +815,13 @@ function P:verify_perk(kind)
             if kind == "maniac" then maniac_diag("perk", "ancestor_exposure", "visible_alpha", "true_positive", visible, diag_hop, alpha) end
             return false
         end
-        local ps, next_parent = safe_call(ancestor, "parent")
+        -- même invocation relue telle quelle : lecture seule, aucune mutation depuis le garde root-parent
+        local ps, next_parent
+        if diag_hop == 1 then
+            ps, next_parent = parent_status, actual_parent
+        else
+            ps, next_parent = safe_call(ancestor, "parent")
+        end
         if ps ~= CALL_OK then if kind == "maniac" then maniac_diag("perk", "ancestor_parent_readable", "predicate", true, false) end; return false end
         if next_parent == nil then reached_top = true; break end
         if next_parent == ancestor and prove_saferect_true_root(self, ancestor, previous_ancestor, kind) then reached_top = true; break end

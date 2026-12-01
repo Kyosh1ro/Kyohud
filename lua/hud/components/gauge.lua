@@ -901,42 +901,44 @@ function G:apply_dodge(ratio, fresh_authoritative)
     return visible_ok == true, true
 end
 
+local function verify_expected(self)
+    for diag_index, d in ipairs(self._expected) do
+        local p = d.p
+        if not p or not alive(p) then self._primitive_lost = true; maniac_diag("full", "primitive_alive", "alive", true, false, diag_index); return false end
+        for _, key in ipairs(GEOMETRY_KEYS) do
+            local value = p[key](p)
+            if not isfinite(value) or math.abs(value - d[key]) > 0.01 then maniac_diag("full", "geometry", key, d[key], value, diag_index); return false end
+        end
+        local diag_visible = p:visible()
+        if diag_visible ~= d.visible then maniac_diag("full", "visibility", "visible", d.visible, diag_visible, diag_index); return false end
+        local alpha = p:alpha()
+        if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then maniac_diag("full", "alpha", "alpha", d.alpha, alpha, diag_index); return false end
+        if d.text then
+            local fs = p:font_size()
+            if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then maniac_diag("full", "text_style", "text_or_font_size", d.fs, fs, diag_index); return false end
+            local _, _, tw, th = p:text_rect()
+            if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then maniac_diag_fit("full", d, tw, th, diag_index); return false end
+        end
+        if d.color then
+            if type(p.color) ~= "function" or type(p.alpha) ~= "function" then maniac_diag("full", "color_getter", "color", "callable", "missing", diag_index); return false end
+            local color = p:color()
+            for _, key in ipairs(RGB_KEYS) do
+                if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then maniac_diag("full", "color", key, d.color[key], color and color[key], diag_index); return false end
+            end
+        end
+        if d.layer then
+            if type(p.layer) ~= "function" then maniac_diag("full", "layer_getter", "layer", "callable", "missing", diag_index); return false end
+            local l = p:layer()
+            if not isfinite(l) or math.abs(l - d.layer) > 0.01 then maniac_diag("full", "layer", "layer", d.layer, l, diag_index); return false end
+        end
+    end
+    return true
+end
+
 function G:verify()
     if not self._render_ok or not self._expected then maniac_diag("full", "gauge_state", "render_ok", true, self._render_ok); return false end
     self._primitive_lost = false
-    local ok, result = pcall(function()
-        for diag_index, d in ipairs(self._expected) do
-            local p = d.p
-            if not p or not alive(p) then self._primitive_lost = true; maniac_diag("full", "primitive_alive", "alive", true, false, diag_index); return false end
-            for _, key in ipairs(GEOMETRY_KEYS) do
-                local value = p[key](p)
-                if not isfinite(value) or math.abs(value - d[key]) > 0.01 then maniac_diag("full", "geometry", key, d[key], value, diag_index); return false end
-            end
-            local diag_visible = p:visible()
-            if diag_visible ~= d.visible then maniac_diag("full", "visibility", "visible", d.visible, diag_visible, diag_index); return false end
-            local alpha = p:alpha()
-            if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then maniac_diag("full", "alpha", "alpha", d.alpha, alpha, diag_index); return false end
-            if d.text then
-                local fs = p:font_size()
-                if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then maniac_diag("full", "text_style", "text_or_font_size", d.fs, fs, diag_index); return false end
-                local _, _, tw, th = p:text_rect()
-                if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then maniac_diag_fit("full", d, tw, th, diag_index); return false end
-            end
-            if d.color then
-                if type(p.color) ~= "function" or type(p.alpha) ~= "function" then maniac_diag("full", "color_getter", "color", "callable", "missing", diag_index); return false end
-                local color = p:color()
-                for _, key in ipairs(RGB_KEYS) do
-                    if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then maniac_diag("full", "color", key, d.color[key], color and color[key], diag_index); return false end
-                end
-            end
-            if d.layer then
-                if type(p.layer) ~= "function" then maniac_diag("full", "layer_getter", "layer", "callable", "missing", diag_index); return false end
-                local l = p:layer()
-                if not isfinite(l) or math.abs(l - d.layer) > 0.01 then maniac_diag("full", "layer", "layer", d.layer, l, diag_index); return false end
-            end
-        end
-        return true
-    end)
+    local ok, result = pcall(verify_expected, self)
     if not ok then maniac_diag("full", "gauge_getter_error", "error", "readable", result) end
     return ok and result == true
 end

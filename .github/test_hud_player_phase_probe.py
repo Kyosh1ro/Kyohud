@@ -367,6 +367,47 @@ class PlayerPhaseProbeTests(unittest.TestCase):
                 f"{name} must be observed by the call hook")
 
 
+    def test_full_gauge_verify_reuses_protected_reader(self):
+        """The full verifier must keep one protected reader and reread live data."""
+        lua = _local_runtime()
+        lua.execute(r'''
+            assert(P:verify() == true)
+            local armor = P._gauge.armor_fill
+            local raw_x, raw_pcall = armor.x, pcall
+            local current, readers, reads = nil, {}, 0
+            local function pack(...) return {n = select("#", ...), ...} end
+            armor.x = function(self, ...)
+                reads = reads + 1
+                assert(current ~= nil, "armor_fill.x must run protected")
+                readers[current] = true
+                return raw_x(self, ...)
+            end
+            pcall = function(fn, ...)
+                local previous = current
+                current = fn
+                local result = pack(raw_pcall(fn, ...))
+                current = previous
+                return unpack(result, 1, result.n)
+            end
+            jit.off()
+            gauge_calls_ok, gauge_error = raw_pcall(function()
+                for _ = 1, 20 do assert(P:verify() == true) end
+            end)
+            pcall, armor.x = raw_pcall, raw_x
+            gauge_reads, gauge_readers = reads, 0
+            for _ in pairs(readers) do gauge_readers = gauge_readers + 1 end
+            armor.x = function() error("broken armor getter") end
+            gauge_rejected = P:verify() == false
+            armor.x = raw_x
+            gauge_recovered = P:verify() == true
+        ''')
+        g = lua.globals()
+        self.assertIs(g.gauge_calls_ok, True, g.gauge_error)
+        self.assertEqual(g.gauge_reads, 20)
+        self.assertIs(g.gauge_rejected, True)
+        self.assertIs(g.gauge_recovered, True)
+        self.assertEqual(g.gauge_readers, 1)
+
     def test_verify_perk_reuses_one_layout_and_rereads_geometry(self):
         """Reuse pure geometry without reusing a certification.
         The real perk_native_writes fixture boots the runtime and defines the
@@ -401,6 +442,12 @@ class PlayerPhaseProbeTests(unittest.TestCase):
             P._desired_layout = function(self, ...)
                 local dl = original(self, ...); seen[#seen + 1] = dl; return dl
             end
+            local raw_parent = P._root.parent
+            local root_reads = 0
+            P._root.parent = function(self, ...)
+                root_reads = root_reads + 1
+                return raw_parent(self, ...)
+            end
             paired_ok = true
             for _ = 1, 20 do
                 if P:verify_perk("maniac") ~= true
@@ -408,6 +455,8 @@ class PlayerPhaseProbeTests(unittest.TestCase):
                     paired_ok = false
                 end
             end
+            P._root.parent = raw_parent
+            root_reads_during_pairs = root_reads
             P._desired_layout = original
             local unique = {}
             for _, dl in ipairs(seen) do unique[dl] = true end
@@ -449,6 +498,9 @@ class PlayerPhaseProbeTests(unittest.TestCase):
         self.assertEqual(int(g.descriptor_calls), 40,
                          "20 paired verify_perk calls must consult the desired "
                              "layout exactly 40 times")
+        self.assertEqual(int(g.root_reads_during_pairs), 40,
+                         "RED: 20 paired verify_perk calls must read the root "
+                             "exactly once per successful verify (80 before)")
         self.assertIs(g.rejects_shifted_root, True,
                       "a shifted root shape must reject Maniac on re-read")
         self.assertIs(g.restores_after_root, True,
