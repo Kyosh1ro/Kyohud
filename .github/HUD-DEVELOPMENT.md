@@ -12,6 +12,28 @@ Commencer par Maniac : le rendu Alliés existe, mais un banc LuaJIT a montré qu
 - Ajouter une régression avec acquisition initiale, publication modifiée, reprise différée et update throttled. Observer l’alpha et la visibilité **avant** une update qui pourrait réparer. Couvrir perte de source, changement de pair/slot et restitution. En jeu, séparer qui possède le perk de qui tombe ; valider en hôte et en client avec un allié humain.
 - Préserver l’ordre, les retours et les coroutines des méthodes natives. Le service `native_visibility` ne prend en charge que les feuilles exactes déjà autorisées, après preuve de rendu possédé. En cas de source, de rendu ou d’identité non confirmés, restituer au natif. Aucun masquage de parent ni de contenu tiers.
 
+### Avancement — 2026-12-01 (hors moteur, aucune validation en ligne)
+
+Cause reproduite du « combat » natif/KyoHUD sur les cartes Alliés : le panneau natif d’un allié humain réécrit en continu des feuilles que la carte tient à alpha 0. Chaque écriture cassait le bail `crew_deck_<slot>` : libération, garde de priorité, carte masquée, puis réacquisition à la frame suivante. Écrivains couverts :
+
+- relais Maniac `set_info_meter` et son tween de 0,2 s ;
+- clignotement d’absorption `_animate_update_absorb`, un `set_alpha` par frame. D’après les scripts du jeu, chaque joueur publie son absorption dès qu’un Maniac de l’équipe a des stacks, le joueur local compris : un Maniac local suffit donc à faire clignoter les cartes de tous les alliés ;
+- flash de dégâts `_animate_damage_taken`, 3 s après chaque perte de santé d’un allié ;
+- `set_custom_radial` et `update_delayed_damage`.
+
+Mesures simulées à 60 fps avant correctif, carte alliée masquée en fin de frame : absorption active, 108 frames sur 120 ; absorption et coup reçu, 136 sur 150 ; publication Maniac distante toutes les 0,5 s, 60 sur 150. Après correctif : 0 dans les trois cas.
+
+- Les écritures sont médiées feuille par feuille dans `lua/hud/perk_native_writes.lua`, seulement tant que la feuille appartient au bail de l’occupant encore présent dans ce slot. Rien n’est conservé d’une écriture à l’autre. Une feuille que le natif vient de rendre visible relance la synchro ordinaire avant de rendre la main au moteur.
+- `_sync_crew_perkdeck` résout le slot natif de l’occupant que chaque carte présente (une position de carte n’est pas un slot). Le bail reste indexé par slot natif ; un slot sans occupant identifié reste au natif.
+- Pendant le flash de dégâts, la bordure KyoHUD suit l’alpha demandé par l’animation native, conservé comme valeur de restitution du bail.
+- Régressions : `.github/test_hud_crew_remote_maniac.py` et `.github/test_hud_crew_remote_deck_writers.py`. Dans `test_hud_local_h5_lifecycle`, le slot 3 du test d’absorption distante est désormais un vrai occupant présenté.
+
+Reste à faire pour ce chantier :
+
+- Validation moteur en hôte et en client avec un allié humain : Maniac local avec stacks, allié touché, allié Maniac, chute et réanimation.
+- Constat séparé, non corrigé : si un en-tête d’état apparaît sur une carte (interaction, allié à terre) pendant une frame de poll, avant que la rangée de buffs ait cédé, `_combat_conflict` masque les cartes jusqu’au poll suivant, soit 0,5 s de HUD natif. Simulé à 60 fps avec un buff affiché : 3 départs d’interaction sur 36.
+- À reprendre au chantier 2 : `data.delayed` lit l’alpha natif comme ratio, alors que le natif écrit toujours alpha 1 et place le ratio dans le rouge de la couleur.
+
 ## 2. Vérifier la reconnaissance des perk decks
 
 Établir une matrice par deck et par famille d’effet (notamment Maniac, Stoic, stockage de santé/armure, absorption, seuils CoPR, esquive et capacités). Pour chaque effet, noter : source Joueur, événement ou donnée réellement synchronisée pour un allié humain, rendu actuel, comportement de repli, tests disponibles et validation moteur manquante. Distinguer une modification passive déjà reflétée dans les valeurs de santé/armure d’un effet à rendre séparément. N’identifier un deck que depuis un ID confirmé ; sinon afficher seulement l’effet observé s’il est suffisamment qualifié, ou le laisser au natif. Ne pas deviner un deck depuis une texture, un getter local ou zéro par défaut. Les bots ne prouvent pas la couverture des pairs distants.
