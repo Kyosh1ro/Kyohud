@@ -1001,17 +1001,23 @@ class DocumentedLimitsTests(unittest.TestCase):
                 "killfeed should cap at 5 entries, got " .. #kyohud._kills)
         ''')
 
-    def test_codex_documents_autonomous_provider(self):
-        codex = (ROOT / "CODEX.md").read_text(encoding="utf-8-sig")
-        self.assertIn("hudlist.lua", codex)
-        self.assertIn("hudlist_catalog.lua", codex)
-        self.assertIn("ky_buff_presentation.lua", codex)
-        self.assertIn("HUDList", codex)
-        self.assertIn("GameInfoManager", codex)
-        self.assertIn("provider autonome", codex)
-        self.assertIn("API natives", codex)
-        self.assertNotIn("managers.gameinfo", codex)
-        self.assertNotIn("HUDListManager.BUFFS", codex)
+    def test_development_docs_describe_autonomous_provider(self):
+        docs = [ROOT / ".github" / "HUD-DEVELOPMENT.md"]
+        local_codex = ROOT / "CODEX.md"
+        if local_codex.is_file():
+            docs.append(local_codex)
+        for doc in docs:
+            with self.subTest(doc=doc.name):
+                text = doc.read_text(encoding="utf-8-sig")
+                self.assertIn("hudlist.lua", text)
+                self.assertIn("hudlist_catalog.lua", text)
+                self.assertIn("ky_buff_presentation.lua", text)
+                self.assertIn("HUDList", text)
+                self.assertIn("GameInfoManager", text)
+                self.assertIn("provider autonome", text)
+                self.assertIn("API natives", text)
+                self.assertNotIn("managers.gameinfo", text)
+                self.assertNotIn("HUDListManager.BUFFS", text)
 
 
 if __name__ == "__main__":
