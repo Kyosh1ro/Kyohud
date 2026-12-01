@@ -350,6 +350,19 @@ function C:_combat_conflict()
     return not ok or conflict == true
 end
 
+-- The combat panel lays its buff row out against the band these cards had at
+-- its last draw. A state header or occupant presented in this very pass leaves
+-- that layout one draw late. Let the panel yield once against the current band
+-- before concluding; an obstacle that does not yield is still there afterwards.
+function C:_settle_combat_layout()
+    local KH = kyohud
+    if type(KH.draw) ~= "function" or type(KH.ensure_panel) ~= "function" then return false end
+    local ready_ok, ready = pcall(KH.ensure_panel, KH, false)
+    if not ready_ok or not ready then return false end
+    local drawn = pcall(KH.draw, KH)
+    return drawn
+end
+
 -- Nominal occupied rectangles, independent of buff-induced visibility fallback.
 -- Only three owned cards are considered; never inspect a native subtree.
 function C:get_buff_exclusions(panel)
@@ -587,6 +600,9 @@ function C:update(manager, t, dt)
         end
         self:_present_cards(snap, t)
         self._conflict = self:_combat_conflict()
+        if self._conflict and self:_settle_combat_layout() then
+            self._conflict = self:_combat_conflict()
+        end
         presented = true
     end
     if self._conflict then

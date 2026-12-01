@@ -28,10 +28,11 @@ Mesures simulées à 60 fps avant correctif, carte alliée masquée en fin de fr
 - Pendant le flash de dégâts, la bordure KyoHUD suit l’alpha demandé par l’animation native, conservé comme valeur de restitution du bail.
 - Régressions : `.github/test_hud_crew_remote_maniac.py` et `.github/test_hud_crew_remote_deck_writers.py`. Dans `test_hud_local_h5_lifecycle`, le slot 3 du test d’absorption distante est désormais un vrai occupant présenté.
 
+- Cause séparée, liée à la chute et à la réanimation : si un en-tête d’état apparaissait sur une carte (interaction, allié à terre) pendant une frame de poll, la rangée de buffs avait encore un dessin de retard et `_combat_conflict` masquait les cartes jusqu’au poll suivant, soit 0,5 s de HUD natif. Simulé à 60 fps avec un buff affiché : 3 départs sur 36 avant correctif, 0 après. `lua/hud/crew.lua` laisse maintenant le panneau de combat céder une fois avant de conclure ; un obstacle qui ne cède pas masque toujours les cartes, pour au plus un dessin de plus par poll en conflit. Régression : `.github/test_hud_crew_header_buff_lag.py`.
+
 Reste à faire pour ce chantier :
 
 - Validation moteur en hôte et en client avec un allié humain : Maniac local avec stacks, allié touché, allié Maniac, chute et réanimation.
-- Constat séparé, non corrigé : si un en-tête d’état apparaît sur une carte (interaction, allié à terre) pendant une frame de poll, avant que la rangée de buffs ait cédé, `_combat_conflict` masque les cartes jusqu’au poll suivant, soit 0,5 s de HUD natif. Simulé à 60 fps avec un buff affiché : 3 départs d’interaction sur 36.
 - À reprendre au chantier 2 : `data.delayed` lit l’alpha natif comme ratio, alors que le natif écrit toujours alpha 1 et place le ratio dans le rouge de la couleur.
 
 ## 2. Vérifier la reconnaissance des perk decks
