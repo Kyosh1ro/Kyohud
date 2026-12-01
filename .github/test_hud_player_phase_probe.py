@@ -408,6 +408,43 @@ class PlayerPhaseProbeTests(unittest.TestCase):
         self.assertIs(g.gauge_recovered, True)
         self.assertEqual(g.gauge_readers, 1)
 
+    def test_targeted_gauge_verify_reuses_protected_reader(self):
+        from test_hud_perk_native_writes import fixture
+        lua = fixture()
+        lua.execute(r'''
+            local gauge = _P._gauge
+            local armor = gauge.armor_fill
+            local raw_parent, raw_pcall = armor.parent, pcall
+            local current, readers, reads = nil, {}, 0
+            local function pack(...) return {n = select("#", ...), ...} end
+            armor.parent = function(self, ...)
+                reads = reads + 1
+                assert(type(current) == "function", "live parent read must run protected")
+                readers[current] = true
+                return raw_parent(self, ...)
+            end
+            pcall = function(fn, ...)
+                local previous = current
+                current = fn
+                local result = pack(raw_pcall(fn, ...))
+                current = previous
+                return unpack(result, 1, result.n)
+            end
+            local ok, err = raw_pcall(function()
+                for _ = 1, 8 do assert(gauge:verify_perk("maniac") == true) end
+            end)
+            pcall, armor.parent = raw_pcall, raw_parent
+            assert(ok, err)
+            assert(reads == 8, "the parent must be read during every certification")
+            armor.parent = function() error("broken owned parent getter") end
+            assert(gauge:verify_perk("maniac") == false)
+            armor.parent = raw_parent
+            assert(gauge.armor_fill == armor and gauge:verify_perk("maniac") == true)
+            local distinct = 0
+            for _ in pairs(readers) do distinct = distinct + 1 end
+            assert(distinct == 1, "targeted certifier protected readers: " .. distinct)
+        ''')
+
     def test_verify_perk_reuses_one_layout_and_rereads_geometry(self):
         """Reuse pure geometry without reusing a certification.
         The real perk_native_writes fixture boots the runtime and defines the

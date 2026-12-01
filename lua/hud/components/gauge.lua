@@ -1132,6 +1132,64 @@ function G:apply_info_meter(source)
     return ok_bg and ok_fill
 end
 
+local function verify_perk_primitive(self, expected, index, diag_verifier, p, parent)
+    if not p or not alive(p) or p:parent() ~= (parent or self.root) then
+        if diag_verifier then
+            maniac_diag(diag_verifier, "primitive_parent_or_alive", "parent", "owned", "unavailable_or_unexpected", index[p])
+        end
+        return false
+    end
+    return expected_has_valid_primitive(expected, index, p, diag_verifier)
+end
+
+-- Only the functions are reused. Every call rereads the live primitives
+-- inside the same protected pass, including after a native animation write.
+local function verify_perk_expected(self, kind, expected, index)
+    local diag_verifier = kind == "maniac" and "perk" or nil
+    if not verify_perk_primitive(self, expected, index, diag_verifier, self.root, self._parent) then return false end
+    if not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_bg) then return false end
+    if not verify_perk_primitive(self, expected, index, diag_verifier, self.armor_fill) then return false end
+    if not verify_perk_primitive(self, expected, index, diag_verifier, self._health_bg) then return false end
+    if not verify_perk_primitive(self, expected, index, diag_verifier, self.health_fill) then return false end
+    local segments = self.health_segments
+    if type(segments) ~= "table" then
+        if diag_verifier then maniac_diag(diag_verifier, "segments", "segments", "table", type(segments)) end
+        return false
+    end
+    for i = 1, 4 do
+        local segment = segments[i]
+        if type(segment) ~= "table" then
+            if diag_verifier then maniac_diag(diag_verifier, "segment", "segment", "table", type(segment), i) end
+            return false
+        end
+        if not verify_perk_primitive(self, expected, index, diag_verifier, segment.background, self.health_fill) then return false end
+        if not verify_perk_primitive(self, expected, index, diag_verifier, segment.fill, self.health_fill) then return false end
+    end
+    if kind == "maniac" then
+        if not verify_perk_primitive(self, expected, index, diag_verifier, self._info_meter_bg) then return false end
+        if not verify_perk_primitive(self, expected, index, diag_verifier, self._info_meter_fill) then return false end
+    elseif kind == "absorption" then
+        local armor_outline = self._absorb_armor_outline
+        if type(armor_outline) ~= "table" or armor_outline.top ~= self._absorb_armor then return false end
+        for _, edge in ipairs(OUTLINE_EDGES) do
+            if not verify_perk_primitive(self, expected, index, diag_verifier, armor_outline[edge]) then return false end
+        end
+        local health_outline = self._absorb_health_outline
+        if type(health_outline) ~= "table" or type(self._absorb_health) ~= "table" then return false end
+        for i = 1, 4 do
+            local edges = health_outline[i]
+            if type(edges) ~= "table" or edges.top ~= self._absorb_health[i] then return false end
+            for _, edge in ipairs(OUTLINE_EDGES) do
+                if not verify_perk_primitive(self, expected, index, diag_verifier, edges[edge], self.health_fill) then return false end
+            end
+        end
+    else
+        if not verify_perk_primitive(self, expected, index, diag_verifier, self._dodge_bg) then return false end
+        if not verify_perk_primitive(self, expected, index, diag_verifier, self._dodge_indicator) then return false end
+    end
+    return true
+end
+
 function G:verify_perk(kind)
     if kind ~= "maniac" and kind ~= "absorption" and kind ~= "dodge" then
         return false
@@ -1146,57 +1204,7 @@ function G:verify_perk(kind)
         if kind == "maniac" then maniac_diag("perk", "expected_generation", "expected_index", "current", "missing_or_stale") end
         return false
     end
-    local ok, result = pcall(function()
-        local function valid(p, parent)
-            if not p or not alive(p) or p:parent() ~= (parent or self.root) then
-                if kind == "maniac" then maniac_diag("perk", "primitive_parent_or_alive", "parent", "owned", "unavailable_or_unexpected", index[p]) end
-                return false
-            end
-            return expected_has_valid_primitive(expected, index, p, kind == "maniac" and "perk" or nil)
-        end
-        if not valid(self.root, self._parent) then return false end
-        if not valid(self._armor_bg) then return false end
-        if not valid(self.armor_fill) then return false end
-        if not valid(self._health_bg) then return false end
-        if not valid(self.health_fill) then return false end
-        local segments = self.health_segments
-        if type(segments) ~= "table" then
-            if kind == "maniac" then maniac_diag("perk", "segments", "segments", "table", type(segments)) end
-            return false
-        end
-        for i = 1, 4 do
-            local segment = segments[i]
-            if type(segment) ~= "table" then
-                if kind == "maniac" then maniac_diag("perk", "segment", "segment", "table", type(segment), i) end
-                return false
-            end
-            if not valid(segment.background, self.health_fill) then return false end
-            if not valid(segment.fill, self.health_fill) then return false end
-        end
-        if kind == "maniac" then
-            if not valid(self._info_meter_bg) then return false end
-            if not valid(self._info_meter_fill) then return false end
-        elseif kind == "absorption" then
-            local armor_outline = self._absorb_armor_outline
-            if type(armor_outline) ~= "table" or armor_outline.top ~= self._absorb_armor then return false end
-            for _, edge in ipairs(OUTLINE_EDGES) do
-                if not valid(armor_outline[edge]) then return false end
-            end
-            local health_outline = self._absorb_health_outline
-            if type(health_outline) ~= "table" or type(self._absorb_health) ~= "table" then return false end
-            for i = 1, 4 do
-                local edges = health_outline[i]
-                if type(edges) ~= "table" or edges.top ~= self._absorb_health[i] then return false end
-                for _, edge in ipairs(OUTLINE_EDGES) do
-                    if not valid(edges[edge], self.health_fill) then return false end
-                end
-            end
-        else
-            if not valid(self._dodge_bg) then return false end
-            if not valid(self._dodge_indicator) then return false end
-        end
-        return true
-    end)
+    local ok, result = pcall(verify_perk_expected, self, kind, expected, index)
     if not ok and kind == "maniac" then maniac_diag("perk", "gauge_getter_error", "error", "readable", result) end
     return ok and result == true
 end
