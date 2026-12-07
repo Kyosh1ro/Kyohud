@@ -800,9 +800,9 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
             _remote_shield_alpha = _REMOTE_INTERACT:alpha()
             local owned_card = C._cards[3]
             _owned_kingpin_exists = owned_card ~= nil
-                and owned_card._deck_kingpin_shield ~= nil
+                and owned_card._deck_absorb_top ~= nil
             _owned_kingpin_visible = _owned_kingpin_exists
-                and owned_card._deck_kingpin_shield:visible() == true
+                and owned_card._deck_absorb_top:visible() == true
             _deck_certified = owned_card ~= nil
                 and type(owned_card.verify_deck) == "function"
                 and owned_card:verify_deck() == true
@@ -879,8 +879,8 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                 or (R._h5_groups["crew_deck_3"] == nil)
             _remote_shield_alpha_after = _REMOTE_INTERACT:alpha()
             _owned_kingpin_hidden_after = (C._cards[3] ~= nil)
-                and (C._cards[3]._deck_kingpin_shield ~= nil)
-                and (C._cards[3]._deck_kingpin_shield:visible() == false)
+                and (C._cards[3]._deck_absorb_top ~= nil)
+                and (C._cards[3]._deck_absorb_top:visible() == false)
 
             local original_snapshot = ACT.get_crew_snapshot
             _snapshot_calls = 0
@@ -926,7 +926,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         self.assertAlmostEqual(float(g._remote_shield_alpha), 0.0, places=4,
                                msg="the crew deck group must lease the native absorb shield to alpha 0")
         self.assertIs(bool(g._owned_kingpin_exists), True,
-                      "the remote crew card must own _deck_kingpin_shield")
+                      "the remote crew card must own _deck_absorb_top")
         self.assertIs(bool(g._owned_kingpin_visible), True,
                       "the owned kingpin shield must render for the remote absorb state")
         self.assertIs(bool(g._deck_certified), True,

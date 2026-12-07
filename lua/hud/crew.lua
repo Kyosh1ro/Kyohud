@@ -568,15 +568,15 @@ function C:update(manager, t, dt)
     local mgr = manager or self._manager
     local actors = kyohud.hud.actors
     local poll = self._last_poll_time == nil or t < self._last_poll_time or (t - self._last_poll_time) >= CREW_POLL_INTERVAL
-    if actors and type(actors.refresh_crew) == "function" then
-        if poll then
-            actors:refresh_crew(mgr, t)
-            self._last_poll_time = t
-        end
-    end
     -- Poll frames must never be consumed by the presentation throttle, else conflict stays stale.
     if not poll and self._last_present_time ~= nil and t >= self._last_present_time and (t - self._last_present_time) < PRESENT_INTERVAL then
         return
+    end
+    if actors and (poll or (mgr ~= nil and actors._crew_human_add_manager == mgr)) and type(actors.refresh_crew) == "function" then
+        actors:refresh_crew(mgr, t, not poll)
+        if poll then
+            self._last_poll_time = t
+        end
     end
     self._last_present_time = t
     -- quality split approved 2026-11-10: main block ran, not a throttle return.

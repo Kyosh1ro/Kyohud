@@ -157,6 +157,9 @@ function RT:_residual_load()
             player_native_acquire = {count = 0, sum = 0, max = 0},
             crew_native_acquire = {count = 0, sum = 0, max = 0},
             crew_native_color = {count = 0, sum = 0, max = 0},
+            crew_deck_present = {count = 0, sum = 0, max = 0},
+            crew_deck_throttled = {count = 0, sum = 0, max = 0},
+            crew_deck_event = {count = 0, sum = 0, max = 0},
             weapons = {count = 0, sum = 0, max = 0},
             equipment = {count = 0, sum = 0, max = 0},
             equipment_collect = {count = 0, sum = 0, max = 0},
@@ -608,6 +611,7 @@ function RT:_residual_finish()
         .. "; harmony_delayed_sync/priority/delayed_post/duplicates nested under harmony but all callers count (overlaps possible); reserve aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; copr aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; hacker_active is nested-inclusive around the hacker-active event plus its pre-priority sync and post-priority checks for all callers and stays distinct from the separate harmony_priority checks; kingpin_active is nested-inclusive around the Kingpin activity event plus its pre-priority sync, post-priority checks and terminal/invalid branch for all callers, overlaps generic equipment phases, and is never summed with them; backdrop work unclassified residue; combat_draw outside runtime"
         .. "; equipment_collect/equipment_snapshot/equipment_present/equipment_verify are nested-inclusive overlapping equipment phases (snapshot and verify inside present, H5 certification verify, HUD transition callers included) and equipment_throttled counts equipment update throttle early returns; they overlap each other and the overall equipment bucket, so never sum them"
         .. "; player_capture/player_render/player_verify are nested inclusive overlapping player phases (render and verify nest under capture through the real player path) and player_native_acquire/crew_native_acquire time only the real _h5_acquire_group native acquisition for local_ prefixed and crew_ groups respectively, excluding coordination and target collection; never sum them"
+        .. "; crew_deck_present/throttled/event measure the synchronous crew deck render and fresh proof per card, excluding collection and lease acquisition; event is a nil-time native batch, and present/throttled describe crew presentation, not GPU frames"
         .. "; crew_native_color covers admitted remote health/armor/ammo setters and their single-leaf alpha readback, including deferred health resumes; it excludes unleased paths, proxy setup and the full crew coordination phase"
         .. "; perk_native_write remains the real intercepted native setter count; perk_native_txn counts outermost validated release+immediate reacquire transaction batches only, not nested setters; perk_owned_verify times only the fresh targeted player:verify_perk(kind) checks, nested under the perk native/sync scopes and never the whole-verifier calls; perk_owned_apply times alpha-only contour updates nested under native transactions, not full layout/render"
         .. "; kingpin_event_prepare/chain/priority/post/final/terminal are Kingpin event ONLY nested sub-phases counted solely inside the synchronous phase==kingpin_active seam plus its existing terminal/invalid branch; they exclude normal runtime/throttled phase detail (still in the old kingpin_active total), pre-seam native work, source qualification and GPU/GC and are never additive to module or kingpin_active totals; kingpin_event_priority/post/final are recorded only on non-stable events (first acquisition, new activation, re-acquired lease or released binding) and are legitimately zero on a stable continuation because the chain has just re-verified the held lease and the prepare has just certified the owned render, while the generic priority and the per-frame throttle verification still run every frame"
@@ -668,6 +672,7 @@ function RT:_residual_finish()
         .. "harmony_duplicates_sig %d %.3f %.3f; "
         .. "harmony_duplicates_collect %d %.3f %.3f; "
         .. "harmony_duplicates_validate %d %.3f %.3f; "
+        .. "crew_deck_present %d %.3f %.3f; crew_deck_throttled %d %.3f %.3f; crew_deck_event %d %.3f %.3f; "
         .. "combat_draw %d %.3f %.3f; "
         .. "gaps >16.7ms %d >33.3ms %d >50ms %d max_ms %.3f; %s%s",
         ph.alerts.count, ph.alerts.sum * 1000, ph.alerts.max * 1000,
@@ -750,6 +755,9 @@ function RT:_residual_finish()
         ph.harmony_duplicates_sig.count, ph.harmony_duplicates_sig.sum * 1000, ph.harmony_duplicates_sig.max * 1000,
         ph.harmony_duplicates_collect.count, ph.harmony_duplicates_collect.sum * 1000, ph.harmony_duplicates_collect.max * 1000,
         ph.harmony_duplicates_validate.count, ph.harmony_duplicates_validate.sum * 1000, ph.harmony_duplicates_validate.max * 1000,
+        ph.crew_deck_present.count, ph.crew_deck_present.sum * 1000, ph.crew_deck_present.max * 1000,
+        ph.crew_deck_throttled.count, ph.crew_deck_throttled.sum * 1000, ph.crew_deck_throttled.max * 1000,
+        ph.crew_deck_event.count, ph.crew_deck_event.sum * 1000, ph.crew_deck_event.max * 1000,
         ph.combat_draw.count, ph.combat_draw.sum * 1000, ph.combat_draw.max * 1000,
         p.gap_16, p.gap_33, p.gap_50, p.gap_max,
         label, inconclusive)
@@ -4262,8 +4270,9 @@ function RT:_h5_crew_coverage_signature()
                 push(r.armor and r.armor.valid == true)
                 push(r.armor and r.armor.provenance)
                 push(r.downs)
+                push(r.condition_icon == "mugshot_in_custody")
             else
-                for _ = 1, 8 do push(false) end
+                for _ = 1, 9 do push(false) end
             end
             if live.ai ~= true and type(live.peer_id) == "number" then
                 local peer_id = live.peer_id
@@ -8252,6 +8261,8 @@ function RT:_sync_crew_perkdeck(mgr, t)
     end
     local coverage = C._native_coverage
     local ACT = kyohud.hud.actors
+    local probe = self._residual_probe
+    local timed = probe and probe.active and not probe.done
     local claimed = nil
     for pos = 1, CREW_DECK_MAX do
         local card = C._cards and C._cards[pos]
@@ -8340,7 +8351,7 @@ function RT:_sync_crew_perkdeck(mgr, t)
                         or "",
                 }
 
-                -- Kingpin absorb shield/health bitmaps.
+                -- Absorption received by this peer (not evidence of a particular deck).
                 local shield = h5_child_verified(radial, "radial_absorb_shield_active")
                 local shield_state = crew_deck_leaf_read(shield)
                 local shield_active = crew_deck_leaf_active(shield_state,
@@ -8379,28 +8390,22 @@ function RT:_sync_crew_perkdeck(mgr, t)
                 local info_meter_bg = h5_child_verified(radial, "radial_info_meter_bg")
                 local info_state = crew_deck_leaf_read(info_meter)
                 local info_bg_state = crew_deck_leaf_read(info_meter_bg)
-                local maniac_active = crew_deck_leaf_active(info_state,
-                        crew_deck_held(binding, info_meter))
-                    or crew_deck_leaf_active(info_bg_state,
-                        crew_deck_held(binding, info_meter_bg))
-                if crew_deck_leaf_active(info_state, crew_deck_held(binding, info_meter)) then
-                    crew_deck_push(leaves, seen, info_meter)
+                local current_active = crew_deck_leaf_active(info_state, crew_deck_held(binding, info_meter))
+                local total_active = crew_deck_leaf_active(info_bg_state, crew_deck_held(binding, info_meter_bg))
+                local current = current_active and info_state.ratio or nil
+                local total = total_active and info_bg_state.ratio or nil
+                -- A visible but unqualified meter must keep both native leaves.
+                -- Read the existing encoded ratios; never infer progress from
+                -- shared absorption or substitute a full bar for unreadable data.
+                if (not info_meter or info_state) and (not info_meter_bg or info_bg_state)
+                    and (current_active or total_active)
+                    and (not current_active or (current and current > 0))
+                    and (not total_active or (total and total > 0)) then
+                    if current_active then crew_deck_push(leaves, seen, info_meter) end
+                    if total_active then crew_deck_push(leaves, seen, info_meter_bg) end
+                    data.active = true
+                    data.maniac = {active = true, ratio = current, total_ratio = total}
                 end
-                if crew_deck_leaf_active(info_bg_state, crew_deck_held(binding, info_meter_bg)) then
-                    crew_deck_push(leaves, seen, info_meter_bg)
-                end
-                if maniac_active then data.active = true end
-                local maniac_ratio = 1
-                if type(info_state) == "table" and finite(info_state.ratio) then
-                    maniac_ratio = info_state.ratio
-                end
-                data.maniac = {
-                    active = maniac_active,
-                    ratio = crew_deck_clamp01(maniac_ratio),
-                    text = maniac_active
-                        and (math.floor(crew_deck_clamp01(maniac_ratio) * 100 + 0.5) .. "%")
-                        or "",
-                }
 
                 -- Stoic stored-health reserve (radial_rip / radial_rip_bg).
                 local rip = h5_child_verified(radial, "radial_rip")
@@ -8561,10 +8566,13 @@ function RT:_sync_crew_perkdeck(mgr, t)
                 }
 
                 card:set_perkdeck(data)
-                local render_ok = pcall(card._render_perkdeck, card)
-                local certified = render_ok
-                    and type(card.verify_deck) == "function"
-                    and card:verify_deck() == true
+                local start = timed and self:_residual_stamp() or nil
+                local certified = kyohud.hud.crew_card._render_and_verify_deck(card)
+                if start then
+                    local phase = t == nil and "crew_deck_event"
+                        or (C._update_ran_now == true and "crew_deck_present" or "crew_deck_throttled")
+                    self:_residual_record(phase, start)
+                end
 
                 local acquired = false
                 if certified and #leaves > 0 then

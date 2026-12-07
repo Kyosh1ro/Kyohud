@@ -172,7 +172,7 @@ class CrewRemoteDeckWriterTests(unittest.TestCase):
             _blink_writes = _deck_alpha_writes - writes
             _releases = releases
             _same_group = _deck_group() == group
-            _owned = C._cards[2]._deck_kingpin_shield:visible() and C:_verify_render()
+            _owned = C._cards[2]._deck_absorb_top:visible() and C:_verify_render()
             _visible = _crew_abs_shield:visible() and _crew_abs_health:visible()
             kyohud.settings.enable_crew = false
             R:update(mgr, 4, .1)

@@ -16,7 +16,7 @@ local HP_LO = Color(0.9, 0.2, 0.2)
 local ARMOR_CLR = Color(0.4, 0.6, 0.9)
 local WARN = Color(1, 0.85, 0.2)
 local BAR_BG = Color(0.15, 0.15, 0.15)
-local INNER_TRACK_CLR = Color(11 / 255, 12 / 255, 14 / 255)
+local HP_TRACK_SHADE = 0.25
 local RANK_CLR = Color(166 / 255, 171 / 255, 177 / 255)
 local FIXED_BLUE = Color(0.35, 0.70, 0.95)
 local INTERACT_FILL = Color(1, 0.60, 0.10)
@@ -35,7 +35,8 @@ local COND_CLR = Color(0.9, 0.25, 0.2)
 
 local DECK_ORANGE = Color(1, 0.60, 0.10)
 local DECK_BLUE = Color(0.35, 0.70, 0.95)
-local DECK_PURPLE = Color(0.65, 0.40, 0.95)
+local MANIAC_TOTAL_CLR = Color(0.15, 0.35, 0.70)
+local MANIAC_CURRENT_CLR = Color(0.35, 0.65, 1.0)
 local DECK_YELLOW = Color(1, 0.85, 0.20)
 local DECK_RED = Color(1, 0.20, 0.15)
 local DECK_GREEN = Color(0.25, 0.85, 0.35)
@@ -44,9 +45,10 @@ local DECK_BAR_BG = Color(0.10, 0.10, 0.12)
 
 local DECK_PRIM_KEYS = {
     "_deck_hacker_fill", "_deck_hacker_text",
-    "_deck_kingpin_shield", "_deck_kingpin_health",
+    "_deck_absorb_top", "_deck_absorb_bottom",
+    "_deck_absorb_left", "_deck_absorb_right",
     "_deck_dodge", "_deck_dodge_text",
-    "_deck_maniac", "_deck_maniac_text",
+    "_deck_maniac", "_deck_maniac_bg",
     "_deck_stoic_bg", "_deck_stoic_fill", "_deck_stoic_text",
     "_deck_copr_bg", "_deck_copr_fill", "_deck_copr_text",
     "_deck_delayed_armor", "_deck_delayed_health",
@@ -494,12 +496,14 @@ function CC.new(parent, name)
 
         self._deck_hacker_fill = self.root:rect({name = name .. "_dhf", layer = 3, color = DECK_ORANGE, visible = false})
         self._deck_hacker_text = self.root:text({name = name .. "_dht", font = FONT, layer = 4, text = ""})
-        self._deck_kingpin_shield = self.root:rect({name = name .. "_dks", layer = 3, color = DECK_BLUE, visible = false})
-        self._deck_kingpin_health = self.root:rect({name = name .. "_dkh", layer = 3, color = DECK_GREEN, visible = false})
+        self._deck_absorb_top = self.root:rect({name = name .. "_dat", layer = 3, color = DECK_BLUE, visible = false})
+        self._deck_absorb_bottom = self.root:rect({name = name .. "_dab", layer = 3, color = DECK_BLUE, visible = false})
+        self._deck_absorb_left = self.root:rect({name = name .. "_dal", layer = 3, color = DECK_BLUE, visible = false})
+        self._deck_absorb_right = self.root:rect({name = name .. "_dar", layer = 3, color = DECK_BLUE, visible = false})
         self._deck_dodge = self.root:rect({name = name .. "_ddg", layer = 3, color = DECK_BLUE, visible = false})
         self._deck_dodge_text = self.root:text({name = name .. "_ddgt", font = FONT, layer = 4, text = ""})
-        self._deck_maniac = self.root:rect({name = name .. "_dmn", layer = 3, color = DECK_PURPLE, visible = false})
-        self._deck_maniac_text = self.root:text({name = name .. "_dmnt", font = FONT, layer = 4, text = ""})
+        self._deck_maniac_bg = self.root:rect({name = name .. "_dmnbg", layer = 4, color = MANIAC_TOTAL_CLR, visible = false})
+        self._deck_maniac = self.root:rect({name = name .. "_dmn", layer = 5, color = MANIAC_CURRENT_CLR, visible = false})
         self._deck_stoic_bg = self.root:rect({name = name .. "_dsb", layer = 3, color = DECK_BAR_BG, visible = false})
         self._deck_stoic_fill = self.root:rect({name = name .. "_dsf", layer = 3, color = DECK_YELLOW, visible = false})
         self._deck_stoic_text = self.root:text({name = name .. "_dst", font = FONT, layer = 4, text = ""})
@@ -584,9 +588,10 @@ function Card:_all_live()
         and live(self._down_top) and live(self._down_bottom)
         and live(self._down_left) and live(self._down_right)
         and live(self._deck_hacker_fill) and live(self._deck_hacker_text)
-        and live(self._deck_kingpin_shield) and live(self._deck_kingpin_health)
+        and live(self._deck_absorb_top) and live(self._deck_absorb_bottom)
+        and live(self._deck_absorb_left) and live(self._deck_absorb_right)
         and live(self._deck_dodge) and live(self._deck_dodge_text)
-        and live(self._deck_maniac) and live(self._deck_maniac_text)
+        and live(self._deck_maniac) and live(self._deck_maniac_bg)
         and live(self._deck_stoic_bg) and live(self._deck_stoic_fill) and live(self._deck_stoic_text)
         and live(self._deck_copr_bg) and live(self._deck_copr_fill) and live(self._deck_copr_text)
         and live(self._deck_delayed_armor) and live(self._deck_delayed_health)
@@ -691,9 +696,18 @@ end
 -- Render the owned, per-deck remote indicators. All primitives live under the
 -- card root and are verified by Card:verify_deck; none of them participate in
 -- the actor-content normalization pass because they carry their own alpha.
-function Card:_render_perkdeck()
+local function render_perkdeck(self)
     local g = self._geo
     if not g then
+        self:_hide_perkdeck_prims()
+        self._deck_exp = nil
+        self._deck_hidden = nil
+        self._deck_rendered = nil
+        return false
+    end
+    local body_exp = self._exp
+    if not body_exp
+        or not body_exp.hp_bg_geo or not body_exp.ar_bg_geo or not body_exp.health_text_geo then
         self:_hide_perkdeck_prims()
         self._deck_exp = nil
         self._deck_hidden = nil
@@ -705,32 +719,41 @@ function Card:_render_perkdeck()
         and self._deck_hidden == true and self._deck_exp ~= nil then
         if self:verify_deck() then return true end
     end
-    -- Same card size and the same deck inputs as the last full render: the
-    -- primitives only have to be proved again, not rewritten. Any drift fails
-    -- the proof and falls through to the full render below.
+    local hp_geo = body_exp.hp_bg_geo
+    local ar_geo = body_exp.ar_bg_geo
+    local ht_geo = body_exp.health_text_geo
     local rendered_from = self._deck_rendered
+    local body_prev = rendered_from and rendered_from.body
+    local body_same = false
+    if body_prev then
+        body_same = near(body_prev.hp_x, hp_geo.x) and near(body_prev.hp_y, hp_geo.y)
+            and near(body_prev.hp_w, hp_geo.w) and near(body_prev.hp_h, hp_geo.h)
+            and near(body_prev.ar_x, ar_geo.x) and near(body_prev.ar_y, ar_geo.y)
+            and near(body_prev.ar_w, ar_geo.w) and near(body_prev.ar_h, ar_geo.h)
+            and near(body_prev.ht_x, ht_geo.x) and near(body_prev.ht_y, ht_geo.y)
+            and near(body_prev.ht_w, ht_geo.w) and near(body_prev.ht_h, ht_geo.h)
+    end
     if self._deck_exp ~= nil and rendered_from ~= nil
         and rendered_from.w == g.w and rendered_from.h == g.h
+        and body_same
         and deck_same(rendered_from.data, data, 0) then
-        if self:verify_deck() then return true end
+        if self:verify_deck() == true then return true, true end
     end
     local exp = {}
     local rendered = pcall(function()
         local w = g.w
         local h = g.h
         local e = h / 120
-        local left_w = (w - 12 * e) * 0.52
-        local r1_y = h * RH[2]
-        local r1_h = h * RH[3]
-        local r2_h = h * RH[4]
-        local ax = 4 * e
-        local aw = left_w - 8 * e
-        local ah = 18 * e
-        local ay = r1_y + (r1_h + r2_h - ah) * 0.5
-        local ix = ax + 2 * e
-        local iy = ay + 2 * e
-        local iw = aw - 4 * e
-        local ih = 14 * e
+        local ax = ar_geo.x
+        local aw = ar_geo.w
+        local ah = ar_geo.h
+        local ay = ar_geo.y
+        local ix = hp_geo.x
+        local iy = hp_geo.y
+        local iw = hp_geo.w
+        local ih = hp_geo.h
+        local r1_y = ht_geo.y
+        local r1_h = ht_geo.h
 
         -- Record the actual post-write readback for the properties the engine
         -- may normalize (color channel, alpha, text, font size). verify_deck
@@ -821,12 +844,19 @@ function Card:_render_perkdeck()
             hacker_active and hacker.text or "", 16 * e,
             w * 0.60, r1_y, w * 0.40, r1_h, DECK_ORANGE, 1, hacker_active)
 
-        local shield_active = type(kingpin) == "table" and kingpin.shield == true
-        local absorb_health_active = type(kingpin) == "table" and kingpin.health == true
-        rect("deck_kingpin_shield", self._deck_kingpin_shield,
-            ix, iy, iw, ih, DECK_BLUE, 0.35, shield_active)
-        rect("deck_kingpin_health", self._deck_kingpin_health,
-            ix, iy, iw, ih, DECK_GREEN, 0.35, absorb_health_active)
+        -- Overlay the existing armor rim, without extending its silhouette
+        -- or covering the HP interior. Maniac retains the higher layer.
+        local absorb = body_exp.armor_visible and type(kingpin) == "table"
+            and (kingpin.shield == true or kingpin.health == true)
+        local hp_right, hp_bottom = ix + iw, iy + ih
+        rect("deck_absorb_top", self._deck_absorb_top,
+            ax, ay, aw, iy - ay, DECK_BLUE, 0.75, absorb)
+        rect("deck_absorb_bottom", self._deck_absorb_bottom,
+            ax, hp_bottom, aw, ay + ah - hp_bottom, DECK_BLUE, 0.75, absorb)
+        rect("deck_absorb_left", self._deck_absorb_left,
+            ax, iy, ix - ax, ih, DECK_BLUE, 0.75, absorb)
+        rect("deck_absorb_right", self._deck_absorb_right,
+            hp_right, iy, ax + aw - hp_right, ih, DECK_BLUE, 0.75, absorb)
 
         local dodge_active = type(dodge) == "table" and dodge.active == true
         rect("deck_dodge", self._deck_dodge,
@@ -835,12 +865,16 @@ function Card:_render_perkdeck()
             dodge_active and "DODGE" or "", 14 * e,
             ix + iw * 0.30, iy, iw * 0.70, ih, DECK_BLUE, 1, dodge_active)
 
+        -- Keep the immediate total and animated current on the upper armor
+        -- edge, with the same left origin and scale as the armor track.
         local maniac_active = type(maniac) == "table" and maniac.active == true
+        local maniac_current = maniac_active and maniac.ratio or nil
+        local maniac_total = maniac_active and maniac.total_ratio or nil
+        local maniac_h = iy - ay
+        rect("deck_maniac_bg", self._deck_maniac_bg,
+            ax, ay, aw * (maniac_total or 0), maniac_h, MANIAC_TOTAL_CLR, 0.3, maniac_total ~= nil)
         rect("deck_maniac", self._deck_maniac,
-            ix + iw * 0.32, iy, iw * 0.28, ih, DECK_PURPLE, 0.75, maniac_active)
-        text("deck_maniac_text", self._deck_maniac_text,
-            maniac_active and "MANIAC" or "", 14 * e,
-            ix + iw * 0.62, iy, iw * 0.38, ih, DECK_PURPLE, 1, maniac_active)
+            ax, ay, aw * (maniac_current or 0), maniac_h, MANIAC_CURRENT_CLR, 0.65, maniac_current ~= nil)
 
         local stoic_active = type(stoic) == "table" and stoic.active == true
         local stoic_ratio = clamp01(type(stoic) == "table" and stoic.ratio or 1)
@@ -894,82 +928,100 @@ function Card:_render_perkdeck()
     end
     self._deck_exp = exp
     self._deck_hidden = not (type(data) == "table" and data.active == true)
-    self._deck_rendered = {w = g.w, h = g.h, data = deck_copy(data, 0)}
+    self._deck_rendered = {
+        w = g.w, h = g.h,
+        data = deck_copy(data, 0),
+        body = {
+            hp_x = hp_geo.x, hp_y = hp_geo.y, hp_w = hp_geo.w, hp_h = hp_geo.h,
+            ar_x = ar_geo.x, ar_y = ar_geo.y, ar_w = ar_geo.w, ar_h = ar_geo.h,
+            ht_x = ht_geo.x, ht_y = ht_geo.y, ht_w = ht_geo.w, ht_h = ht_geo.h,
+        },
+    }
     return true
 end
 
-function Card:verify_deck()
+Card._render_perkdeck = render_perkdeck
+
+local function verify_deck_expected(exp)
+    for _, ent in pairs(exp) do
+        local p = ent.prim
+        if not live(p) then
+            return false
+        end
+        if ent.visible ~= true then
+            -- A hidden primitive draws nothing: proving it is still hidden
+            -- is the whole proof. Its stale shape and colour are rewritten
+            -- by the full render before it is ever shown again.
+            if p:visible() ~= false then
+                return false
+            end
+        else
+            local geo = ent.geo
+            if not (near(p:x(), geo.x) and near(p:y(), geo.y)
+                and near(p:w(), geo.w) and near(p:h(), geo.h)) then
+                return false
+            end
+            if p:visible() ~= ent.visible then
+                return false
+            end
+            if not color_near(p:alpha(), ent.alpha) then
+                return false
+            end
+            if ent.color then
+                -- Already inside the protected pass: a failing read fails the proof.
+                local c = p:color()
+                if not c or not color_near(c.r or 0, ent.color.r)
+                    or not color_near(c.g or 0, ent.color.g)
+                    or not color_near(c.b or 0, ent.color.b) then
+                    return false
+                end
+            end
+            if ent.kind == "text" then
+                if p:text() ~= ent.text then
+                    return false
+                end
+                if not near(p:font_size(), ent.fsize) then
+                    return false
+                end
+                if ent.visible then
+                    local tw, th = measure(p)
+                    if not tw then
+                        return false
+                    end
+                    if tw > p:w() + 0.5 or th > p:h() + 0.5 then
+                        return false
+                    end
+                end
+            end
+        end
+    end
+    return true
+end
+
+local function verify_deck(self)
     local data = self._perkdeck
     local exp = self._deck_exp
     if not exp then
         return not (type(data) == "table" and data.active == true)
     end
-    local result = true
-    local worked = pcall(function()
-        for _, ent in pairs(exp) do
-            local p = ent.prim
-            if not live(p) then
-                result = false
-                return
-            end
-            if ent.visible ~= true then
-                -- A hidden primitive draws nothing: proving it is still hidden
-                -- is the whole proof. Its stale shape and colour are rewritten
-                -- by the full render before it is ever shown again.
-                if p:visible() ~= false then
-                    result = false
-                    return
-                end
-            else
-                local geo = ent.geo
-                if not (near(p:x(), geo.x) and near(p:y(), geo.y)
-                    and near(p:w(), geo.w) and near(p:h(), geo.h)) then
-                    result = false
-                    return
-                end
-                if p:visible() ~= ent.visible then
-                    result = false
-                    return
-                end
-                if not color_near(p:alpha(), ent.alpha) then
-                    result = false
-                    return
-                end
-                if ent.color then
-                    -- Already inside the protected pass: a failing read fails the proof.
-                    local c = p:color()
-                    if not c or not color_near(c.r or 0, ent.color.r)
-                        or not color_near(c.g or 0, ent.color.g)
-                        or not color_near(c.b or 0, ent.color.b) then
-                        result = false
-                        return
-                    end
-                end
-                if ent.kind == "text" then
-                    if p:text() ~= ent.text then
-                        result = false
-                        return
-                    end
-                    if not near(p:font_size(), ent.fsize) then
-                        result = false
-                        return
-                    end
-                    if ent.visible then
-                        local tw, th = measure(p)
-                        if not tw then
-                            result = false
-                            return
-                        end
-                        if tw > p:w() + 0.5 or th > p:h() + 0.5 then
-                            result = false
-                            return
-                        end
-                    end
-                end
-            end
-        end
-    end)
-    return worked and result
+    local worked, result = pcall(verify_deck_expected, exp)
+    return worked and result == true
+end
+
+Card.verify_deck = verify_deck
+
+-- Only the built-in read-only fast path can provide a proof for this call.
+-- A wrapper may mutate after the render, and a rewrite always needs readback.
+function CC._render_and_verify_deck(card)
+    local render = card._render_perkdeck
+    local verify = card.verify_deck
+    local ok, _, steady = pcall(render, card)
+    if not ok then return false end
+    if steady == true and render == render_perkdeck
+        and verify == verify_deck and card.verify_deck == verify_deck then
+        return true
+    end
+    return type(card.verify_deck) == "function" and card:verify_deck() == true
 end
 
 function Card:update(actor, t)
@@ -985,6 +1037,8 @@ function Card:update(actor, t)
     local e = g.h / 120
     local is_bot = actor.ai == true
     local not_bot = not is_bot
+    local in_custody = not_bot and actor.condition_icon == "mugshot_in_custody"
+    local ammo_visible = not_bot and not in_custody
     local int_str = ""
     local int_frac = nil
     if not_bot then
@@ -1147,7 +1201,8 @@ function Card:update(actor, t)
         pcall(function() self._armor_fill:set_color(ar_fill_clr) end)
         shape(self._armor_fill, ar_bg_x, ar_bg_y, ar_fill_w, ar_bg_h)
         self._armor_fill:set_visible(armor_visible)
-        local hp_bg_clr = is_bot and BAR_BG or INNER_TRACK_CLR
+        local hp_bg_clr = is_bot and BAR_BG or Color(
+            peer_clr.r * HP_TRACK_SHADE, peer_clr.g * HP_TRACK_SHADE, peer_clr.b * HP_TRACK_SHADE)
         pcall(function() self._hp_bg:set_color(hp_bg_clr) end)
         shape(self._hp_bg, hp_bg_x, hp_bg_y, hp_bg_w, hp_bg_h)
         self._hp_bg:set_visible(true)
@@ -1195,13 +1250,13 @@ function Card:update(actor, t)
         local ammo = wp and wp.ammo
         local clip_val = ammo and ammo.current_clip
         local res_val = ammo and ammo.reserve
-        local clip_str = fmt_ammo_value(clip_val)
-        local res_str = "/" .. fmt_ammo_value(res_val)
+        local clip_str = not in_custody and fmt_ammo_value(clip_val) or ""
+        local res_str = not in_custody and ("/" .. fmt_ammo_value(res_val)) or ""
 
         -- Secondary weapon slot ammo (humans only): shown next to the primary
         -- clip/reserve at the same nominal font, never invented.
         local ia_str = ""
-        if not_bot then
+        if ammo_visible then
             local wp_sel = wp and wp.selection_index
             local other = (wp_sel == 1 and 2) or (wp_sel == 2 and 1) or nil
             local ia_data = other and actor.ammo_slots and actor.ammo_slots[other] or nil
@@ -1293,7 +1348,7 @@ function Card:update(actor, t)
         if ammo_avail < 20 * e then ammo_avail = 20 * e end
 
         local common_sz = desired_sz
-        if not_bot then
+        if ammo_visible then
             self._weapon_text:set_font_size(desired_sz)
             self._weapon_text:set_text(clip_str)
             local clip_mw = measure(self._weapon_text)
@@ -1312,8 +1367,8 @@ function Card:update(actor, t)
         end
 
         shape(self._weapon_text, right_x, ammo_y, ammo_avail, ammo_h)
-        self._weapon_text:set_visible(not_bot)
-        exp.weapon_text_visible = not_bot
+        self._weapon_text:set_visible(ammo_visible)
+        exp.weapon_text_visible = ammo_visible
         exp.weapon_text = self:_fit(self._weapon_text, "wp", clip_str, common_sz, false)
         pcall(function() self._weapon_text:set_color(WHITE) end)
         exp.weapon_text_color = store_color(WHITE)
@@ -1326,8 +1381,8 @@ function Card:update(actor, t)
         local res_avail = ammo_right_budget - res_x
         if res_avail < 10 * e then res_avail = 10 * e end
         shape(self._reserve_text, res_x, ammo_y, res_avail, ammo_h)
-        self._reserve_text:set_visible(not_bot)
-        exp.reserve_text_visible = not_bot
+        self._reserve_text:set_visible(ammo_visible)
+        exp.reserve_text_visible = ammo_visible
         exp.reserve_text = self:_fit(self._reserve_text, "rv", res_str, common_sz, false)
         pcall(function() self._reserve_text:set_color(DIM) end)
         exp.reserve_text_color = store_color(DIM)
@@ -1340,7 +1395,7 @@ function Card:update(actor, t)
         local ia_avail = ammo_right_budget - ia_x
         if ia_avail < 10 * e then ia_avail = 10 * e end
         shape(self._inactive_ammo_text, ia_x, ammo_y, ia_avail, ammo_h)
-        self._inactive_ammo_text:set_visible(not_bot)
+        self._inactive_ammo_text:set_visible(ammo_visible)
         exp.inactive_ammo_text = self:_fit(self._inactive_ammo_text, "iaw", ia_str, common_sz, false)
         pcall(function() self._inactive_ammo_text:set_color(DIM) end)
         exp.inactive_ammo_text_color = store_color(DIM)
@@ -1348,7 +1403,7 @@ function Card:update(actor, t)
         if not ia_ink_w then ia_ink_w = ia_avail end
         shape(self._inactive_ammo_text, ia_x, ammo_y, ia_ink_w + 0.5 * e, ammo_h)
         exp.inactive_ammo_text_geo = {x = ia_x, y = ammo_y, w = ia_ink_w + 0.5 * e, h = ammo_h}
-        exp.inactive_ammo_text_visible = not_bot
+        exp.inactive_ammo_text_visible = ammo_visible
 
         shape(self._downs_icon, heart_x, heart_cy - heart_sz_val * 0.5, heart_sz_val, heart_sz_val)
         self._downs_icon:set_visible(heart_visible)
@@ -1807,11 +1862,9 @@ function Card:update(actor, t)
         end
     end
     if ok then
+        self._exp = exp
         local deck_ok = pcall(self._render_perkdeck, self)
         if not deck_ok then self._deck_exp = nil end
-    end
-    if ok then
-        self._exp = exp
         return true
     end
     pcall(function() self.root:set_visible(false) end)
@@ -2161,12 +2214,14 @@ function Card:destroy()
     self._down_right = nil
     self._deck_hacker_fill = nil
     self._deck_hacker_text = nil
-    self._deck_kingpin_shield = nil
-    self._deck_kingpin_health = nil
+    self._deck_absorb_top = nil
+    self._deck_absorb_bottom = nil
+    self._deck_absorb_left = nil
+    self._deck_absorb_right = nil
     self._deck_dodge = nil
     self._deck_dodge_text = nil
     self._deck_maniac = nil
-    self._deck_maniac_text = nil
+    self._deck_maniac_bg = nil
     self._deck_stoic_bg = nil
     self._deck_stoic_fill = nil
     self._deck_stoic_text = nil

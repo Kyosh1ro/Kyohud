@@ -8,8 +8,11 @@ def online_runtime():
     assert ok
     lua.execute(RENDER_SETUP)
     # The base fixture records hooks; RENDER_SETUP wraps only later installs.
-    # Reinstall this one real callback through that wrapper, not a no-op setter.
-    lua.execute('kyohud.hud._installed_hooks.KyohHUD_Actors_Revives=nil')
+    # Reinstall the real callbacks through that wrapper, not no-op setters.
+    lua.execute('''
+        kyohud.hud._installed_hooks.KyohHUD_Actors_Revives=nil
+        kyohud.hud._installed_hooks.KyohHUD_Actors_Condition=nil
+    ''')
     for context in ('lib/managers/playermanager', 'lib/managers/hudmanagerpd2'):
         lua.globals().RequiredScript = context
         lua.execute(ACTORS_PATH.read_text(encoding='utf-8-sig'))
@@ -64,6 +67,42 @@ def online_runtime():
 
 
 class CrewOnlineNativeTests(unittest.TestCase):
+    def test_custody_hides_crew_ammo_and_releases_native_coverage_until_return(self):
+        online_runtime().execute(r'''
+            local card, mgr = C._cards[2], managers.hud
+            local function shown(expected)
+                for _, text in ipairs({card._weapon_text, card._reserve_text, card._inactive_ammo_text}) do
+                    assert(text:visible() == expected, "crew ammo visibility must match custody state")
+                    if not expected then assert(text:text() == "", "no ammo placeholder in custody") end
+                end
+                assert(card.root:visible() and C:_verify_render())
+            end
+            shown(true)
+            assert(targets[2]:alpha() == 0 and targets[6]:alpha() == 0)
+            mgr:set_teammate_condition(2, "mugshot_in_custody", "In custody")
+            R:update(mgr, 1.01, .01)
+            assert(C._update_ran_now == false, "custody arrived before the next presentation")
+            assert(targets[2]:alpha() == .7 and targets[6]:alpha() == .7,
+                "live condition invalidates the old ammo coverage even on a throttled frame")
+            R:update(mgr, 1.1, .09)
+            assert(A:get_crew_snapshot()[2].condition_icon == "mugshot_in_custody", "genuine condition hook")
+            assert(card._status_text:visible() and card._status_text:text() == "In custody")
+            shown(false)
+            assert(targets[2]:alpha() == .7 and targets[6]:alpha() == .7,
+                "undrawn ammo cannot keep the existing native leases")
+            assert(_parent_writes == 0)
+
+            mgr:set_teammate_condition(2, "mugshot_normal", "")
+            R:update(mgr, 1.2, .1)
+            shown(true)
+            assert(card._weapon_text:text() == "007" and card._reserve_text:text() == "/060"
+                and card._inactive_ammo_text:text() == "012/083")
+            assert(targets[2]:alpha() == 0 and targets[6]:alpha() == 0)
+            mgr:set_teammate_condition(2, "mugshot_downed", "Downed")
+            R:update(mgr, 1.3, .1)
+            shown(true)
+        ''')
+
     def test_known_channels_hide_only_leaves_and_restore_on_failure(self):
         lua = online_runtime()
         lua.execute(r'''

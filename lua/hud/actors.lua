@@ -1665,13 +1665,19 @@ function ACT:refresh(manager)
     ACT._seed_health_effects(cd, mh, effects)
 end
 
-function ACT:refresh_crew(manager, t)
+function ACT:refresh_crew(manager, t, arrival_only)
     if type(manager) ~= "table" then return end
     if not finite(t) then return end
     local depth = _mgr_txn_depth[manager] or 0
     if depth > 0 then return end
-    if _crew_poll_deadline and t < _crew_poll_deadline then return end
+    local pending = self._crew_human_add_manager == manager
+    if arrival_only and not pending then return end
+    if not pending and _crew_poll_deadline and t < _crew_poll_deadline then return end
+    if pending or manager ~= self._crew_source_mgr then
+        self._crew_human_add_manager = nil
+    end
     _refresh_crew_roster(manager)
+    if arrival_only then return end
     _crew_poll_deadline = t + 0.5
     ACT._crew_poll_deadline = _crew_poll_deadline
 end
@@ -1693,6 +1699,7 @@ function ACT:on_heist_start(manager)
     ACT._local_unit = nil
     ACT._local_unit_id = nil
     _reset_crew_roster()
+    self._crew_human_add_manager = nil
     _crew_poll_deadline = nil
     ACT._crew_poll_deadline = nil
 end
@@ -1870,7 +1877,10 @@ function ACT:write_crew_native_coverage(out, presented)
             local w, slots = src.weapon, src.ammo_slots
             local selected = w and w.selection_index
             row.ammo1, row.ammo2 = false, false
-            if not src.ai and (selected == 1 or selected == 2) then
+            -- A custody card does not draw either weapon; neither ammo channel
+            -- may certify native coverage while that condition is published.
+            if not src.ai and (not metrics or metrics.condition_icon ~= "mugshot_in_custody")
+                and (selected == 1 or selected == 2) then
                 local a1, a2 = slots and slots[1], slots and slots[2]
                 if selected == 1 then a1 = w.ammo else a2 = w.ammo end
                 row.ammo1, row.ammo2 = crew_ammo_known(a1), crew_ammo_known(a2)
@@ -2082,7 +2092,7 @@ local function on_add_panel_pre(self, id)
     _mgr_txn_depth[self] = depth + 1
 end
 
-local function on_add_panel_post(self, id)
+local function on_add_panel_post(self, character_name, player_name, ai, peer_id)
     local depth = _mgr_txn_depth[self] or 0
     if depth > 0 then
         depth = depth - 1
@@ -2091,6 +2101,14 @@ local function on_add_panel_post(self, id)
     if depth == 0 then
         _crew_poll_deadline = nil
         ACT._crew_poll_deadline = nil
+        -- Caller still needs to publish panel_id after add_teammate_panel returns.
+        if ACT._crew_source_mgr == self and managers and managers.hud == self
+            and ai == false and finite(peer_id) and peer_id >= 1 then
+            local local_peer = resolve_local_peer_id()
+            if local_peer ~= nil and local_peer ~= peer_id then
+                ACT._crew_human_add_manager = self
+            end
+        end
     end
 end
 

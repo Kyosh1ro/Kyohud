@@ -157,8 +157,11 @@ class CrewRemoteManiacTests(unittest.TestCase):
             assert(_crew_meter_bg:visible() and _crew_meter_bg:color().r == .6)
             assert(not _exposed(_crew_meter_bg),
                 "first remote publication exposed the native background before any update")
-            assert(_deck_group() and C._cards[2]._deck_maniac:visible(),
-                "the owned indicator replaces the native meter in the same call")
+            local card = C._cards[2]
+            assert(_deck_group() and card._deck_maniac_bg:visible(),
+                "the owned total replaces the native background in the same call")
+            assert(math.abs(card._deck_maniac_bg:w() - .6 * card._ar_bg:w()) < .02)
+            assert(not card._deck_maniac:visible(), "the current starts at its native zero before the tween")
             for step = 1, 4 do
                 _KY_step_animations(.05)
                 assert(_KY_ANIM_ERROR == nil, tostring(_KY_ANIM_ERROR))

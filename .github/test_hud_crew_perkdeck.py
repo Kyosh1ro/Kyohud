@@ -154,9 +154,9 @@ class KingpinDeckTests(CrewPerkdeckBase):
             health:set_alpha(1)
             health:set_color(Color(1, 1, 1, 1))
         ''')
-        _run(lua, "_deck_kingpin_shield",
+        _run(lua, "_deck_absorb_top",
             ["radial_absorb_shield_active", "radial_absorb_health_active"])
-        self._assert_owned(lua, "_deck_kingpin_shield",
+        self._assert_owned(lua, "_deck_absorb_top",
             ["radial_absorb_shield_active", "radial_absorb_health_active"])
 
 
