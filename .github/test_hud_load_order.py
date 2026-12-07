@@ -31,7 +31,7 @@ class ModTxtStructureTests(unittest.TestCase):
                      "lua/hud/player.lua", "lua/hud/components/weapon.lua", "lua/hud/weapons.lua",
                      "lua/hud/components/equipment.lua", "lua/hud/equipment.lua",
                      "lua/hud/components/crew_card.lua", "lua/hud/crew.lua",
-                     "lua/hud/perk_native_writes.lua"}
+                     "lua/hud/perk_native_writes.lua", "lua/hud/dropin_health.lua"}
         foundation_paths = {p for p in paths if p.startswith("lua/hud/") and p not in consumers}
         expected = {"lua/hud/layout.lua", "lua/hud/native_visibility.lua", "lua/hud/runtime.lua"}
         self.assertEqual(foundation_paths, expected,
