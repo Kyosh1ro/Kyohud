@@ -355,6 +355,30 @@ class CasingStandardLifecycleTests(unittest.TestCase):
     leaf properties on disable.
     """
 
+    def test_ticker_repair_measures_once_at_final_font(self):
+        lua, ok = _lua_with_assault_and_alerts_casing_slice(True)
+        self.assertTrue(ok)
+        lua.execute('''
+            local rt, al = kyohud.hud.runtime, kyohud.hud.alerts
+            rt:mount(managers.hud); managers.hud:show_casing(nil)
+            rt:update(managers.hud, 1, .05)
+            assert(al:_verify_render())
+            local a, b = al._casing_a, al._casing_b
+            local saved, measured, early = a.text_rect, 0, 0
+            local size = al._casing_layout_cache.font_size
+            a:set_text('stale'); a:set_font_size(size + 4)
+            assert(not al:_verify_render())
+            a.text_rect = function(self)
+                measured = measured + 1
+                if self:font_size() ~= size then early = early + 1 end
+                return saved(self)
+            end
+            al:_sync_casing_primitives()
+            assert(measured == 1 and early == 0, 'casing measurements: ' .. measured .. ', early: ' .. early)
+            assert(al:_verify_render() and a == al._casing_a and b == al._casing_b)
+            assert(a:text() == b:text() and a:text() ~= 'stale')
+        ''')
+
     def test_standard_casing_lifecycle_with_alerts(self):
         lua, ok = _lua_with_assault_and_alerts_casing_slice(True)
         self.assertTrue(ok, "assault.lua fixture prerequisite must exist")

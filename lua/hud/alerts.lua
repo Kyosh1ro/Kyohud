@@ -1940,7 +1940,6 @@ function AL:_sync_casing_ticker_text()
     if not self._casing_a or not al_panel_alive(self._casing_a) then return end
     if not self._casing_b or not al_panel_alive(self._casing_b) then return end
     local new_text = self:_resolve_casing_ticker_text()
-    local needs_measure = false
     if new_text ~= self._casing_cached_ticker_text then
         al_safe_call(self._casing_a, "set_text", new_text)
         al_safe_call(self._casing_b, "set_text", new_text)
@@ -1949,36 +1948,22 @@ function AL:_sync_casing_ticker_text()
         if ok_ra and ra == new_text and ok_rb and rb == new_text then
             self._casing_cached_ticker_text = new_text
         end
-        needs_measure = true
     else
         local ok_a, actual_a = pcall(function() return self._casing_a:text() end)
         if ok_a and type(actual_a) == "string" and actual_a ~= new_text then
             al_safe_call(self._casing_a, "set_text", new_text)
-            needs_measure = true
         end
         local ok_b, actual_b = pcall(function() return self._casing_b:text() end)
         if ok_b and type(actual_b) == "string" and actual_b ~= new_text then
             al_safe_call(self._casing_b, "set_text", new_text)
-            needs_measure = true
-        end
-    end
-    if needs_measure then
-        local ok_mr, mx, my, mw, mh = pcall(function() return self._casing_a:text_rect() end)
-        if ok_mr and al_is_finite(mw) and mw > 0 then
-            self._casing_measured_w = mw
-            local ticker_h = (self._casing_layout_cache and self._casing_layout_cache.ticker and self._casing_layout_cache.ticker.h) or REF_CASING_TICKER_H
-            local ax = self._casing_x_a or 0
-            al_safe_call(self._casing_a, "set_shape", ax, 0, mw, ticker_h)
-            local bx = self._casing_x_b or (mw + (self._casing_gap or REF_CASING_TICKER_GAP))
-            al_safe_call(self._casing_b, "set_shape", bx, 0, mw, ticker_h)
         end
     end
 end
 
 function AL:_sync_casing_primitives()
-    self:_sync_casing_ticker_text()
     local g = self._casing_layout_cache
     if not g then return end
+    self:_sync_casing_ticker_text()
     al_shape(self._casing_root_panel,g.root_x,g.root_y,g.root_w,g.root_h)
     al_shape(self._casing_ticker_panel,g.ticker.x,g.ticker.y,g.ticker.w,g.ticker.h)
     al_shape(self._casing_bg,g.bg.x,g.bg.y,g.bg.w,g.bg.h)

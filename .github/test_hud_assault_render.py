@@ -429,6 +429,34 @@ class AssaultRenderEnabledTransitionTests(unittest.TestCase):
       - same primitive identities (no new creations, _panel_id unchanged)
     """
 
+    def test_color_sync_preserves_other_mod_globals_and_transition_alpha(self):
+        lua, ok = _lua_with_assault_state()
+        self.assertTrue(ok)
+        lua.execute('''
+            local A = kyohud.hud.assault
+            kyohud.hud.runtime:mount(managers.hud)
+            A:mount(managers.hud); A:update(managers.hud, 10, .05)
+            local marker = {}; pr, pg, pb, pa = marker, false, 0, 'foreign'
+            A:_sync_text_colors()
+            assert(pr == marker and pg == false and pb == 0 and pa == 'foreign',
+                'assault color sync overwrote shared Lua globals')
+            A._transition_active = true
+            local reads, desired = 0, A:_banner_palette()
+            for _, leaf in ipairs({A._ticker_a, A._ticker_b}) do
+                leaf:set_color(Color(.37, 1, 0, 1))
+                local original = leaf.color
+                leaf.color = function(self) reads = reads + 1; return original(self) end
+            end
+            A:_sync_text_colors()
+            assert(reads == 2, 'transition color reads: ' .. reads)
+            for _, leaf in ipairs({A._ticker_a, A._ticker_b}) do
+                local c = leaf:color()
+                assert(c.r == desired.ir and c.g == desired.ig and c.b == desired.ib)
+                assert(leaf:alpha() == .37)
+            end
+            assert(pr == marker and pg == false and pb == 0 and pa == 'foreign')
+        ''')
+
     def test_enabled_mount_update_visible_render(self):
         lua, ok = _lua_with_assault_state(
             difficulty_stars=3, hostages=4, converted_alive=2,

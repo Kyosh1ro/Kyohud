@@ -1692,21 +1692,18 @@ function A:_sync_text_colors()
     local exp_tr, exp_tg, exp_tb = palette.ir, palette.ig, palette.ib
     local exp_ta = 1
     local in_transition = self._transition_active == true
+    local pr, pg, pb, pa = a_read_color(self._ticker_a)
     if in_transition then
-        local pr, pg, pb = a_read_color(self._ticker_a)
         if pr and (math.abs(pr - exp_tr) > 0.01 or math.abs(pg - exp_tg) > 0.01
             or math.abs(pb - exp_tb) > 0.01) then
-            local _, _, _, cur_a = a_read_color(self._ticker_a)
-            a_safe_call(self._ticker_a, "set_color", Color(cur_a or 1, exp_tr, exp_tg, exp_tb))
+            a_safe_call(self._ticker_a, "set_color", Color(pa, exp_tr, exp_tg, exp_tb))
         end
-        pr, pg, pb = a_read_color(self._ticker_b)
+        pr, pg, pb, pa = a_read_color(self._ticker_b)
         if pr and (math.abs(pr - exp_tr) > 0.01 or math.abs(pg - exp_tg) > 0.01
             or math.abs(pb - exp_tb) > 0.01) then
-            local _, _, _, cur_a = a_read_color(self._ticker_b)
-            a_safe_call(self._ticker_b, "set_color", Color(cur_a or 1, exp_tr, exp_tg, exp_tb))
+            a_safe_call(self._ticker_b, "set_color", Color(pa, exp_tr, exp_tg, exp_tb))
         end
     else
-        local pr, pg, pb, pa = a_read_color(self._ticker_a)
         if pr and (math.abs(pr - exp_tr) > 0.01 or math.abs(pg - exp_tg) > 0.01
             or math.abs(pb - exp_tb) > 0.01 or math.abs(pa - exp_ta) > 0.02) then
             a_safe_call(self._ticker_a, "set_color", ticker_color)
