@@ -62,6 +62,31 @@ class HUDListStacksTeamTests(unittest.TestCase):
             assert(p:get_buff("biker") == nil)
         ''')
 
+    def test_update_publishes_only_real_stack_transitions(self):
+        lua = self.runtime()
+        lua.execute('''
+            local p, events = kyohud.hudlist, {}
+            p:register_listener("transitions", "buff", function(event, id, data)
+                events[#events + 1] = id .. ":" .. event .. ":" .. tostring(data.stack_count)
+            end)
+            for _, expiry in ipairs({109, 105, 105}) do
+                assert(p:add_timed_stack("grinder", {t=100, expire_t=expiry}))
+            end
+            assert(p:add_timed_stack("biker", {t=100, expire_t=111}))
+            assert(#events == 6 and p:get_buff("grinder").stack_count == 3)
+            events = {}
+            for i = 1, 120 do p:update(100 + i / 60) end
+            assert(#events == 0, 'unchanged stack publications: ' .. #events)
+            p:update(105); p:update(105)
+            assert(#events == 1 and events[1] == 'grinder:set_stack_count:1')
+            local last = p:get_buff('grinder')
+            assert(last.stack_count == 1 and last.stacks[1].expire_t == 109)
+            p:update(109); p:update(110); p:update(111)
+            assert(#events == 3 and events[2] == 'grinder:deactivate:nil'
+                and events[3] == 'biker:deactivate:nil')
+            assert(next(p:get_buffs()) == nil and #p:get_arrival_order() == 0)
+        ''')
+
     def test_catalog_controls_visible_stack_count(self):
         lua = self.runtime()
         lua.execute('''

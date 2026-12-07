@@ -22,6 +22,12 @@ local function now()
 end
 KH.now = now
 
+local function buff_game_time()
+    local ok, t = pcall(now)
+    if ok and type(t) == "number" and t > -math.huge and t < math.huge then return t end
+end
+KH.BuffGameTime = buff_game_time
+
 local FALLBACK_TEXTURE = "guis/textures/pd2/hud_timer"
 KH.FALLBACK_TEXTURE = FALLBACK_TEXTURE
 
@@ -32,6 +38,8 @@ KH._panel       = nil
 KH._buffs       = {}           -- { [id] = {id, icon, color, value_text?, stack_text?, start_t, duration, t_end?, is_debuff} }
 KH._buff_sources = {}          -- { [buff_id] = { [source_key] = source_data } }
 KH._source_targets = {}        -- { [source_key] = { buff_id, ... } }
+KH._pending_buff_refresh = nil
+KH._pending_app_buffs = nil
 KH._kills       = {}           -- { {name, score?, score_text?, start_t, t_end?} }
 KH._kill_combo  = { count = 0, last_t = nil, updated_t = nil }
 KH._killfeed_score_total = 0     -- current killfeed burst score
@@ -832,7 +840,7 @@ end
 -- ═══════════════════════════════════════════════════
 -- Public API: add/remove buffs
 -- ═══════════════════════════════════════════════════
-function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, is_debuff, value_text, stack_text)
+function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, is_debuff, value_text, stack_text, game_t, timer)
     if not self.settings or not self.settings.enable_buffs then return end
 
     local resolved_id = buff_id
@@ -844,7 +852,8 @@ function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, 
     if not persistent then
         dur = dur or DEFAULT_TEMPORARY_BUFF_DURATION
     end
-    local t = now()
+    local t = game_t or buff_game_time()
+    if not t then return end
     local runtime_definition = self:GetVanillaHUDBuffDefinition(resolved_id)
 
     -- A refreshed buff keeps its row position (original order_t),
@@ -871,6 +880,9 @@ function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, 
         start_t  = t,
         duration = dur,
         t_end    = not persistent and dur and (t + dur) or nil,
+        application_expiry = timer and timer.app_end,
+        application_remaining = timer and timer.app_duration,
+        mixed_timer = timer and timer.game_end and timer or nil,
         persistent = persistent == true,
     }
 end
@@ -918,6 +930,21 @@ function KH:handle_buff_event(event, source_id, data, source_type)
         return
     end
 
+    local timing = event == "activate" or event == "set_duration" or
+        (event == "set_data" and type(data) == "table" and
+            (data.duration ~= nil or data.expire_t ~= nil))
+    local start_t
+    if timing and type(data) == "table" then
+        start_t = data.t
+        if data.duration and not start_t and not data.expire_t then
+            if data.clock == "game" then start_t = buff_game_time()
+            else start_t = KH.ApplicationTime() end
+            -- Unlike an absolute expiry, a tagged duration has nothing to
+            -- recover later if its start is unknown. Leave the old source intact.
+            if data.clock and not start_t then return end
+        end
+    end
+
     if old_targets then
         local current_targets = {}
         for _, buff_id in ipairs(targets) do
@@ -943,11 +970,19 @@ function KH:handle_buff_event(event, source_id, data, source_type)
         local source = self._buff_sources[buff_id][source_key] or {}
         if type(data) == "table" then
             for key, value in pairs(data) do
-                source[key] = value
+                -- A timestamp on a metadata-only action describes the event,
+                -- not a new origin or clock for an existing duration.
+                if event ~= "set_data" or timing or (key ~= "t" and key ~= "clock") then
+                    source[key] = value
+                end
             end
-            if data.duration and not data.t
-                and (event == "activate" or event == "set_duration") then
-                source.t = KH.ApplicationTime()
+            if timing then
+                -- A duration replacement must not inherit a prior absolute
+                -- deadline (or its clock), even for two untagged messages.
+                source.clock, source.t = data.clock, start_t
+                source.expire_t, source.duration = data.expire_t, data.duration
+                if event ~= "set_data" then source.stacks, source._timed_stacks = data.stacks, nil end
+                source._legacy_game_end, source._legacy_deadline = nil, nil
             end
         end
         if event == "set_value" and (not data or data.value == nil) then
@@ -1029,6 +1064,8 @@ function KH:TryRegisterGameInfoBridge()
     self._buff_sources = {}
     self._source_targets = {}
     self._buffs = {}
+    self._pending_buff_refresh = nil
+    self._pending_app_buffs = nil
     self._gameinfo_bridge_active = true
     self._gameinfo_bridge_callbacks = { buff_callback, action_callback }
     self:SyncGameInfoBuffs()
@@ -1330,6 +1367,8 @@ function KH:ResetHeistCombatState(rearm_bridge_sync)
     self._buffs = {}
     self._buff_sources = {}
     self._source_targets = {}
+    self._pending_buff_refresh = nil
+    self._pending_app_buffs = nil
     if rearm_bridge_sync and self.hudlist and self.hudlist.reset then
         self.hudlist:reset()
     end
@@ -1916,10 +1955,40 @@ function KH:_draw_unprofiled()
     local s = self.settings
     if not s then return end
 
-    local t = now()
+    local t = buff_game_time()
+    if not t then return end
+    local app_t
+    if self._pending_app_buffs then app_t = KH.ApplicationTime() or false end
+    local pending = self._pending_buff_refresh
+    if pending then
+        self._pending_buff_refresh = nil
+        for id in pairs(pending) do self:_refresh_source_target(id, t, app_t) end
+    end
+    if app_t and self._pending_app_buffs then
+        pending = self._pending_app_buffs
+        self._pending_app_buffs = nil
+        for id in pairs(pending) do self:_refresh_source_target(id, t, app_t) end
+    end
 
-    -- Purge expired buffs
+    -- Project application deadlines onto this draw's game clock. Sample once,
+    -- and only when such a card exists; a pause or time scale can change the offset.
     for id, b in pairs(self._buffs) do
+        if b.application_expiry then
+            if app_t == nil then app_t = KH.ApplicationTime() or false end
+            if app_t then b.application_remaining = b.application_expiry - app_t end
+            local mixed = b.mixed_timer
+            local remaining = b.application_remaining
+            if mixed then
+                local game_left = mixed.game_end - t
+                local debuff = mixed.app_debuff
+                b.duration = mixed.app_duration
+                if game_left > remaining or (game_left == remaining and not mixed.game_debuff) then
+                    remaining, debuff, b.duration = game_left, mixed.game_debuff, mixed.game_duration
+                end
+                if b.is_debuff ~= debuff then b.is_debuff, b.color = debuff, KH.ColorForBuff(id, debuff) end
+            end
+            b.t_end = t + remaining
+        end
         if b.t_end and b.t_end <= t then
             self._buffs[id] = nil
         end
@@ -2697,7 +2766,11 @@ end)
 
 Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     if KH.hudlist and KH.hudlist.update then
+        local rt = KH.hud and KH.hud.runtime
+        local p = rt and rt._residual_probe
+        local start = p and p.active and not p.done and rt:_residual_stamp()
         KH.hudlist:update()
+        if start then rt:_residual_record("buff_provider_update", start) end
     end
     if not KH._gameinfo_bridge_active then
         KH._bridge_retry_acc = (KH._bridge_retry_acc or 0) + dt

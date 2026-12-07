@@ -13,7 +13,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     -- Resolve shared utilities from core.lua (exposed on KH for cross-chunk use).
     local clamp                    = KH.clamp
-    local now                      = KH.now
+    local buff_game_time           = KH.BuffGameTime
     local HUD_ACCENT_COLOR         = KH.HUD_ACCENT_COLOR
     local RENDER_CACHES            = KH.RENDER_CACHES
     local FALLBACK_TEXTURE         = KH.FALLBACK_TEXTURE
@@ -81,14 +81,12 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- Cross-chunk helper used by core.lua's handle_buff_event
     -- ═══════════════════════════════════════════════════
 
-    -- Application:time() is the monotonic clock used to stamp buff source
-    -- activation moments. Exposed on KH so core.lua can call it without
-    -- redefining the wrapper.
+    -- Native properties and some cooldowns use application time, not game time.
+    local function read_app_time() return Application:time() end
     local function application_time()
-        local ok, t = pcall(function()
-            return Application:time()
-        end)
-        return ok and tonumber(t) or nil
+        local ok, t = pcall(read_app_time)
+        t = ok and tonumber(t)
+        return t and t == t and t ~= math.huge and t ~= -math.huge and t or nil
     end
     KH.ApplicationTime = application_time
 
@@ -592,28 +590,13 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- Moved from core.lua: these helpers are only consumed by the autonomous
     -- refresh methods and format_buff_value, both now owned by this module.
 
-    local function source_remaining(data)
-        if type(data) ~= "table" then
-            return nil, false
-        end
-
-        local app_t = application_time()
+    local function source_deadline(data)
         local expire_t = tonumber(data.expire_t)
-        if expire_t then
-            if app_t then
-                return math.max(0, expire_t - app_t), true
-            end
-            local duration = tonumber(data.duration)
-            return duration and math.max(0, duration) or 0, true
-        end
-
         local duration = tonumber(data.duration)
+        if expire_t then return expire_t, duration end
         if duration then
             local start_t = tonumber(data.t)
-            if start_t and app_t then
-                return math.max(0, start_t + duration - app_t), true
-            end
-            return math.max(0, duration), true
+            return start_t and start_t + duration, duration
         end
 
         if type(data.stacks) == "table" then
@@ -624,15 +607,41 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                     latest_expire_t = stack_expire_t
                 end
             end
-            if latest_expire_t then
-                return app_t and math.max(0, latest_expire_t - app_t) or 0, true
-            end
-            if data._timed_stacks then
-                return 0, true
-            end
+            return latest_expire_t, data._timed_stacks and 0 or nil
         end
+    end
 
-        return nil, false
+    local function source_remaining(source, game_t, app_t, old)
+        local deadline, duration = source_deadline(source)
+        if not deadline and not duration then return nil, nil, app_t end -- persistent
+        if source.clock and not deadline then return 0, nil, app_t end
+        if source.clock == "game" then return deadline - game_t, nil, app_t end
+        -- Cache per source (not per winning card). Value/progress, target
+        -- refreshes and a slower game clock must not move this projection.
+        if not source.clock and source._legacy_game_end and source._legacy_deadline == deadline then
+            return source._legacy_game_end - game_t, nil, app_t
+        end
+        if deadline and app_t == nil then app_t = application_time() or false end
+        local observed = app_t
+        if source.clock == "application" then
+            if not observed and old and old.application_expiry then
+                observed = old.application_expiry - old.application_remaining
+            end
+            return observed and deadline - observed or nil, deadline, app_t
+        end
+        if deadline and not observed then
+            if not duration then return nil, deadline, app_t end
+            -- Legacy callers may supply a duration for display until the clock
+            -- returns. It is an estimate, never a confirmed deadline conversion.
+            if not source._legacy_hint_end or source._legacy_deadline ~= deadline then
+                source._legacy_deadline, source._legacy_game_end = deadline, nil
+                source._legacy_hint_end = game_t + duration
+            end
+            return source._legacy_hint_end - game_t, nil, app_t, true
+        end
+        local remaining = deadline and deadline - observed or duration
+        source._legacy_deadline, source._legacy_game_end, source._legacy_hint_end = deadline, game_t + remaining, nil
+        return remaining, nil, app_t
     end
 
     local function largest_source_value(sources)
@@ -1051,29 +1060,57 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- ═══════════════════════════════════════════════════
     -- These feed KH:draw with presentation data derived from live game state.
 
-    function KH:_refresh_source_target(buff_id)
+    local function takes_precedence(remaining, debuff, previous, previous_debuff)
+        return remaining > 0 and (not previous or remaining > previous
+            or (remaining == previous and previous_debuff and not debuff))
+    end
+
+    function KH:_refresh_source_target(buff_id, game_t, app_t)
+        local waiting = self._pending_app_buffs
+        if waiting and waiting[buff_id] then
+            waiting[buff_id] = nil
+            if not next(waiting) then self._pending_app_buffs = nil end
+        end
         local sources = self._buff_sources and self._buff_sources[buff_id]
         if not sources or not next(sources) then
+            if self._pending_buff_refresh then self._pending_buff_refresh[buff_id] = nil end
             self:remove_buff(buff_id)
             return
         end
+        game_t = game_t or buff_game_time()
+        if not game_t then
+            -- Native events can arrive before the HUD clock. Keep source state;
+            -- the next valid draw retries just these IDs, not the whole registry.
+            self._pending_buff_refresh = self._pending_buff_refresh or {}
+            self._pending_buff_refresh[buff_id] = true
+            return
+        end
+        if self._pending_buff_refresh then self._pending_buff_refresh[buff_id] = nil end
 
         local has_persistent_source = false
         local persistent_sources_are_debuffs = true
-        local max_remaining
-        local max_remaining_is_debuff = false
+        local game_left, game_debuff, app_left, app_debuff, app_end
         local value_text, stack_text = format_buff_value(buff_id, sources)
+        local old = self._buffs[buff_id]
         for _, source in pairs(sources) do
-            local remaining, timed = source_remaining(source)
-            if timed then
-                local source_is_debuff = source.is_debuff == true
-                if remaining > 0 and (not max_remaining
-                    or remaining > max_remaining
-                    or (remaining == max_remaining and max_remaining_is_debuff and not source_is_debuff)) then
-                    max_remaining = remaining
-                    max_remaining_is_debuff = source_is_debuff
+            local remaining, deadline, estimated
+            remaining, deadline, app_t, estimated = source_remaining(source, game_t, app_t, old)
+            if estimated or (remaining == nil and deadline) then
+                -- Revisit just these cards once the application clock returns,
+                -- even if a provisional estimate has already disappeared.
+                self._pending_app_buffs = self._pending_app_buffs or {}
+                self._pending_app_buffs[buff_id] = true
+            end
+            if remaining ~= nil then
+                local debuff = source.is_debuff == true
+                if deadline then
+                    if takes_precedence(remaining, debuff, app_left, app_debuff) then
+                        app_left, app_debuff, app_end = remaining, debuff, deadline
+                    end
+                elseif takes_precedence(remaining, debuff, game_left, game_debuff) then
+                    game_left, game_debuff = remaining, debuff
                 end
-            else
+            elseif not deadline then
                 has_persistent_source = true
                 if not source.is_debuff then
                     persistent_sources_are_debuffs = false
@@ -1082,9 +1119,18 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         end
 
         if has_persistent_source then
-            self:add_buff(buff_id, nil, nil, nil, true, persistent_sources_are_debuffs, value_text, stack_text)
-        elseif max_remaining and max_remaining > 0 then
-            self:add_buff(buff_id, nil, max_remaining, nil, false, max_remaining_is_debuff, value_text, stack_text)
+            self:add_buff(buff_id, nil, nil, nil, true, persistent_sources_are_debuffs, value_text, stack_text, game_t)
+        elseif app_left or game_left then
+            local timer, remaining, debuff = nil, game_left, game_debuff
+            if app_left then
+                -- Only the maximum per clock is needed when two clocks compete.
+                timer = {app_end=app_end, app_duration=app_left, app_debuff=app_debuff,
+                    game_end=game_left and game_t + game_left, game_duration=game_left, game_debuff=game_debuff}
+                if takes_precedence(app_left, app_debuff, game_left, game_debuff) then
+                    remaining, debuff = app_left, app_debuff
+                end
+            end
+            self:add_buff(buff_id, nil, remaining, nil, false, debuff, value_text, stack_text, game_t, timer)
         else
             self:remove_buff(buff_id)
         end
@@ -1160,6 +1206,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                     existing.value_text = value_text
                     existing.duration = nil
                     existing.t_end = nil
+                    existing.application_expiry = nil
+                    existing.application_remaining = nil
+                    existing.mixed_timer = nil
                     existing.persistent = true
                     existing._equipped_skill_counter = true
                 end
@@ -1225,10 +1274,11 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             return
         end
 
-        local t = now()
+        local t = buff_game_time()
+        if not t then return end
         local existing = self._buffs[C.POCKET_ECM_COOLDOWN_ID]
         if not existing then
-            self:add_buff(C.POCKET_ECM_COOLDOWN_ID, nil, remaining, nil, false, true)
+            self:add_buff(C.POCKET_ECM_COOLDOWN_ID, nil, remaining, nil, false, true, nil, nil, t)
             return
         end
 

@@ -116,6 +116,35 @@ class HUDListModernBuffTests(unittest.TestCase):
             assert(kyohud.hudlist:get_buff("sicario_dodge_debuff") ~= nil)
         ''')
 
+    def test_reading_dodge_gain_cannot_rearm_or_republish_sicario(self):
+        lua = self.runtime()
+        lua.execute('''
+            local p, published = kyohud.hudlist, 0
+            local manager = {upgrade_value = function() return 1 end}
+            -- PlayerManager:_dodge_shot_gain doubles as setter and getter.
+            local function native(gain)
+                if gain then manager._dodge_shot_gain_value = gain
+                else return manager._dodge_shot_gain_value or 0 end
+            end
+            local function gain(value)
+                local result = native(value)
+                Hooks.post._dodge_shot_gain(manager, value)
+                return result
+            end
+            p:register_listener('sicario-test', 'buff', function() published = published + 1 end)
+            gain(.2)
+            assert(p:get_buff('sicario_dodge_debuff').expire_t == 104 and published == 2)
+            app_time = 103
+            for i = 1, 60 do assert(gain() == .2) end
+            assert(gain(false) == .2)
+            assert(published == 2, 'publications caused by reads: ' .. (published - 2))
+            p:update(104)
+            assert(not p:get_buff('sicario_dodge_debuff') and p:get_buff('sicario_dodge'))
+            app_time = 105; gain(gain() + .2)
+            assert(p:get_buff('sicario_dodge_debuff').expire_t == 109)
+            gain(0); assert(gain() == 0 and not p:get_buff('sicario_dodge'))
+        ''')
+
     def test_sicario_ignores_invalid_duration(self):
         lua = self.runtime()
         lua.execute('''

@@ -211,6 +211,8 @@ function RT:_residual_load()
             harmony_duplicates_collect = {count = 0, sum = 0, max = 0},
             harmony_duplicates_validate = {count = 0, sum = 0, max = 0},
             combat_draw = {count = 0, sum = 0, max = 0},
+            buff_provider_update = {count = 0, sum = 0, max = 0},
+            buff_notify = {count = 0, sum = 0, max = 0},
             objectives_anim = {count = 0, sum = 0, max = 0},
             objectives_anim_idle = {count = 0, sum = 0, max = 0},
             objectives_anim_active = {count = 0, sum = 0, max = 0},
@@ -761,7 +763,12 @@ function RT:_residual_finish()
         ph.combat_draw.count, ph.combat_draw.sum * 1000, ph.combat_draw.max * 1000,
         p.gap_16, p.gap_33, p.gap_50, p.gap_max,
         label, inconclusive)
-    if ok_format then pcall(log, message) end
+    if ok_format then
+        local u, n = ph.buff_provider_update, ph.buff_notify
+        message = message .. string.format("; buff_provider_update %d %.3f %.3f; buff_notify %d %.3f %.3f (all publications; may nest in update)",
+            u.count, u.sum * 1000, u.max * 1000, n.count, n.sum * 1000, n.max * 1000)
+        pcall(log, message)
+    end
     self:_kingpin_interval_report("finish")
 end
 

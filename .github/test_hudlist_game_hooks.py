@@ -18,6 +18,8 @@ class HUDListGameHookTests(unittest.TestCase):
             Kyosh1roHUD = kyohud
             RequiredScript = "{required_script}"
             Application = {{time = function() return 100 end}}
+            game_t = 100
+            TimerManager = {{game = function() return {{time = function() return game_t end}} end}}
             Hooks = {{installed = {{}}, callbacks = {{}}}}
             function Hooks:PostHook(class, method, id, callback)
                 self.installed[#self.installed + 1] = {{"post", method, id}}
@@ -236,7 +238,7 @@ class HUDListGameHookTests(unittest.TestCase):
             assert(buff ~= nil)
             assert(buff.t == 100 and buff.expire_t == 110 and buff.duration == 10)
 
-            Application.time = function() return 104 end
+            game_t = 104
             Hooks.callbacks.on_morale_boost({})
             local refreshed = kyohud.hudlist:get_buffs().inspire
             assert(refreshed == buff, "refresh must reuse the existing buff entry")
@@ -276,7 +278,7 @@ class HUDListGameHookTests(unittest.TestCase):
             assert(buff ~= nil)
             assert(buff.t == 100 and buff.expire_t == 101.75 and buff.duration == 1.75)
 
-            Application.time = function() return 101 end
+            game_t = 101
             Hooks.callbacks._do_action_intimidate({}, 101, "cmd_get_up")
             local refreshed = kyohud.hudlist:get_buffs().inspire_debuff
             assert(refreshed == buff, "refresh must reuse the existing cooldown entry")
