@@ -1272,10 +1272,24 @@ function RT:set_objectives_covered(covered)
     if mission and mission._mounted and panel_alive(mission._root_panel) then
         -- The anchor no longer moves with coverage. Keep the owned root in
         -- place; failure hides its leaves and restores the native timer.
+        local retry = covered and mission._render_failed
+        if retry then
+            if not managers or self._manager ~= managers.hud or mission._manager ~= self._manager
+                or kyohud.settings.enable_mission ~= true or kyohud.settings.enable_hud_foundation ~= true then return end
+            mission._render_failed = false
+        end
         mission:_update_layout()
         mission:_ensure_primitives()
         mission:_sync_primitives()
         if mission:_verify_render(not covered) then
+            if retry and mission._timer_known and mission:_is_timer_enabled() then
+                -- The opener may have replaced the timer after the pre-hook released it.
+                local ok, text = pcall(function() return mission._manager._hud_heist_timer._timer_text:text() end)
+                if not ok or text ~= mission._timer_text or not mission:_try_acquire_native() then
+                    mission:_handle_render_failure()
+                    return
+                end
+            end
             safe_call(mission._root_panel, "set_visible", true)
         else
             mission:_handle_render_failure()

@@ -310,11 +310,43 @@ local function mount_is_finite(v)
     return true
 end
 
+-- Releasing the eight leases must not make a still-blinking native objective
+-- eligible for a second renderer. This receipt owns no native property.
+local function native_completion_showing(self)
+    local panel = self._yielded_completion_panel
+    if not panel then return false end
+    local ok, source, current = pcall(function()
+        local src = self._manager and self._manager._hud_objectives
+        return src, src and src._hud_panel:child("objectives_panel")
+    end)
+    if not ok then return true end
+    if source == self._yielded_completion_source and current == panel and mount_panel_alive(panel) then
+        local status, visible = mount_safe_call(panel, "visible")
+        if status ~= MOUNT_CALL_OK or visible ~= false then return true end
+    end
+    self._yielded_completion_panel, self._yielded_completion_source = nil, nil
+    return false
+end
+
+local function yield_unreadable(self)
+    if self._native_completion_pending then
+        self._yielded_completion_panel = self._native_completion_pending_panel
+        self._yielded_completion_source = self._native_completion_pending_self
+    end
+    self._render_yielded = true
+    if mount_panel_alive(self._root_panel) then
+        local _, shown = mount_safe_call(self._root_panel, "visible")
+        if shown ~= false then mount_safe_call(self._root_panel, "set_visible", false) end
+    end
+    self:_release_native()
+end
+
 local function mount_ensure_root_visible_bounded(self)
     if not self._root_panel or not mount_panel_alive(self._root_panel) then
         return false
     end
     local desired = not self._native_fallback
+        and (not self._yielded_completion_panel or not native_completion_showing(self))
     local ok_read, actual = pcall(function() return self._root_panel:visible() end)
     if not ok_read or type(actual) ~= "boolean" then
         return false
@@ -1144,7 +1176,7 @@ function O:animate(t, dt)
     if any_active then
         self:_sync_decorations()
         if not self:_verify_render() then
-            self:_release_native()
+            yield_unreadable(self)
         end
     end
     if phase_start ~= nil then
@@ -2012,7 +2044,7 @@ function O:_sync_primitives()
         return
     end
     if not self._layout_cache then
-        self:_release_native()
+        yield_unreadable(self)
         return
     end
 
@@ -2951,7 +2983,12 @@ function O:_sync_native_visibility()
             return
         end
     end
-    if not self:_verify_render() then self:_release_native(); return end
+    if self._render_yielded and not mount_ensure_root_visible_bounded(self) then
+        self:_release_native()
+        return
+    end
+    if not self:_verify_render() then yield_unreadable(self); return end
+    self._render_yielded = nil
     local active_id = self:_resolve_selected_active_id()
     if not active_id then
         local pending_valid = false
@@ -3118,6 +3155,7 @@ function O:mount(manager)
 end
 
 function O:unmount()
+    self._yielded_completion_panel, self._yielded_completion_source, self._render_yielded = nil, nil, nil
     local released = self:_release_native()
     if released == true then
         self._native_fallback = false
@@ -3413,6 +3451,7 @@ if RequiredScript == HUD_OBJ_CONTEXT then
         local function on_hud_obj_activate_pre(self, data)
             if not (managers and managers.hud and managers.hud._hud_objectives == self) then return end
             if O._manager ~= managers.hud then return end
+            O._yielded_completion_panel, O._yielded_completion_source = nil, nil
             O:_release_native()
         end
 
@@ -3480,6 +3519,11 @@ if RequiredScript == HUD_OBJ_CONTEXT then
 
     if type(_G.HUDBGBox_animate_close_right) == "function" then
         local function on_hud_obj_close_right_post(panel, done_cb)
+            local yielded = O._yielded_completion_source
+            if yielded and managers and O._manager == managers.hud and O._manager
+                and O._manager._hud_objectives == yielded and yielded._bg_box == panel then
+                sync_if_mounted()
+            end
             if not O._native_completion_pending then return end
             if not (managers and managers.hud) then return end
             if O._manager ~= managers.hud then return end
