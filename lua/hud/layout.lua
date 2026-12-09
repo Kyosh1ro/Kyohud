@@ -202,7 +202,7 @@ function L.local_player(w, h, scale)
     local rw = 380 * e
     local rh = 232 * e
     local x = w - 40 * e - rw
-    local y = h - 24 * e - (192 * e + 32 * ge + 14 * e)
+    local y = h - (192 * e + 32 * ge + 14 * e) -- visible backdrop flush with the saferect
     if not finite(x) or not finite(y) then return nil end
     if x < 0 or y < 0 then return nil end
     if x + rw > w or y + rh > h then return nil end

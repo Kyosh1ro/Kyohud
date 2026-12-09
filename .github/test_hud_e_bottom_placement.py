@@ -1,8 +1,8 @@
 """Bottom-right placement -- player, crew, and native overlap fallback.
 
 Three tests validating actual visually drawn positions:
-1. Player bottom-right: shared owned backdrop bottom == parent_h - 24e, P._root right == w - 40e
-2. Crew cards bottom: each visible card._backdrop world-relative bottom == parent_h - 24e
+1. Player bottom-right: shared owned backdrop bottom == parent_h, P._root right == w - 40e
+2. Crew cards bottom: each visible card._backdrop world-relative bottom == parent_h
 3. Native HUDTemp bag_panel overlap: P/W/E/backdrop verified visible, native unchanged, no fallback (removed leaves no longer yield)
 
 Uses real _radial_runtime from test_hud_e_native_replacement and mounted() from test_hud_crew_acceptance.
@@ -21,7 +21,7 @@ class PlayerBottomRightPlacementTests(unittest.TestCase):
 
         Reuse _radial_runtime for real composed runtime/data.
         Compute e from min(actualRTparentw/1920, h/1080) * settings.hud_scale.
-        Shared owned backdrop R:_local_backdrop_geometry() y+h == actual parent h - 24e within 0.5.
+        Shared owned backdrop R:_local_backdrop_geometry() y+h == actual parent h within 0.5.
         P._root right == w - 40e.
         Do NOT assert condition_text/root bottom as substitute for VISIBLY drawn bottom.
         """
@@ -45,7 +45,9 @@ class PlayerBottomRightPlacementTests(unittest.TestCase):
             assert(geom ~= nil, "RED: _local_backdrop_geometry must return geometry")
 
             local backdrop_bottom = geom.y + geom.h
-            local expected_bottom = ph - 24 * e
+            local expected_bottom = ph
+            local bg = assert(RT._local_bg_panel)
+            assert(bg:visible() and math.abs(bg:y()+bg:h()-expected_bottom)<.5, 'drawn footer at the safe edge')
 
             _backdrop_bottom = backdrop_bottom
             _expected_bottom = expected_bottom
@@ -79,13 +81,13 @@ class PlayerBottomRightPlacementTests(unittest.TestCase):
         self.assertTrue(bool(g._w_vis), "W._root must be visible")
         self.assertTrue(bool(g._e_vis), "E._root must be visible")
         self.assertTrue(bool(g._bottom_within),
-            f"RED: shared backdrop bottom {float(g._backdrop_bottom):.2f} must be within 0.5 of parent_h - 24e = {float(g._expected_bottom):.2f}")
+            f"shared backdrop bottom {float(g._backdrop_bottom):.2f} must be within 0.5 of parent_h = {float(g._expected_bottom):.2f}")
         self.assertTrue(bool(g._right_within),
             f"RED: P._root right {float(g._p_right):.2f} must be within 0.5 of w - 40e = {float(g._expected_right):.2f}")
 
 
 class CrewCardsBottomPlacementTests(unittest.TestCase):
-    """Crew cards: each visible card._backdrop world-relative bottom == parent_h - 24e."""
+    """Crew cards: each visible card._backdrop world-relative bottom == parent_h."""
 
     def test_empty_reserved_space_does_not_raise_cards_above_buffs(self):
         lua = mounted()
@@ -107,11 +109,10 @@ class CrewCardsBottomPlacementTests(unittest.TestCase):
             kyohud._panel = buff
             RT:update(managers.hud,2,.05)
             _kept_bottom = C:_verify_render() and C._root == root and C._cards[1].root == first
-            local e = math.min(parent:w()/1920,parent:h()/1080)*kyohud.settings.hud_scale
             for _, card in ipairs(C._cards) do
                 if card.root:visible() then
                     local bottom=root:y()+card.root:y()+card._backdrop:y()+card._backdrop:h()
-                    _kept_bottom=_kept_bottom and math.abs(bottom-(parent:h()-24*e))<.5
+                    _kept_bottom=_kept_bottom and math.abs(bottom-parent:h())<.5
                 end
             end
             _presentations = 0
@@ -130,7 +131,7 @@ class CrewCardsBottomPlacementTests(unittest.TestCase):
         self.assertEqual(lua.globals()._presentations, 3, 'stable cards render once per presentation')
 
     def test_crew_cards_backdrop_bottom_placement(self):
-        """Each visible C card actual _backdrop world-relative bottom == parent_h - 24e.
+        """Each visible C card actual _backdrop world-relative bottom == parent_h.
 
         Use mounted() from test_hud_crew_acceptance.
         Same card/root primitives after ordinary repeated updates.
@@ -174,7 +175,7 @@ class CrewCardsBottomPlacementTests(unittest.TestCase):
                         local bd_world_y = _world_y(bd)
                         local bd_h = bd:h()
                         local bd_bottom = bd_world_y + bd_h - parent_world_y
-                        local expected_bottom = ph - 24 * e
+                        local expected_bottom = ph
                         local within = math.abs(bd_bottom - expected_bottom) <= 0.5
 
                         local card_root = card.root
@@ -214,7 +215,7 @@ class CrewCardsBottomPlacementTests(unittest.TestCase):
         g = lua.globals()
         self.assertGreater(int(g._cards_checked), 0, "RED: at least one card must be checked")
         self.assertTrue(bool(g._all_bottoms_ok),
-            "RED: all visible card._backdrop bottoms must be within 0.5 of parent_h - 24e")
+            "all visible card._backdrop bottoms must be within 0.5 of parent_h")
         self.assertTrue(bool(g._same_root), "RED: root primitive preserved after updates")
         self.assertTrue(bool(g._same_card1), "RED: card1 primitive preserved after updates")
         self.assertTrue(bool(g._still_verified), "RED: crew still verified after updates")
@@ -225,7 +226,7 @@ class CrewCardsBottomPlacementTests(unittest.TestCase):
             with self.subTest(card=idx):
                 self.assertTrue(bool(result['within']),
                     f"card {idx} backdrop bottom {float(result['bd_bottom']):.2f} "
-                    f"must equal parent_h - 24e = {float(result['expected_bottom']):.2f}")
+                    f"must equal parent_h = {float(result['expected_bottom']):.2f}")
 
 
 class NativeHUDTempBagPanelOverlapTests(unittest.TestCase):
@@ -309,7 +310,7 @@ class NativeHUDTempBagPanelOverlapTests(unittest.TestCase):
 
             local geom = RT:_local_backdrop_geometry()
             local backdrop_bottom = geom and (geom.y + geom.h) or 0
-            local expected_bottom = ph - 24 * e
+            local expected_bottom = ph
             local backdrop_within = geom and math.abs(backdrop_bottom - expected_bottom) <= 0.5 or false
 
             _p_vis = p_vis_after
@@ -351,7 +352,7 @@ class NativeHUDTempBagPanelOverlapTests(unittest.TestCase):
         self.assertTrue(bool(g._bag_unchanged), "native bag_panel must be unchanged")
         self.assertTrue(bool(g._throw_unchanged), "native throw_instruction must be unchanged")
         self.assertTrue(bool(g._p_right_within), "P._root right must still be w - 40e")
-        self.assertTrue(bool(g._backdrop_within), "backdrop bottom must still be parent_h - 24e")
+        self.assertTrue(bool(g._backdrop_within), "backdrop bottom must still be parent_h")
         self.assertTrue(bool(g._p_verify), "P must still verify")
         self.assertTrue(bool(g._w_verify), "W must still verify")
         self.assertTrue(bool(g._e_verify), "E must still verify")

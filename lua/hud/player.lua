@@ -214,7 +214,7 @@ function P:_compute_layout(parent_w, parent_h)
     local lc = layout.local_player(parent_w, parent_h, scale)
     if not lc then return nil end
     return {
-        x = lc.x, y = lc.y, w = lc.w, h = lc.h,
+        x = lc.x, y = lc.y, w = lc.w, h = lc.h, e = lc.e,
         parent_w = parent_w, parent_h = parent_h,
     }
 end
@@ -466,9 +466,11 @@ function P:render(snapshot, multiplier)
     local mode = (mode_num == 2) and "real" or "percentage"
     local health = snapshot and snapshot.health or nil
     local armor = snapshot and snapshot.armor or nil
-    local peer_color = nil
+    local peer_color, carry_text
     local actors = kyohud.hud.actors
-    if actors and type(actors.get_local_peer_color) == "function" then
+    if actors and type(actors.get_local_presentation) == "function" then
+        peer_color, carry_text = actors:get_local_presentation(self._manager)
+    elseif actors and type(actors.get_local_peer_color) == "function" then
         peer_color = actors:get_local_peer_color()
     end
     if self._gauge then
@@ -485,6 +487,10 @@ function P:render(snapshot, multiplier)
         safe_call(self._condition_text, "set_text", cond_str)
         self._exp_condition_text = cond_str
     end
+    -- The loadout renders after the player. Place the local badge once those
+    -- bounds and native priority are known, not against last frame's equipment.
+    self._carry_text = carry_text
+    self._carry_present_due = carry_text ~= nil
 end
 
 local function verify_downs_style(self)
@@ -959,6 +965,13 @@ function P:_repair_and_certify(mgr)
     return self:verify()
 end
 
+local function release_carry(p, rebuilding)
+    if p._pickup_row then kyohud.hud.pickups:release(p, rebuilding) end
+    local carry = kyohud.hud.carry
+    if carry and p._carry_badge then carry:discard_local(p, rebuilding) end
+    p._carry_text, p._carry_stack, p._carry_present_due = nil, nil, nil
+end
+
 function P:mount(manager)
     if kyohud.settings.enable_player ~= true then return end
     if kyohud.settings.enable_hud_foundation ~= true then return end
@@ -975,6 +988,7 @@ function P:mount(manager)
         self:unmount()
     end
     if self._root and not panel_alive(self._root) then
+        release_carry(self)
         self._root = nil
         self._gauge = nil
         self._downs_text = nil
@@ -1016,7 +1030,8 @@ function P:mount(manager)
     end
 end
 
-function P:unmount()
+function P:unmount(manager, rebuilding)
+    release_carry(self, rebuilding)
     local rt = kyohud.hud.runtime
     if rt and type(rt._release_delayed_replacement) == "function" then
         rt:_release_delayed_replacement(true)
@@ -1118,6 +1133,7 @@ function P:update(manager, t, dt)
         return
     end
     if self._mounted and self._root and not panel_alive(self._root) then
+        release_carry(self)
         self._root = nil
         self._gauge = nil
         self._downs_text = nil
@@ -1175,7 +1191,10 @@ function P:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
-    self:unmount()
+    self._pickup_row = nil -- final teardown: the runtime root owns the row, no Diesel reads or replay
+    local carry = kyohud.hud.carry
+    if carry then carry:forget_local(self) end
+    self:unmount(manager, true)
 end
 
 -- Opt-in residual phase probe. Static wrappers are installed after the fresh

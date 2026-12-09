@@ -168,6 +168,13 @@ function RT:_residual_load()
             equipment_verify = {count = 0, sum = 0, max = 0},
             equipment_throttled = {count = 0, sum = 0, max = 0},
             crew = {count = 0, sum = 0, max = 0},
+            carry_local_event = {count = 0, sum = 0, max = 0},
+            carry_peer_event = {count = 0, sum = 0, max = 0},
+            carry_local_layout = {count = 0, sum = 0, max = 0},
+            carry_pickup_open = {count = 0, sum = 0, max = 0},
+            carry_pickup_land = {count = 0, sum = 0, max = 0},
+            mission_pickup_layout = {count = 0, sum = 0, max = 0},
+            mission_pickup_event = {count = 0, sum = 0, max = 0},
             harmony = {count = 0, sum = 0, max = 0},
             harmony_delayed_sync = {count = 0, sum = 0, max = 0},
             perk_native_write = {count = 0, sum = 0, max = 0},
@@ -764,6 +771,12 @@ function RT:_residual_finish()
         p.gap_16, p.gap_33, p.gap_50, p.gap_max,
         label, inconclusive)
     if ok_format then
+        -- Keep additional counters outside the large format call (LuaJIT register limit).
+        for _, name in ipairs({"carry_local_event", "carry_peer_event", "carry_local_layout", "carry_pickup_open", "carry_pickup_land",
+            "mission_pickup_layout", "mission_pickup_event"}) do
+            local phase = ph[name]
+            message = message .. string.format("; %s %d %.3f %.3f", name, phase.count, phase.sum * 1000, phase.max * 1000)
+        end
         local u, n = ph.buff_provider_update, ph.buff_notify
         message = message .. string.format("; buff_provider_update %d %.3f %.3f; buff_notify %d %.3f %.3f (all publications; may nest in update)",
             u.count, u.sum * 1000, u.max * 1000, n.count, n.sum * 1000, n.max * 1000)
@@ -1414,7 +1427,7 @@ function RT:rebuild(manager)
     self:_coordinate_objectives("unmount")
     self:_coordinate_alerts("unmount")
     self:_coordinate_assault("unmount")
-    self:_coordinate_player("unmount")
+    self:_coordinate_player("unmount", true) -- graphical rebuild, not a handoff to vanilla
     self:_coordinate_weapons("unmount")
     self:_coordinate_equipment("unmount")
     self:_clear_local_backdrop()
@@ -1942,6 +1955,11 @@ local function _bounds_in_common(panel, common_parent, cache)
         depth = depth + 1
     end
     return nil
+end
+
+function RT:_present_local_carry(player, hidden, t, opening)
+    local carry = kyohud.hud.carry
+    if carry then return carry:sync_local(player, self, hidden, _bounds_in_common, t, opening) end
 end
 
 local function _aabb_overlap(a, b)
@@ -2579,6 +2597,12 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         if self._local_bg_panel and panel_alive(self._local_bg_panel) then
             safe_call(self._local_bg_panel, "set_visible", false)
         end
+    end
+    -- Place the actual pickup rows before docking the bag above them. Neither
+    -- is a child of the fixed player canvas; both follow the priority decision.
+    if player and player._pickup_row then kyohud.hud.pickups:sync(player, S.hide_local) end
+    if player and (player._carry_text or (player._carry_badge and not player._carry_badge.hidden)) then
+        self:_present_local_carry(player, S.hide_local, t)
     end
     local kingpin_probe = self._residual_probe
     if kingpin_probe and kingpin_probe.mode == "kingpin"

@@ -212,7 +212,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
             local s = g.scale
             local e = us * s
             local expected_x = 1920 - 40 * e - 380 * e
-            local expected_y = 1080 - (24 + 192 + 32*360/440 + 14) * e
+            local expected_y = 1080 - (192 + 32*360/440 + 14) * e
 
             _p_x = lc.x; _p_y = lc.y; _p_w = lc.w; _p_h = lc.h
             _exp_x = expected_x; _exp_y = expected_y
@@ -330,7 +330,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
                     local gg = layout.resolve(w, h, sc)
                     local ee = gg.uniform_scale * gg.scale
                     local exp_px = w - 420 * ee
-                    local exp_py = h - (24 + 192 + 32*360/440 + 14) * ee
+                    local exp_py = h - (192 + 32*360/440 + 14) * ee
                     local exp_lly = exp_py + 84 * ee
                     local pos_ok = plcy ~= nil and plcy.x > 0 and plcy.y > 0
                         and plcy.w > 0 and plcy.h > 0
@@ -475,7 +475,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
 
 
 class H3CrewLayoutComputationTests(unittest.TestCase):
-    """Crew _compute_layout: x=44e y=h-162e state30e gap20e localleft=w-420e."""
+    """Crew _compute_layout: x=44e y=h-120e state30e gap20e localleft=w-420e."""
 
     def test_crew_layout_matrix(self):
         lua, crew_ok, w_ok, e_ok = _crew_lua()
@@ -500,7 +500,7 @@ class H3CrewLayoutComputationTests(unittest.TestCase):
                         local sl = 1e-6 * g.uniform_scale
                         local ecw = math.min(432 * ee, (ll - 12*ee - 44*ee - 2*gap - sl) / 3)
                         table.insert(_r, {{w=w,h=h,sc=sc,x=lc.x,y=lc.y,cw=lc.card_w,
-                            tw=lc.total_w,sh=lc.state_h,ex=44*ee,ey=h-144*ee,
+                            tw=lc.total_w,sh=lc.state_h,ex=44*ee,ey=h-120*ee,
                             esh=30*ee,ecw=ecw,et=3*ecw+2*gap,ee=ee,ll=ll}})
                     end
                 end
@@ -516,7 +516,7 @@ class H3CrewLayoutComputationTests(unittest.TestCase):
             self.assertAlmostEqual(float(r.x), float(r.ex), places=2,
                 msg=f"{w} s{sc}: x {float(r.x):.2f} vs 44e={float(r.ex):.2f}")
             self.assertAlmostEqual(float(r.y), float(r.ey), places=2,
-                msg=f"{w} s{sc}: y {float(r.y):.2f} vs h-162e={float(r.ey):.2f}")
+                msg=f"{w} s{sc}: y {float(r.y):.2f} vs h-120e={float(r.ey):.2f}")
             self.assertAlmostEqual(float(r.cw), float(r.ecw), places=2,
                 msg=f"{w} s{sc}: card_w")
             self.assertAlmostEqual(float(r.tw), float(r.et), places=2,

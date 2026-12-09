@@ -211,19 +211,17 @@ local function resolve_local_unit()
     return nil
 end
 
+local function local_peer_identity()
+    if type(managers) ~= "table" or type(managers.network) ~= "table" then return nil end
+    local session = managers.network:session()
+    if type(session) ~= "table" then return nil end
+    local peer = session:local_peer()
+    if type(peer) == "table" then return peer:id(), peer, session end
+end
+
 local function resolve_local_peer_id()
-    local peer_id = safe_get(function()
-        if type(managers) ~= "table" or type(managers.network) ~= "table" then
-            return nil
-        end
-        local session = managers.network:session()
-        if type(session) ~= "table" then return nil end
-        local peer = session:local_peer()
-        if type(peer) ~= "table" then return nil end
-        return peer:id()
-    end)
-    if type(peer_id) == "number" then return peer_id end
-    return nil
+    local ok, id, peer, session = pcall(local_peer_identity)
+    if ok and type(id) == "number" then return id, peer, session end
 end
 
 local function collect_equipped_weapon(unit)
@@ -1800,10 +1798,16 @@ function ACT:get_actor(slot)
     return snap
 end
 
+function ACT:get_local_presentation(manager)
+    local id, peer, session = resolve_local_peer_id()
+    if not id then return nil end
+    local carry = manager and self._local_unit and kyohud.hud.carry
+    return resolve_color_for_id(id, false), carry and carry:local_label(manager, self._local_unit, session, peer, id)
+end
+
 function ACT:get_local_peer_color()
-    local peer_id = resolve_local_peer_id()
-    if type(peer_id) ~= "number" then return nil end
-    return resolve_color_for_id(peer_id, false)
+    local color = self:get_local_presentation()
+    return color
 end
 
 local function crew_owner_current(src)
@@ -1920,6 +1924,11 @@ function ACT:get_crew_snapshot()
             if src.level ~= nil then copy.level = src.level end
             if src.rank ~= nil then copy.rank = src.rank end
             if src.unit_id ~= nil then copy.unit_id = src.unit_id end
+
+            local carry = kyohud.hud.carry
+            if not src.ai and carry then
+                copy.carry_label = carry:crew_label(self._crew_source_mgr, self._crew_source_session, src)
+            end
 
             if src.weapon then
                 local w = src.weapon

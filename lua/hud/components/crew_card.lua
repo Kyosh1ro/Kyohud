@@ -1050,6 +1050,12 @@ function Card:update(actor, t)
     local state_active = int_visible or status_visible
     local downed_decor = (actor.condition_icon == "mugshot_downed") and not_bot
     local body_offset = state_active and STATE_HEADER_E * e or 0
+    local carry = kyohud.hud.carry
+    local carry_text = not_bot and not in_custody and actor.carry_label or nil
+    local shown = carry and (carry_text or self._carry_badge)
+        and carry:present(self, self.root, carry_text, 0, body_offset, w, e, false)
+    self._carry_h = shown and carry.HEIGHT * e or 0
+    body_offset = body_offset + self._carry_h
 
     local rows = self:_rows(body_offset)
 

@@ -101,7 +101,7 @@ function C:_compute_layout(parent_w, parent_h)
     local card_h = REF_CARD_H * e
     local state_h = 30 * e
     local x = 44 * e
-    local y = parent_h - 144 * e
+    local y = parent_h - card_h -- same visible footer as the local player's backdrop
     local slack = 1e-6 * us
     local card_w = math.min(REF_CARD_W * e, (boundary - x - (MAX_CARDS - 1) * gap - slack) / MAX_CARDS)
     if card_w <= 0 or card_h <= 0 then return nil end
@@ -171,7 +171,7 @@ end
 function C:_apply_layout()
     if not self._layout_cache then return end
     local lc = self._layout_cache
-    local state_h = lc.state_h or 0
+    local state_h = (lc.state_h or 0) + (lc.carry_h or 0)
     local y = self._clearance_y or lc.y
     if self._root and panel_alive(self._root) then
         local tx, ty, tw, th = lc.x, y - state_h, lc.total_w, lc.card_h + state_h
@@ -200,14 +200,24 @@ function C:_present_cards(snap, t)
         return
     end
     local by_pos = {}
+    local lc = self._layout_cache
+    local carry = kyohud.hud.carry
+    local carry_h = 0
     if snap then
         for _, entry in ipairs(snap) do
             if entry and finite(entry.position) and entry.position >= 1 and entry.position <= MAX_CARDS then
                 by_pos[entry.position] = entry
+                if carry and entry.carry_label and entry.condition_icon ~= "mugshot_in_custody" then
+                    carry_h = carry.HEIGHT * lc.card_h / REF_CARD_H
+                end
             end
         end
     end
     local any_visible = false
+    if carry_h ~= (lc.carry_h or 0) then
+        lc.carry_h = carry_h
+        self:_apply_layout()
+    end
     self._expected_positions = {}
     for i = 1, MAX_CARDS do
         local card = self._cards[i]
@@ -226,7 +236,7 @@ function C:_present_cards(snap, t)
                         if not finite(card._bottom_offset) or math.abs(card._bottom_offset - offset) > 0.01 then
                             card._bottom_offset = offset
                             card:set_geometry((i - 1) * (lc.card_w + lc.gap),
-                                (lc.state_h or 0) + offset, lc.card_w, lc.card_h, self._pixel_mapping)
+                                (lc.state_h or 0) + carry_h + offset, lc.card_w, lc.card_h, self._pixel_mapping)
                             ok = card:update(actor, t)
                         end
                     end
@@ -266,7 +276,7 @@ function C:_verify_render()
         if not lc or not panel_alive(self._root) or not self._expected_positions then return false end
         if not self._root:visible() or self._root:alpha() ~= 1 then return false end
         local function close(a, b) return finite(a) and math.abs(a - b) <= 0.5 end
-        local state_h = lc.state_h or 0
+        local state_h = (lc.state_h or 0) + (lc.carry_h or 0)
         local y = self._clearance_y or lc.y
         if not close(self._root:x(), lc.x) or not close(self._root:y(), y - state_h)
             or not close(self._root:w(), lc.total_w) or not close(self._root:h(), lc.card_h + state_h) then return false end
@@ -300,7 +310,7 @@ function C:_occupied_top_offset()
                 if not panel_alive(card._state_bg) then return nil end
                 local header_ok, header = pcall(function() return card._state_bg:visible() end)
                 if not header_ok or type(header) ~= "boolean" then return nil end
-                local offset = card._bottom_offset or 0
+                local offset = (card._bottom_offset or 0) - (card._carry_h or 0)
                 if header then offset = offset - (self._layout_cache.state_h or 0) end
                 top = top and math.min(top, offset) or offset
             end
@@ -399,6 +409,7 @@ function C:get_buff_exclusions(panel)
             if self._expected_positions and self._expected_positions[i] and card and card._exp then
                 local offset = card._bottom_offset or 0
                 local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
+                header = header + (card._carry_h or 0)
                 row.x = px - bx + lc.x + (i - 1) * (lc.card_w + lc.gap)
                 row.y = py - by + lc.y + offset - header
                 row.w, row.h = lc.card_w, lc.card_h - offset + header

@@ -194,7 +194,7 @@ class CrewOwnerLayoutTests(unittest.TestCase):
         rightboundary=local_player.x-12e, gap=20e,
         expected_card_w=min(432e,(rightboundary-x-2*gap-slack)/3).
         Assert card width exact, gap exact, x+total<=boundary, card_h=120e,
-        y=h-162e.
+        y=h-120e.
         """
         lua, ok = crew_lua()
         self.assertTrue(ok, "RED: lua/hud/crew.lua must exist")
@@ -228,7 +228,7 @@ class CrewOwnerLayoutTests(unittest.TestCase):
                     local x_expected = 44 * eff
                     local card_w_expected = math.min(432 * eff, (rightboundary - x_expected - 2 * gap_expected - 1e-6 * us) / 3)
                     local card_h_expected = 120 * eff
-                    local y_expected = h - 144 * eff
+                    local y_expected = h - card_h_expected
 
                     local actual = C:_compute_layout(w, h)
 

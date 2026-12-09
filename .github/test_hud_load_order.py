@@ -27,7 +27,8 @@ class ModTxtStructureTests(unittest.TestCase):
     def test_hud_foundation_scripts_present(self):
         paths = [h["script_path"] for h in self.meta["hooks"]]
         consumers = {"lua/hud/mission.lua", "lua/hud/objectives.lua", "lua/hud/alerts.lua",
-                     "lua/hud/assault.lua", "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
+                     "lua/hud/assault.lua", "lua/hud/carry.lua", "lua/hud/pickups.lua",
+                     "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
                      "lua/hud/player.lua", "lua/hud/components/weapon.lua", "lua/hud/weapons.lua",
                      "lua/hud/components/equipment.lua", "lua/hud/equipment.lua",
                      "lua/hud/components/crew_card.lua", "lua/hud/crew.lua",
@@ -119,7 +120,7 @@ class ManifestIntegrationAcceptanceTests(unittest.TestCase):
         "lua/hud/layout.lua", "lua/hud/native_visibility.lua",
         "lua/hud/runtime.lua", "lua/hud/perk_native_writes.lua",
         "lua/hud/mission.lua", "lua/hud/objectives.lua",
-        "lua/hud/alerts.lua", "lua/hud/assault.lua",
+        "lua/hud/alerts.lua", "lua/hud/assault.lua", "lua/hud/carry.lua", "lua/hud/pickups.lua",
         "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
         "lua/hud/player.lua",
         "lua/hud/components/weapon.lua", "lua/hud/weapons.lua",

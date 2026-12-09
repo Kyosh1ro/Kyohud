@@ -92,7 +92,7 @@ class CrewPlacementGeometryContractTests(unittest.TestCase):
             _new_intersect3 = new_intersects(556.4, 527, 38, 27)
 
             local e = us * scale
-            local expected_crew_y = 720 - 144 * e
+            local expected_crew_y = 720 - 120 * e
             _crew_y_formula = math.abs(crew_y - expected_crew_y) < 0.5
 
             RT:update(managers.hud, 1.5, 0.05)
@@ -444,7 +444,7 @@ class CrewPlacementGeometryContractTests(unittest.TestCase):
                         local boundary = lp and (lp.x - 12 * e) or 0
                         local crew_bottom = lc2.y + lc2.card_h
                         local state_top = lc2.y - (lc2.state_h or 0)
-                        local expected_y = dim[2] - 144 * e
+                        local expected_y = dim[2] - 120 * e
 
                         local in_bounds = (lc2.x >= 0) and (state_top >= 0)
                             and (lc2.x + lc2.total_w <= dim[1])
