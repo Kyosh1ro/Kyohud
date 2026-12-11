@@ -84,6 +84,7 @@ KH._defaults = {
     enable_weapons = false,
     enable_equipment = false,
     enable_crew = false,
+    enable_team_tab = false,
     player_value_mode = 1,
     hud_scale = 1,
     enable_mission = false,
@@ -298,6 +299,10 @@ local function make_slider_cb(key, is_int)
 end
 
 MenuCallbackHandler.KY_ToggleKillfeed = make_toggle_cb("enable_killfeed")
+MenuCallbackHandler.KY_ToggleTeamTab = function(self, item)
+    KH.settings.enable_team_tab = (item:value() == "on")
+    KH.Save()
+end
 MenuCallbackHandler.KY_ToggleTotalScore = function(self, item)
     KH.settings.show_total_score = (item:value() == "on")
     update_best_streak_menu_enabled()

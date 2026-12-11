@@ -442,6 +442,10 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
     if s.enable_killfeed and (#self._kills > 0 or banner_active or medal_card_active) then
         local killfeed_limit = killfeed_size(s)
         local visible_count = math.min(#self._kills, killfeed_limit)
+        if visible_count > 0 and self.team_tab_hides_cards and self:team_tab_hides_cards() then
+            if not banner_active and not medal_card_active then return end
+            visible_count = 0 -- Only the card row and its subtotal belong to the Tab handoff.
+        end
         local item_h = clamp(size * 0.72 + 6, 28, 42)
         local item_gap = clamp(size * 0.3, 8, 14)
         local kill_font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf"

@@ -83,6 +83,11 @@ KH.KILLFEED_SCORE_COLOR = KILLFEED_SCORE_COLOR
 KH.KILLFEED_SCORE_PENALTY_COLOR = KILLFEED_SCORE_PENALTY_COLOR
 KH.STEALTH_KILLFEED_COLOR = Color(0.45, 0.78, 0.55)
 dofile(MY_MOD_PATH .. "lua/ky_buff_presentation.lua")
+if RequiredScript == "lib/managers/hudmanagerpd2" and HUDManager and HUDManager._setup_stats_screen
+    and not _G.IS_VR and not KH._team_tab_installed then
+    dofile(MY_MOD_PATH .. "lua/hud/team_tab.lua")
+    KH._team_tab_installed = true
+end
 local KYO_BUFF_CONFIG = assert(KH.KYO_BUFF_CONFIG, "KyoHUD buff presentation config is missing")
 local KYO_BUFF_COLORS = assert(KYO_BUFF_CONFIG.colors, "KyoHUD buff colors are missing")
 local KYO_BUFF_PRESENTATION = assert(KYO_BUFF_CONFIG.buffs, "KyoHUD buff presentation is missing")

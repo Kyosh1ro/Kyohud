@@ -218,6 +218,18 @@ function RT:_residual_load()
             harmony_duplicates_collect = {count = 0, sum = 0, max = 0},
             harmony_duplicates_validate = {count = 0, sum = 0, max = 0},
             combat_draw = {count = 0, sum = 0, max = 0},
+            team_tab_open = {count = 0, sum = 0, max = 0},
+            team_tab_close = {count = 0, sum = 0, max = 0},
+            team_tab_event = {count = 0, sum = 0, max = 0},
+            team_tab_refresh = {count = 0, sum = 0, max = 0},
+            team_tab_throttled = {count = 0, sum = 0, max = 0},
+            team_tab_roster = {count = 0, sum = 0, max = 0},
+            team_tab_xp = {count = 0, sum = 0, max = 0},
+            team_tab_footer = {count = 0, sum = 0, max = 0},
+            team_tab_columns = {count = 0, sum = 0, max = 0},
+            team_tab_weapon_render = {count = 0, sum = 0, max = 0},
+            team_tab_armor_read = {count = 0, sum = 0, max = 0},
+            team_tab_armor_render = {count = 0, sum = 0, max = 0},
             buff_provider_update = {count = 0, sum = 0, max = 0},
             buff_notify = {count = 0, sum = 0, max = 0},
             objectives_anim = {count = 0, sum = 0, max = 0},
@@ -773,7 +785,9 @@ function RT:_residual_finish()
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
         for _, name in ipairs({"carry_local_event", "carry_peer_event", "carry_local_layout", "carry_pickup_open", "carry_pickup_land",
-            "mission_pickup_layout", "mission_pickup_event"}) do
+            "mission_pickup_layout", "mission_pickup_event", "team_tab_open", "team_tab_close",
+            "team_tab_event", "team_tab_refresh", "team_tab_throttled", "team_tab_roster", "team_tab_xp",
+            "team_tab_footer", "team_tab_columns", "team_tab_weapon_render", "team_tab_armor_read", "team_tab_armor_render"}) do
             local phase = ph[name]
             message = message .. string.format("; %s %d %.3f %.3f", name, phase.count, phase.sum * 1000, phase.max * 1000)
         end

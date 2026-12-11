@@ -310,6 +310,15 @@
       "enabled_by": "enable_hud_foundation"
     },
     {
+      "type": "toggle",
+      "id": "ky_enable_team_tab",
+      "title": "ky_opt_enable_team_tab",
+      "description": "ky_opt_enable_team_tab_desc",
+      "callback": "KY_ToggleTeamTab",
+      "value": "enable_team_tab",
+      "default_value": false
+    },
+    {
       "type": "divider",
       "size": 15
     },
