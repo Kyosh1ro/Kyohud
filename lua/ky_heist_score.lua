@@ -164,6 +164,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             C.HEIST_SCORE_EDGE_MARGIN,
             math.max(C.HEIST_SCORE_EDGE_MARGIN, panel_h - C.HEIST_SCORE_EDGE_MARGIN - block_h)
         )
+        local subtitle = KH._subtitle_bounds
+        if subtitle and subtitle.parent == panel:parent() then
+            y = subtitle:place(x, y, block_w, block_h, C.HEIST_SCORE_EDGE_MARGIN, panel_h - C.HEIST_SCORE_EDGE_MARGIN, false)
+        end
         local total_color = total < 0
             and KILLFEED_SCORE_PENALTY_COLOR
             or KILLFEED_SCORE_COLOR

@@ -41,7 +41,7 @@ def _read(p):
     return p.read_text(encoding="utf-8-sig") if p.is_file() else None
 
 
-def _lua_with_weapons_runtime():
+def _lua_with_weapons_runtime(native_hud=None):
     """Load full player harness + weapon component + weapons.lua explicitly.
     Component loaded before weapons; assert component exists.
     Two stable weapons+inventory initialized BEFORE runtime mount activation.
@@ -69,6 +69,8 @@ def _lua_with_weapons_runtime():
     '''
     lua, player_exists = _lua_player(setup=setup)
     lua.execute(NATIVE_INVENTORY_WEAPON_FIXTURE)
+    if native_hud:
+        lua.execute(native_hud)
 
     component_src = _read(COMPONENT_PATH)
     component_exists = component_src is not None
@@ -228,7 +230,7 @@ class WeaponsTurretStateTests(unittest.TestCase):
             _root_owned_before = WEAP._root
             _root_vis_before = _root_owned_before and _root_owned_before:visible() or nil
 
-            managers.player.current_state = function(self) return "turret" end
+            managers.player.current_state = function(self) return "player_turret" end
             RT:update(mgr, 1.5, 0.06)
             _root_vis_turret = WEAP._root and WEAP._root:visible() or nil
 

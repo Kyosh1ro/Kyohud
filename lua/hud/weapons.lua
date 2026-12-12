@@ -188,14 +188,24 @@ local function get_current_state()
 end
 
 local function is_supported_state(state_name)
-    if type(state_name) ~= "string" then return true end
-    if state_name == "turret" then return false end
-    return true
+    return type(state_name) == "string" and state_name ~= "player_turret" and state_name ~= "turret"
 end
 
 local function clear_state()
+    if not weapons._current_snapshot then return end
     weapons._current_snapshot = nil
     weapons._identity_refs = nil
+    weapons._layout_cache = nil
+    weapons._verify_ok_now = false
+    -- The turret publishes into the personal HUD slots before the next render.
+    -- Yield the owned cards, counters and selectors on the first invalidation.
+    if check_alive(weapons._root) then safe_method(weapons._root, "set_visible", false) end
+    local rt = kyohud.hud.runtime
+    if rt and rt._manager == weapons._manager and rt._h5_release_group then
+        rt:_h5_release_group("local_p_w")
+        rt:_h5_release_group("local_p_w_tabs")
+        rt:_h5_release_group("local_p_w_selector")
+    end
 end
 
 local function collect_identity(player_unit, inventory, selections, manager)
@@ -386,6 +396,25 @@ if RequiredScript == "lib/managers/hudmanagerpd2" then
     hud_hook("set_teammate_ammo_amount", "weapons_set_teammate_ammo_amount")
     hud_hook("_set_teammate_weapon_selected", "weapons_set_teammate_weapon_selected")
     hud_hook("set_teammate_weapon_firemode", "weapons_set_teammate_weapon_firemode")
+    -- hudmanagerpd2 requires HUDTeammate first. Hook the writer, not only
+    -- the manager relay: direct calls and bitmap recreation also set visibility.
+    if type(HUDTeammate) == "table" and type(Hooks.PreHook) == "function" then
+        for _, method in ipairs({"set_weapon_firemode", "recreate_weapon_firemode", "set_weapon_firemode_burst"}) do
+            local id = "kh_weapons_native_" .. method
+            if type(HUDTeammate[method]) == "function" and not kyohud.hud._installed_hooks[id] then
+                Hooks:PreHook(HUDTeammate, method, id .. "_pre", function(entry)
+                    local rt = kyohud.hud.runtime
+                    if rt then rt:_on_weapon_mode_write(entry, true) end
+                end)
+                Hooks:PostHook(HUDTeammate, method, id, function(entry)
+                    local rt = kyohud.hud.runtime
+                    if rt then rt:_on_weapon_mode_write(entry, false) end
+                end)
+                kyohud.hud._installed_hooks[id] = true
+                if method == "set_weapon_firemode" then weapons._native_mode_writer = HUDTeammate[method] end
+            end
+        end
+    end
 end
 
 local function inv_hook(method, key)

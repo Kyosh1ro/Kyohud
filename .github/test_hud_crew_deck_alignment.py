@@ -88,6 +88,27 @@ def _build():
 
 class CrewDeckAlignmentTests(unittest.TestCase):
 
+    def test_stock_brown_is_readable_as_red_without_inventing_health(self):
+        remote_maniac_runtime(active=False).execute(r'''
+            local card = C._cards[2]
+            local actor = A:get_crew_snapshot()[2]
+            local source = {r=178/255, g=104/255, b=89/255}
+            actor.color, actor.health = source, nil
+            assert(card:update(actor, 1.3) and card:verify())
+            local name, track = card._name_text:color(), card._hp_bg:color()
+            assert(name.r > .95 and name.g < .5 and name.b < .5, 'stock brown name is too dim')
+            assert(track.r > .35 and track.r < .5 and track.g < track.r/2 and track.b < track.r/2)
+            assert(card._health_fill:w() == 0 and source.r == 178/255)
+            actor.health = {valid=true, ratio=.4}
+            assert(card:update(actor, 1.4) and card:verify())
+            local hp = card._health_fill:color()
+            assert(hp.r == name.r and hp.g == name.g and hp.b == name.b)
+            assert(math.abs(card._health_fill:w()/card._hp_bg:w() - .4) < .001)
+            actor.color = {r=.71, g=.38, b=.32}
+            assert(card:update(actor, 1.5) and card:verify())
+            assert(card._name_text:color().r == .71 and card._hp_bg:color().r == .71*.25)
+        ''')
+
     def test_health_track_follows_peer_palette_and_preserves_armor_and_bot_style(self):
         remote_maniac_runtime(active=False).execute(r'''
             local card = C._cards[2]

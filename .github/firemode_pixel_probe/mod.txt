@@ -1,0 +1,18 @@
+{
+  "name": "KyoHUD - Firemode Pixel Probe",
+  "description": "Diagnostic local à la demande : état des sélecteurs et comparaison visuelle de la texture. Aucune modification du HUD natif.",
+  "version": "1.0.0",
+  "blt_version": 2,
+  "keybinds": [
+    {
+      "keybind_id": "kyohud_dev_firemode_pixel_probe",
+      "name": "KyoHUD : tester les sélecteurs",
+      "description": "Un appui relève les deux armes et ouvre les témoins 100 %, 0 %, vide ; un autre les ferme.",
+      "script_path": "capture.lua",
+      "run_in_game": true,
+      "run_in_menu": false,
+      "show_in_menu": true,
+      "localized": false
+    }
+  ]
+}

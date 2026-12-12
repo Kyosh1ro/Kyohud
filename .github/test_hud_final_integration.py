@@ -76,6 +76,7 @@ def _crew_lua():
         player_unit.inventory = function() return inventory end
         player_unit.current_state = function() return {name="standard"} end
         managers.player.player_unit = function(self) return player_unit end
+        managers.player.current_state = function(self) return "standard" end
         local damage = {
             _health = 75, _health_max = 100, _armor = 20, _armor_max = 50, _revives = 1,
             get_real_health = function(self) return self._health end,

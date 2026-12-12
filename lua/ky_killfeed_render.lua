@@ -55,6 +55,9 @@ end
 
 local C = {
     KILL_SCROLL_TIME = 0.2,
+    KILL_SLIDE_X = 18,
+    BANNER_INTRO_GROWTH = 0.06,
+    MEDAL_INTRO_GROWTH = 0.05,
     KILLFEED_FRAME_CLEARANCE = 1.5,
     -- Special chevron geometry
     SPECIAL_CHEVRON_SLOTS = 3,
@@ -426,6 +429,237 @@ end
 -- Main render function (moved from core.lua lines 2566-3038)
 -- ═══════════════════════════════════════════════════
 
+-- The desktop dial and our combat panel are siblings in the player saferect.
+-- Reserve its live bounds; never stop the native fade or write to the dial.
+local function top_clear_of_suspicion(owner, panel, view_h, x, top, w, h, banner_w)
+    local parent, dial = owner._hud_panel, owner._suspicion_panel
+    if not alive(parent) or not alive(dial) or not alive(panel) then return end
+    if panel:parent() ~= parent or dial:parent() ~= parent then return end
+    if not dial:visible() or not (dial:alpha() > 0) then return end
+
+    local dx, dy = dial:x() - panel:x(), dial:y() - panel:y()
+    local dw, dh = dial:w(), dial:h()
+    if not (dx > -math.huge and dx < math.huge and dy > -math.huge and dy < math.huge
+        and dw > 0 and dw < math.huge and dh > 0 and dh < math.huge) then return end
+
+    -- Include the corner brackets and the banner's 6% entrance scale.
+    local pad_x, pad_y = KH.BANNER_FRAME_EXTENSION + banner_w * 0.03, 8
+    if x + w + pad_x <= dx or dx + dw <= x - pad_x then return end
+    local upper, lower = dy - pad_y, dy + dh + pad_y
+    if top + h > upper and top < lower then
+        if lower + h <= view_h - 16 then return lower, upper, lower end
+        if upper - h >= 8 then return upper - h, upper, lower end
+    end
+    return nil, upper, lower
+end
+
+-- Stock challenge/achievement notices have their own fullscreen workspace. The
+-- queue includes the visible item and starts its successor *inside* close().
+local popup, popup_hud, popup_shifted
+local function layout_stamp()
+    local rt = KH.hud and KH.hud.runtime
+    local probe = rt and rt._residual_probe
+    if probe and probe.active and not probe.done and type(rt._residual_stamp) == "function"
+        and type(rt._residual_record) == "function" then return rt, rt:_residual_stamp() end
+end
+
+local function request_feed_layout(include_total)
+    if KH.settings and KH.settings.enable_killfeed and (KH._special_kill_banner or KH._medal_card
+        or (KH._kill_combo and (KH._kill_combo.count or 0) >= 2) or (KH._kills and #KH._kills > 0)
+        or (include_total and KH._heist_score_recorded and KH.settings.show_total_score ~= false)) then
+        -- Use the next HUD update, even if it would otherwise be throttled. Never
+        -- run a combat redraw (or any gameplay callback) from the native animation.
+        KH._update_acc = math.max(KH._update_acc or 0, 0.05)
+    end
+end
+
+local notice = HudChallengeNotification
+if notice and type(notice.init) == "function" and type(notice.close) == "function"
+    and type(notice.default_queue) == "table" and Hooks then
+    Hooks:PostHook(notice, "init", "KH_ChallengePopupOpen", function(owner)
+        if _G.IS_VR or not owner._ws or owner._queue ~= notice.default_queue or not (managers and managers.hud) then return end
+        local rt, start = layout_stamp()
+        popup, popup_hud, popup_shifted = owner, managers.hud, false
+        request_feed_layout()
+        if start then rt:_residual_record("challenge_popup_event", start) end
+    end)
+    Hooks:PostHook(notice, "close", "KH_ChallengePopupClose", function(owner)
+        if popup ~= owner then return end -- a successor may already own the reservation
+        local rt, start = layout_stamp()
+        if popup_shifted and managers and managers.hud == popup_hud then request_feed_layout() end
+        popup, popup_hud, popup_shifted = nil, nil, nil
+        if start then rt:_residual_record("challenge_popup_event", start) end
+    end)
+    if HUDManager and HUDManager.destroy then
+        Hooks:PreHook(HUDManager, "destroy", "KH_ChallengePopupClear", function(hud)
+            if hud == popup_hud then popup, popup_hud, popup_shifted = nil, nil, nil end
+        end)
+    end
+end
+
+local function finite_coord(v)
+    return type(v) == "number" and v > -math.huge and v < math.huge
+end
+
+local function project_screen_box(hud, parent, origin, source, x, y, w, h, require_screen)
+    local gd = managers.gui_data
+    if not gd or not alive(parent) then return end
+    local dest = hud:workspace("saferect")
+    if not alive(dest) or parent:parent() ~= dest:panel() then
+        dest = hud:workspace("workspace") -- core.lua's fullscreen player fallback
+        if not alive(dest) or parent:parent() ~= dest:panel() then return end
+    end
+    if source:gui() ~= dest:gui() then return end
+    local cfg = gd._workspace_configuration
+    local from, to = cfg and cfg[source:key()], cfg and cfg[dest:key()]
+    if not from or not to or to.workspace_object ~= "screen" then return end
+    if from.workspace_object ~= "screen" and (require_screen or from.workspace_object or (gd._workspace_objects and gd._workspace_objects.default)) then return end
+    local l, t = gd:convert_pos_float(source, dest, x, y)
+    local r, b = gd:convert_pos_float(source, dest, x + w, y + h)
+    local px, py = origin:world_position()
+    if finite_coord(l) and finite_coord(t) and finite_coord(r) and finite_coord(b)
+        and r > l and b > t and finite_coord(px) and finite_coord(py) then
+        return l - px, t - py, r - px, b - py
+    end
+end
+
+local function popup_bounds_in_feed(panel)
+    local source, box = popup._ws, popup._panel
+    if not alive(source) or not alive(box) or not alive(panel) then return end
+    local root = source:panel()
+    if not alive(root) or box:parent() ~= root or not box:visible() or not (box:alpha() > 0)
+        or not root:visible() or not (root:alpha() > 0) then return end
+    local x, y = box:world_position()
+    return project_screen_box(popup_hud, panel:parent(), panel, source, x, y, box:w(), box:h())
+end
+
+-- Observe the stock desktop presenter. The native workspace, font, pages,
+-- visibility and animation clock are never changed. Coalesce its notifications
+-- until the next HUD update, after both native resolution callbacks have run.
+do
+    local module = CoreSubtitlePresenter
+    if not module and not _G.IS_VR and core and type(core._name_to_module) == "function" then
+        -- Resolve the registered class without importing another name into _G.
+        local ok, result = pcall(core._name_to_module, core, "CoreSubtitlePresenter")
+        if ok then module = result end
+    end
+    local overlay = module and module.OverlayPresenter
+    local owner
+    local region = {}
+
+    -- min_y/max_y constrain painted bounds, not empty slots in the canvas.
+    function region:place(x, y, w, h, min_y, max_y, below_first)
+        local rt, start = layout_stamp()
+        local l, t, r, b = self.l, self.t, self.r, self.b
+        if x + w > l and x < r and y + h > t and y < b and (not self.advance
+            or (y < b - self.advance and x + w > l + self.inset1 and x < r - self.inset1)
+            or (y + h > t + self.advance and x + w > l + self.inset2 and x < r - self.inset2)) then
+            local below, above = b + 3, t - 3 - h
+            if below_first and below + h <= max_y and below >= min_y then y = below
+            elseif above >= min_y and above + h <= max_y then y = above
+            elseif below + h <= max_y and below >= min_y then y = below end
+        end
+        if start then rt:_residual_record("subtitle_place", start) end
+        return y
+    end
+
+    local function line_width(label, first, last)
+        local x1, _, w1 = label:character_rect(first)
+        local x2, _, w2 = label:character_rect(last)
+        if finite_coord(x1) and finite_coord(x2) and finite_coord(w1) and finite_coord(w2) then
+            return math.max(x1 + w1, x2 + w2) - math.min(x1, x2)
+        end
+    end
+
+    -- Narrow the envelope only for two centered lines with verified breaks and
+    -- extents. A different wrap or unreadable metrics keep the full text_rect.
+    local function line_insets(label, text, w, h, scale)
+        local newline = text:find("\n", 1, true)
+        -- Only infer widths from logical endpoints for simple Latin text.
+        -- UTF-8 lead bytes >= 0xCC include combining marks, bidi scripts and
+        -- directional controls: reserve the measured page rather than guess.
+        if not newline or text:find("[\204-\255]") then return end
+        local breaks = label:line_breaks()
+        if #breaks ~= 2 or breaks[1] ~= 0 then return end
+        local mid, n = breaks[2], utf8.len(text)
+        if mid ~= utf8.len(text:sub(1, newline)) or mid < 2 or mid >= n then return end
+        local a, b = line_width(label, 0, mid - 2), line_width(label, mid, n - 1)
+        local advance = label:line_height()
+        if not a or not b or a <= 0 or b <= 0 or math.abs(math.max(a, b) - w) > 1
+            or not finite_coord(advance) or advance <= 0 or advance >= h then return end
+        return math.max(0, (w - a) * .5 - 1) * scale, math.max(0, (w - b) * .5 - 1) * scale, advance * scale
+    end
+
+    local function read_region(hud)
+        local sm = managers.subtitle
+        local p = type(sm) == "table" and rawget(sm, "__presenter")
+        if getmetatable(p) ~= overlay or _G.IS_VR then return end
+        local source, box = p.__ws, p.__subtitle_panel
+        if not alive(source) or not source:visible() or not alive(box) then return end
+        local root = source:panel()
+        if not alive(root) or box:parent() ~= root or not root:visible() or not (root:alpha() > 0)
+            or not box:visible() or not (box:alpha() > 0) then return end
+        local label = box:child("label")
+        if not alive(label) or label:parent() ~= box or not label:visible() or not (label:alpha() > 0)
+            or label:align() ~= "center" or label:vertical() ~= "bottom" then return end
+        local text = label:text()
+        if type(text) ~= "string" or text == "" then return end
+        local _, _, w, h = label:text_rect()
+        if not finite_coord(w) or not finite_coord(h) or w <= 0 or h <= 0 then return end
+        -- Anchor to the stock component. Our zero-origin combat canvas can be
+        -- destroyed and recreated between two pages without a native event.
+        local script = hud:script(PlayerBase.PLAYER_INFO_HUD_PD2)
+        if not (script and alive(script.panel)) then script = hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2) end
+        local parent = script and script.panel
+        local x, y = label:world_position()
+        local l, t, r, b = project_screen_box(hud, parent, parent, source, x + (label:w() - w) * .5, y + label:h() - h, w, h, true)
+        if not l then return end
+        local ok, inset1, inset2, advance = pcall(line_insets, label, text, w, h, (r - l) / w)
+        if not ok then inset1 = nil end
+        return l, t, r, b, parent, inset1, inset2, advance
+    end
+
+    local function refresh(hud)
+        if hud ~= owner or managers.hud ~= owner then return end
+        KH._pending_subtitle_layout = nil
+        local rt, start = layout_stamp()
+        local ok, l, t, r, b, parent, inset1, inset2, advance = pcall(read_region, hud)
+        if not ok then l = nil end
+        if (l and (KH._subtitle_bounds ~= region or region.parent ~= parent or region.l ~= l or region.t ~= t
+                or region.r ~= r or region.b ~= b or region.inset1 ~= inset1 or region.inset2 ~= inset2
+                or region.advance ~= advance)) or (not l and KH._subtitle_bounds) then
+            region.parent, region.inset1, region.inset2, region.advance = parent, inset1, inset2, advance
+            region.l, region.t, region.r, region.b = l, t, r, b
+            KH._subtitle_bounds = l and region or nil
+            local player = KH.hud and KH.hud.player
+            if player and player.sync_subtitle_condition then player:sync_subtitle_condition(true) end
+            request_feed_layout(true)
+        end
+        if start then rt:_residual_record("subtitle_layout", start) end
+    end
+
+    if not _G.IS_VR and overlay and Hooks and HUDManager and HUDManager.init_finalize and HUDManager.update
+        and type(overlay.show_text) == "function" and type(overlay._on_resolution_changed) == "function" then
+        local function changed(p)
+            local sm = managers and managers.subtitle
+            if not owner or type(sm) ~= "table" or managers.hud ~= owner or rawget(sm, "__presenter") ~= p
+                or getmetatable(p) ~= overlay then return end
+            local rt, start = layout_stamp()
+            KH._pending_subtitle_layout = refresh
+            if start then rt:_residual_record("subtitle_event", start) end
+        end
+        for _, name in ipairs({"show_text", "show", "hide", "_on_resolution_changed", "destroy"}) do
+            if type(overlay[name]) == "function" then Hooks:PostHook(overlay, name, "KH_Subtitle_" .. name, changed) end
+        end
+        Hooks:PostHook(HUDManager, "init_finalize", "KH_SubtitleStart", function(hud)
+            owner, KH._pending_subtitle_layout = hud, refresh
+        end)
+        if HUDManager.destroy then Hooks:PreHook(HUDManager, "destroy", "KH_SubtitleStop", function(hud)
+            if owner == hud then owner, KH._pending_subtitle_layout, KH._subtitle_bounds, region.parent = nil, nil, nil, nil end
+        end) end
+    end
+end
+
 function KH:render_killfeed(panel, w, h, size, alpha, radius)
     local s = self.settings
     local t = now()
@@ -557,13 +791,62 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             + (visible_count > 0 and item_h or 0)
         local preferred_top = h * 0.5 + clamp(radius * 0.55, 70, 160)
         local block_top = math.max(8, math.min(preferred_top, h - block_h - 16))
-        local medal_y = block_top + banner_h + banner_feed_gap + medal_top_gap
-        local feed_y = medal_y + medal_h + medal_feed_gap
         local feed_color = KH.HUD_ACCENT_COLOR
         local card_row_w = score_w + score_gap + feed_row_w
         local block_w = math.max(banner_w, card_row_w)
         local block_x = clamp(w * 0.5 - block_w * 0.5, 8, math.max(8, w - 8 - block_w))
         local block_center = block_x + block_w * 0.5
+        local hud = banner_active and not _G.IS_VR and managers and managers.hud
+        local suspicion = hud and hud._hud_suspicion
+        local eye_active = type(suspicion) == "table" and rawget(suspicion, "_eye_animation")
+        local eye_top, eye_bottom
+        if eye_active then
+            local rt = KH.hud and KH.hud.runtime
+            local probe = rt and rt._residual_probe
+            local start = probe and probe.active and not probe.done
+                and type(rt._residual_stamp) == "function" and type(rt._residual_record) == "function"
+                and rt:_residual_stamp()
+            local ok, top, upper, lower = pcall(top_clear_of_suspicion, suspicion, panel, h, block_x, block_top, block_w, block_h, banner_w)
+            if start then rt:_residual_record("suspicion_banner_layout", start) end
+            if ok then block_top, eye_top, eye_bottom = top or block_top, upper, lower end
+        end
+        local has_popup = popup and not _G.IS_VR and managers and popup_hud == managers.hud
+        local subtitle = KH._subtitle_bounds
+        if subtitle and subtitle.parent ~= panel:parent() then subtitle = nil end
+        if has_popup or subtitle then
+            -- Reserve only rows we draw, including their entrance animations.
+            local frame_half = math.max(banner_active and banner_w * (1 + C.BANNER_INTRO_GROWTH) * 0.5 + KH.BANNER_FRAME_EXTENSION or 0,
+                medal_card_active and base_banner_w * (1 + C.MEDAL_INTRO_GROWTH) * 0.5 or 0)
+            local left = block_center - math.max(frame_half, card_row_w * 0.5)
+            local right = block_center + math.max(frame_half, visible_count > 0 and card_row_w * 0.5 + C.KILL_SLIDE_X or 0)
+            local banner_pad = KH.BANNER_FRAME_EXTENSION + banner_h * C.BANNER_INTRO_GROWTH * 0.5
+            local medal_pad = medal_card_active and 1 + medal_h * C.MEDAL_INTRO_GROWTH * 0.5 or 0
+            local first = banner_active and -banner_pad or banner_h + banner_feed_gap + medal_top_gap - medal_pad
+            local last = visible_count > 0 and block_h or (medal_card_active and block_h + medal_pad or banner_h + banner_pad)
+            local ceiling, floor = 8, h - 8
+            if has_popup then
+                local rt, start = layout_stamp()
+                local ok, l, top, r, bottom = pcall(popup_bounds_in_feed, panel)
+                popup_shifted = false
+                if ok and l and left < r and right > l then
+                    if block_top + first < bottom and block_top + last > top then
+                        local below, above = bottom + 4 - first, top - 4 - last
+                        if below + last <= floor then block_top, popup_shifted = below, true
+                        elseif above + first >= ceiling and not eye_active then block_top, popup_shifted = above, true end
+                    end
+                    if block_top + first >= bottom then ceiling = math.max(ceiling, bottom + 4)
+                    elseif block_top + last <= top then floor = math.min(floor, top - 4) end
+                end
+                if start then rt:_residual_record("challenge_popup_layout", start) end
+            end
+            if subtitle then
+                if eye_bottom and block_top + first >= eye_bottom then ceiling = math.max(ceiling, eye_bottom)
+                elseif eye_top and block_top + last <= eye_top then floor = math.min(floor, eye_top) end
+                block_top = subtitle:place(left, block_top + first, right - left, last - first, ceiling, floor, true) - first
+            end
+        end
+        local medal_y = block_top + banner_h + banner_feed_gap + medal_top_gap
+        local feed_y = medal_y + medal_h + medal_feed_gap
         local card_row_x = block_center - card_row_w * 0.5
 
         if score_total_text then
@@ -616,7 +899,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 local intro = clamp((t - (updated_t or t)) / 0.15, 0, 1)
                 local fade_out = clamp(remaining / 0.35, 0, 1)
                 local banner_alpha = alpha * fade_out
-                local scale = 1 + (1 - intro) * 0.06
+                local scale = 1 + (1 - intro) * C.BANNER_INTRO_GROWTH
                 local bw = banner_w * scale
                 local bh = banner_h * scale
                 local bx = block_center - bw * 0.5
@@ -696,7 +979,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 local intro = clamp((t - (medal_card.started_t or t)) / 0.15, 0, 1)
                 local fade_out = clamp(remaining / 0.3, 0, 1)
                 local medal_alpha = alpha * fade_out
-                local scale = 1 + (1 - intro) * 0.05
+                local scale = 1 + (1 - intro) * C.MEDAL_INTRO_GROWTH
                 local mw = base_banner_w * scale
                 local mh = medal_h * scale
                 local mx = block_center - mw * 0.5
@@ -808,7 +1091,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             local item_alpha = alpha * (0.25 + 0.75 * life)
             if slot == visible_count then
                 item_alpha = item_alpha * scroll
-                item_x = item_x + 18 * (1 - scroll)
+                item_x = item_x + C.KILL_SLIDE_X * (1 - scroll)
             end
 
             local item_color = kill.sentry and Color.white

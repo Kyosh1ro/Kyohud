@@ -451,7 +451,7 @@ class SourcesTurretNilThenRecoveryTests(unittest.TestCase):
             WPNS:refresh(managers.hud)
             local snap1 = WPNS:get_snapshot()
             _clip1 = snap1 and snap1.slots[1].current_clip or nil
-            managers.player.current_state = function(self) return "turret" end
+            managers.player.current_state = function(self) return "player_turret" end
             WPNS:refresh(managers.hud)
             local snap2 = WPNS:get_snapshot()
             _snap2_nil = (snap2 == nil)

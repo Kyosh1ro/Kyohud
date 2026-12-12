@@ -157,12 +157,18 @@ class CrewDeckProofCostTests(unittest.TestCase):
             assert(ticks == before and reports == 1, "no timing or logging after finish")
         ''')
         g = lua.globals()
-        for phase, count in (("present", 9), ("throttled", 21), ("event", 1)):
-            with self.subTest(phase=phase):
-                name = f"crew_deck_{phase}"
-                self.assertIn(name, g._report)
-                self.assertEqual(g._phases[name].count, count)
+        for name in ("crew_card_present", "crew_card_verify"):
+            with self.subTest(phase=name):
+                self.assertIn(f"{name} 9 ", g._report)
+                self.assertEqual(g._phases[name].count, 9)
                 self.assertGreater(g._phases[name].sum, 0)
+        for phase, count in (("present", 9), ("throttled", 21), ("event", 1)):
+            for prefix in ("crew_deck", "crew_deck_collect"):
+                with self.subTest(phase=phase, prefix=prefix):
+                    name = f"{prefix}_{phase}"
+                    self.assertIn(f"{name} {count} ", g._report)
+                    self.assertEqual(g._phases[name].count, count)
+                    self.assertGreater(g._phases[name].sum, 0)
 
 
 if __name__ == "__main__":

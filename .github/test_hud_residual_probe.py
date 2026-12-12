@@ -18,6 +18,11 @@ Coverage:
 6. A throwing probe logger is contained on completion and abort paths.
 7. Foundation disabled before capture resets warmup; enabling it later starts a
    normal warmup and capture, and completion is not re-armed.
+8. General mode plus a ModPath/KYO_FRAME_QPC flag: the real runtime re-exec
+   keeps a fake CSV collector installed through capture, the throttled frame is
+   genuinely throttled (P._update_ran_now false), and finish alone opens the
+   frame-qpc CSV exactly once with the documented header and two rows backed by
+   monotonic integer QPC values, then performs no later QPC read or write.
 
 The fixture is the real local H5 runtime stack from
 test_hud_local_h5_lifecycle._local_runtime. The runtime chunk is re-executed in
@@ -72,6 +77,93 @@ SENTINEL_RESTORE = r'''
     io.open = _real_io_open
     io.close = _real_io_close
     RequiredScript = _saved_required_script
+'''
+
+FRAME_QPC_CSV_HEADER = ("qpc_hz,start_qpc,end_qpc,game_t,runtime_ms,player_ms,"
+                        "harmony_ms,player_verify_ms,damage_feedback_verify_ms,"
+                        "perk_owned_verify_ms,perk_native_txn_ms,"
+                        "harmony_duplicates_ms,combat_draw_ms,mission_feed_ms")
+
+FRAME_QPC_RUNTIME_INSTALL = r'''
+    SavePath = "kyohud_fake_save/"
+    _csv_real_open = io.open
+    _csv_real_close = io.close
+    _csv_opens = 0
+    _csv_closes = 0
+    _csv_parts = {}
+    _csv_handle = nil
+    _qpc_flag_opens = 0
+    _qpc_flag_closes = 0
+    _qpc_flag_handle = nil
+    io.open = function(path, mode)
+        if path == SavePath .. "kyohud-frame-qpc.csv" then
+            _csv_opens = _csv_opens + 1
+            local handle = {
+                write = function(self, part)
+                    _csv_parts[#_csv_parts + 1] = tostring(part)
+                    return self
+                end,
+                close = function(self)
+                    _csv_closes = _csv_closes + 1
+                    return true
+                end,
+            }
+            _csv_handle = handle
+            return handle
+        end
+        if path == ModPath .. "KYO_FRAME_QPC" then
+            _qpc_flag_opens = _qpc_flag_opens + 1
+            local handle = {
+                read = function(self) return "1" end,
+                close = function(self) return true end,
+            }
+            _qpc_flag_handle = handle
+            return handle
+        end
+        return _csv_real_open(path, mode)
+    end
+    io.close = function(handle)
+        if handle ~= nil and handle == _qpc_flag_handle then
+            _qpc_flag_closes = _qpc_flag_closes + 1
+            return true
+        end
+        if handle ~= nil and handle == _csv_handle then
+            _csv_closes = _csv_closes + 1
+            return true
+        end
+        return _csv_real_close(handle)
+    end
+    _qpc_calls = 0
+    _qpc_next = 100000000001
+    package = package or {}
+    package.loaded = package.loaded or {}
+    package.loaded.ffi = {
+        os = "Windows",
+        cdef = function() end,
+        new = function(ctype)
+            if ctype ~= "int64_t[1]" then
+                error("KYO_FRAME_QPC test: unexpected ffi.new " .. tostring(ctype))
+            end
+            return {}
+        end,
+        load = function(name)
+            if name ~= "kernel32" then
+                error("KYO_FRAME_QPC test: unexpected ffi.load " .. tostring(name))
+            end
+            return {
+                QueryPerformanceFrequency = function(buf)
+                    buf[0] = 10000000
+                    return 1
+                end,
+                QueryPerformanceCounter = function(buf)
+                    _qpc_calls = _qpc_calls + 1
+                    _qpc_next = _qpc_next + 10000
+                    buf[0] = _qpc_next
+                    return 1
+                end,
+            }
+        end,
+    }
 '''
 
 INSTALL_CLOCK_AND_LOG_COUNTERS = r'''
@@ -682,6 +774,155 @@ class ResidualProbeGateTests(unittest.TestCase):
         self.assertEqual(g.later_log_count, g.finish_log_count,
                          "no log may occur after completion")
         _roots_preserved(self, lua)
+
+    def test_frame_qpc_csv_writes_two_rows_once_at_finish(self):
+        """General mode plus KYO_FRAME_QPC: one CSV at finish, two QPC-backed rows.
+
+        The real runtime chunk is re-executed over the general sentinel with a
+        fake ModPath/KYO_FRAME_QPC flag, a fake SavePath and a persistent fake
+        CSV collector for SavePath .. "kyohud-frame-qpc.csv"; package.loaded.ffi
+        is stubbed so a production require gets deterministic Windows ffi
+        (QPC starts above 1e11, +10000 per call, QPF 10000000). No capture state
+        is forced: warmup t=10 arms at t=15, the t=15.01 frame is genuinely
+        throttled (P._update_ran_now false), t=35.1 finishes the 20s capture and
+        t=36 must stay silent.
+        """
+        lua = _local_runtime()
+        lua.execute(FRAME_QPC_RUNTIME_INSTALL)
+        _rearm_with_sentinel(lua)
+        lua.execute(r'''
+            local RT = kyohud.hud.runtime
+            local mgr = managers.hud
+            local p = RT._residual_probe
+            general_mode = p ~= nil and p.mode == nil
+            local ok, err = pcall(function()
+                RT:update(mgr, 10, .05)
+                RT:update(mgr, 15, .05)
+                RT:update(mgr, 15.01, .05)
+            end)
+            drive_ok = ok
+            drive_err = tostring(err or "")
+            armed_after_warmup = p ~= nil and p.active == true
+            throttled_at_1501 = P._update_ran_now == false
+            csv_opens_before_finish = _csv_opens
+            csv_closes_before_finish = _csv_closes
+            csv_parts_before_finish = #_csv_parts
+            local finish_ok, finish_err = pcall(function()
+                RT:update(mgr, 35.1, .05)
+            end)
+            finish_update_ok = finish_ok
+            finish_update_err = tostring(finish_err or "")
+            capture_done = p ~= nil and p.done == true
+            csv_opens_after_finish = _csv_opens
+            csv_closes_after_finish = _csv_closes
+            csv_parts_after_finish = #_csv_parts
+            qpc_calls_after_finish = _qpc_calls
+            local later_ok, later_err = pcall(function()
+                RT:update(mgr, 36, .05)
+            end)
+            later_update_ok = later_ok
+            later_update_err = tostring(later_err or "")
+            csv_opens_after_later = _csv_opens
+            csv_closes_after_later = _csv_closes
+            csv_parts_after_later = #_csv_parts
+            qpc_calls_after_later = _qpc_calls
+
+            _csv_content = table.concat(_csv_parts)
+            local lines = {}
+            for line in _csv_content:gmatch("[^\r\n]+") do
+                lines[#lines + 1] = line
+            end
+            csv_line_count = #lines
+            csv_header_line = lines[1] or ""
+            csv_row1 = lines[2] or ""
+            csv_row2 = lines[3] or ""
+            local function split_fields(row)
+                local parts = {}
+                if type(row) == "string" then
+                    for field in row:gmatch("[^,]+") do
+                        parts[#parts + 1] = field
+                    end
+                end
+                return parts
+            end
+            csv_f1 = split_fields(csv_row1)
+            csv_f2 = split_fields(csv_row2)
+            csv_field_count_ok = #csv_f1 == 14 and #csv_f2 == 14
+            csv_hz_ok = csv_f1[1] == "10000000" and csv_f2[1] == "10000000"
+            local function integer_text(value)
+                return type(value) == "string" and value:match("^%-?%d+$") ~= nil
+            end
+            csv_ints_ok = integer_text(csv_f1[2]) and integer_text(csv_f1[3])
+                and integer_text(csv_f2[2]) and integer_text(csv_f2[3])
+            local q1_start, q1_end = tonumber(csv_f1[2]), tonumber(csv_f1[3])
+            local q2_start, q2_end = tonumber(csv_f2[2]), tonumber(csv_f2[3])
+            csv_monotonic_ok = q1_start ~= nil and q1_end ~= nil
+                and q2_start ~= nil and q2_end ~= nil
+                and q1_start <= q1_end and q2_start >= q1_end
+                and q2_end >= q2_start
+            csv_runtime_ok = csv_monotonic_ok
+            if csv_runtime_ok then
+                local exp1 = (q1_end - q1_start) / 10000000 * 1000
+                local exp2 = (q2_end - q2_start) / 10000000 * 1000
+                local ms1, ms2 = tonumber(csv_f1[5]), tonumber(csv_f2[5])
+                if ms1 == nil or math.abs(ms1 - exp1) > 0.05
+                    or ms2 == nil or math.abs(ms2 - exp2) > 0.05 then
+                    csv_runtime_ok = false
+                end
+            end
+        ''')
+        g = lua.globals()
+        self.assertIs(g.general_mode, True,
+                      "the armed sentinel must run in general mode")
+        self.assertIs(g.drive_ok, True,
+                      f"warmup and throttled frames must run: {g.drive_err}")
+        self.assertIs(g.armed_after_warmup, True,
+                      "5 game seconds of warmup must arm the capture")
+        self.assertIs(g.throttled_at_1501, True,
+                      "t=15.01 must be a genuinely throttled frame "
+                      "(P._update_ran_now false)")
+        self.assertEqual(int(g.csv_opens_before_finish), 0,
+                         "no CSV open may occur before finish")
+        self.assertEqual(int(g.csv_closes_before_finish), 0,
+                         "no CSV close may occur before finish")
+        self.assertEqual(int(g.csv_parts_before_finish), 0,
+                         "no CSV part may be written before finish")
+        self.assertIs(g.finish_update_ok, True,
+                      f"the finish frame must run: {g.finish_update_err}")
+        self.assertIs(g.capture_done, True,
+                      "20 game seconds of capture must finish the probe")
+        self.assertEqual(int(g.csv_opens_after_finish), 1,
+                         "the CSV must be opened exactly once at finish")
+        self.assertEqual(int(g.csv_closes_after_finish), 1,
+                         "the CSV handle must be closed exactly once")
+        self.assertIs(g.later_update_ok, True,
+                      f"the later frame must run: {g.later_update_err}")
+        self.assertEqual(int(g.csv_opens_after_later), 1,
+                         "no CSV open may occur after finish")
+        self.assertEqual(int(g.csv_closes_after_later), 1,
+                         "no CSV close may occur after finish")
+        self.assertEqual(int(g.csv_parts_after_later),
+                         int(g.csv_parts_after_finish),
+                         "no CSV part may be written after finish")
+        self.assertEqual(int(g.qpc_calls_after_later),
+                         int(g.qpc_calls_after_finish),
+                         "no diagnostic QPC read may occur after finish")
+        self.assertEqual(str(g.csv_header_line), FRAME_QPC_CSV_HEADER,
+                         "the CSV header must be exact")
+        self.assertEqual(int(g.csv_line_count), 3,
+                         "the CSV must hold the header plus two rows")
+        self.assertTrue(str(g.csv_row1), "row 1 must be nonempty")
+        self.assertTrue(str(g.csv_row2), "row 2 must be nonempty")
+        self.assertIs(g.csv_field_count_ok, True,
+                      "each row must carry all 14 documented columns")
+        self.assertIs(g.csv_hz_ok, True,
+                      "each row must report the stubbed 10000000 Hz")
+        self.assertIs(g.csv_ints_ok, True,
+                      "raw QPC values must retain integers")
+        self.assertIs(g.csv_monotonic_ok, True,
+                      "raw QPC values must stay monotonic across rows")
+        self.assertIs(g.csv_runtime_ok, True,
+                      "runtime_ms must agree with the QPC span")
 
 
 if __name__ == "__main__":

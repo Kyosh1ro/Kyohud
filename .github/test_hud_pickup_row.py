@@ -13,7 +13,8 @@ HUDTeammate = {}
 function HUDTeammate:layout_special_equipments()
     local w=self._panel:w(); local cols=math.floor(w/32)
     for i,box in ipairs(self._special_equipment) do
-        box:set_position(w-32*((i-1)%cols+1),-32*math.floor((i-1)/cols))
+        local col=(i-1)%cols
+        box:set_position(self._main_player and w-32*(col+1) or 48+32*col,-32*math.floor((i-1)/cols))
     end
 end
 function HUDTeammate:add_special_equipment(d)
@@ -39,6 +40,7 @@ end
 function HUDTeammate:remove_panel()
     self._panel:set_visible(false)
     while self._special_equipment[1] do self._panel:remove(table.remove(self._special_equipment)) end
+    self._peer_id,self._ai=nil,nil
 end
 function HUDTeammate:clear_special_equipment() self:remove_panel(); self._panel:set_visible(true) end
 ]], '@lib/managers/hud/hudteammate.lua'))()
@@ -55,6 +57,143 @@ function item(id) return (row() and row():child(id)) or slot._panel:child(id) en
 function ypos(o) local y=0; while o~=panel_double do y=y+o:y(); o=o:parent() end; return y end
 function HUDManager:destroy() self.destroys=(self.destroys or 0)+1 end
 '''
+
+
+REMOTE = r'''
+-- Client #3, host #1 in native slot 3 but on the second owned card.
+local Peer=getmetatable(me)
+me,remote=Peer:new(3,'Client',10,0,nil),Peer:new(1,'Host',20,0,nil)
+session=getmetatable(session):new(me); managers.network._session=session
+session:_register_peer(me); session:_register_peer(remote)
+local ch=managers.criminals:characters(); ch[1].peer_id=3
+ch[2].peer_id,ch[2].data.panel_id=1,3; ch[3].data.panel_id=2; ch[4].taken=false
+mate._ai,mate._peer_id=true,nil
+host_slot=mgr._teammate_panels[3]; host_slot._ai,host_slot._peer_id=false,1
+mgr._hud.teammate_panels_data[1].taken=false
+Network={is_server=function() return false end, is_client=function() return true end}
+pm._global.synced_equipment_possession={}
+function pm:get_synced_equipment_possession(id) return self._global.synced_equipment_possession[id] end
+function pm:set_synced_equipment_possession(id,key,n)
+    local inv=self._global.synced_equipment_possession
+    inv[id]=inv[id] or {}; local prev=inv[id][key]; inv[id][key]=n or 1
+    local data=managers.criminals:character_data_by_peer_id(id)
+    if data and data.panel_id then
+        if prev then mgr._teammate_panels[data.panel_id]:set_special_equipment_amount(key,n)
+        else add_item(key,n,data.panel_id) end
+    end
+end
+function pm:remove_equipment_possession(id,key)
+    self:get_synced_equipment_possession(id)[key]=nil
+    mgr:remove_teammate_special_equipment(managers.criminals:character_data_by_peer_id(id).panel_id,key)
+end
+function peer_row(index) return C._root:child('kyohud_mission_pickups_'..(index or 3)) end
+function xpos(o) local x=0; while o~=panel_double do x=x+o:x(); o=o:parent() end; return x end
+'''
+
+
+class CrewPickupRowTests(unittest.TestCase):
+    def test_client_anchors_mission_items_to_the_actual_host_card(self):
+        lua = runtime(before_hooks=STOCK + REMOTE)
+        lua.execute('''
+            local card=C._cards[2]; assert(card._name_text:text()=='Host')
+            local y=ypos(card._backdrop); local x=xpos(card._backdrop)
+            assert(x~=xpos(host_slot._panel)+48)
+            pm:set_synced_equipment_possession(1,'key',1)
+            pm:set_synced_equipment_possession(1,'saw',2); frame(1.06)
+            local row=assert(peer_row(), 'missing owned host pickup row')
+            local key,saw=assert(row:child('key')),assert(row:child('saw'))
+            assert(not host_slot._panel:child('key') and #host_slot._special_equipment==0)
+            assert(row:visible() and key:visible() and key:child('bitmap'):visible())
+            assert(xpos(key)==x and xpos(saw)==x+32 and ypos(key)+32<y and row:y()>=0)
+            pm:set_synced_equipment_possession(1,'saw',4)
+            pm:remove_equipment_possession(1,'key'); pm:set_synced_carry(remote,'gold',2)
+            mgr:set_teammate_condition(3,'mugshot_downed','DOWN'); frame(1.12)
+            assert(card._state_bg:visible() and badge_text(card.root)=='Or · $400')
+            assert(not row:child('key') and saw==row:child('saw') and xpos(saw)==x)
+            assert(saw:child('amount'):text()=='4' and saw:child('amount'):visible())
+            assert(ypos(saw)+32<ypos(card._state_bg) and row:y()>=0 and ypos(card._backdrop)==y)
+            local bounds=C:get_buff_exclusions(panel_double)
+            assert(bounds[2].y<=ypos(saw) and bounds.band.y<=ypos(saw))
+            pm:remove_equipment_possession(1,'saw'); frame(1.18)
+            assert(not peer_row() and not host_slot._panel:child('saw') and ypos(card._backdrop)==y)
+        ''')
+
+    def test_dropin_replay_precedes_panel_id_and_does_not_follow_the_previous_slot(self):
+        replay = STOCK + REMOTE + '''
+            local add=HUDManager.add_teammate_panel
+            function HUDManager:add_teammate_panel(name, nick, ai, id)
+                local s=add(self,name,nick,ai,id)
+                for k,n in pairs(pm:get_synced_equipment_possession(id) or {}) do add_item(k,n,s) end
+                return s
+            end
+        '''
+        lua = runtime(before_hooks=replay)
+        lua.execute('''
+            local guest=getmetatable(me):new(4,'Guest',9,0,nil); session:_register_peer(guest)
+            local ch=managers.criminals:characters()[4]
+            ch.taken,ch.peer_id,ch.data.ai,ch.data.panel_id=true,4,false,nil
+            pm:set_synced_equipment_possession(4,'key',2)
+            ch.data.panel_id=mgr:add_teammate_panel(ch.name,guest:name(),false,4)
+            assert(ch.data.panel_id==1); frame(1.01); frame(1.06)
+            local item=assert(peer_row(1),'missing replay'):child('key')
+            assert(C._cards[3]._name_text:text()=='Guest' and xpos(item)==xpos(C._cards[3]._backdrop))
+            local native=mgr._teammate_panels[1]; assert(#native._special_equipment==0)
+            session:_register_peer(getmetatable(me):new(4,'New peer',10,0,nil)); frame(1.12)
+            assert(not peer_row(1) and not native._panel:child('key'))
+        ''')
+
+    def test_resize_rebuild_disable_and_foreign_writer(self):
+        lua = runtime(before_hooks=STOCK + REMOTE)
+        lua.execute('''
+            pm:set_synced_equipment_possession(1,'key',1); frame(1.06)
+            local old=assert(peer_row()); panel_double:set_shape(0,0,1280,720); mgr:resolution_changed(); frame(1.60)
+            assert(xpos(peer_row():child('key'))==xpos(C._cards[2]._backdrop))
+            mgr:_setup_player_info_hud_pd2(); frame(1.67)
+            assert(peer_row()~=old and peer_row():child('key') and #host_slot._special_equipment==0)
+            kyohud.settings.enable_crew=false; R:refresh_settings(mgr); R:refresh_settings(mgr)
+            assert(#host_slot._special_equipment==1 and host_slot._panel:child('key'):x()==48)
+        ''')
+        lua = runtime(before_hooks=STOCK + REMOTE + 'host_slot._custom_player_panel=host_slot._panel')
+        lua.execute("pm:set_synced_equipment_possession(1,'key',1); frame(1.06); assert(not peer_row() and host_slot._panel:child('key'))")
+
+    def test_remove_panel_forgets_the_row_after_native_identity_is_cleared(self):
+        lua = runtime(before_hooks=STOCK + REMOTE)
+        lua.execute('''
+            pm:set_synced_equipment_possession(1,'key',1); frame(1.06)
+            assert(peer_row():child('key') and not host_slot._panel:child('key'))
+            host_slot:remove_panel()
+            assert(host_slot._peer_id==nil and not host_slot._panel:visible())
+            assert(not peer_row() and not C._pickup_rows, 'retired crew row still attached')
+            assert(not host_slot._panel:child('key') and pm:get_synced_equipment_possession(1).key==1)
+        ''')
+
+    def test_lost_owned_row_returns_once_to_the_same_native_inventory(self):
+        lua = runtime(before_hooks=STOCK + REMOTE)
+        lua.execute('''
+            pm:set_synced_equipment_possession(1,'key',2); frame(1.06)
+            local row=assert(peer_row()); assert(row:child('key') and #host_slot._special_equipment==0)
+            C._root:remove(row); frame(1.12); frame(1.61)
+            assert(not peer_row() and #host_slot._special_equipment==1, 'lost icon not restored')
+            assert(host_slot._panel:child('key'):child('amount'):text()=='2')
+            pm:remove_equipment_possession(1,'key'); assert(#host_slot._special_equipment==0)
+        ''')
+
+    def test_remote_probe_skips_throttled_frames_and_preserves_idle_widgets(self):
+        lua = runtime(before_hooks=STOCK + REMOTE)
+        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
+        lua.execute("pm:set_synced_equipment_possession(1,'key',1); frame(1.06); assert(clock_reads==0)")
+        _rearm_with_sentinel(lua)
+        lua.execute('''
+            frame(2); frame(7); pm:set_synced_equipment_possession(1,'saw',1); frame(7.06)
+            local box=assert(peer_row()):child('saw'); local reads,orig=0,box.y
+            function box:y() reads=reads+1; return orig(self) end
+            for i=1,20 do R:update(mgr,7.06+i*.002,.002) end; frame(7.20)
+            assert(reads==0 and box==peer_row():child('saw'))
+            pm:remove_equipment_possession(1,'saw'); frame(7.26); frame(27.1)
+        ''')
+        report = lua.eval("table.concat(log_texts,'\\n')")
+        self.assertIn('; crew_pickup_event 2 ', report)
+        self.assertRegex(report, r'; crew_pickup_layout [1-9]\d* ')
 
 
 class MissionPickupRowTests(unittest.TestCase):

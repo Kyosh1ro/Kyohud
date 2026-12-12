@@ -295,6 +295,24 @@ local PLAYER_FONT = "fonts/font_medium_mf"
 local VERIFY_LAYOUT_TOKEN = {}
 local retained_verify_layout = nil
 
+-- Move only the owned condition line within the unused space above the loadout.
+-- Its chosen position is part of the ordinary geometry proof, not an exemption.
+function P:sync_subtitle_condition(apply)
+    local lc = self._layout_cache
+    if not lc then return end
+    local region, y = kyohud._subtitle_bounds, 0
+    if region and panel_alive(self._parent_panel) then
+        local status, parent = safe_call(self._parent_panel, "parent")
+        if status == CALL_OK and parent == region.parent then
+            local e = lc.w / (REF_W + DOWNS_RESERVE)
+            y = region:place(lc.x + DOWNS_RESERVE*e, lc.y, REF_W*e, 22*e, lc.y, lc.y + 84*e, true) - lc.y
+        end
+    end
+    if y == (lc.condition_y or 0) then return end
+    lc.condition_y = y
+    if apply and panel_alive(self._condition_text) then safe_call(self._condition_text, "set_y", y) end
+end
+
 function P:_desired_layout(purpose)
     local lc = self._layout_cache
     if not lc then return nil end
@@ -311,7 +329,8 @@ function P:_desired_layout(purpose)
     if purpose == VERIFY_LAYOUT_TOKEN and retained_verify_layout then
         local rr = retained_verify_layout.root
         local rdt = retained_verify_layout.downs_text
-        if rr.x == lc.x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h then
+        if rr.x == lc.x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h
+            and retained_verify_layout.condition_text.y == (lc.condition_y or 0) then
             return retained_verify_layout
         end
     end
@@ -324,7 +343,7 @@ function P:_desired_layout(purpose)
         downs_label = { x = 42*e, y = text_y, w = 32*e, h = text_h },
         downs_icon = { x = 24*e, y = 192*e+16*ge-8*e, w = 16*e, h = 16*e },
         downs_text = { x = 42*e, y = text_y, w = 32*e, h = text_h },
-        condition_text = { x = DOWNS_RESERVE*e, y = 0, w = gauge_w, h = 22 * e },
+        condition_text = { x = DOWNS_RESERVE*e, y = lc.condition_y or 0, w = gauge_w, h = 22 * e },
         font = PLAYER_FONT,
 
         downs_label_fs = 24*ge,
@@ -337,6 +356,7 @@ end
 
 function P:_apply_layout()
     if not self._root or not panel_alive(self._root) then return end
+    self:sync_subtitle_condition(false)
     local dl = self:_desired_layout()
     if not dl then return end
     -- Retain the localized label primitive hidden for lifecycle compatibility.

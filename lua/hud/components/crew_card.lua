@@ -16,7 +16,10 @@ local HP_LO = Color(0.9, 0.2, 0.2)
 local ARMOR_CLR = Color(0.4, 0.6, 0.9)
 local WARN = Color(1, 0.85, 0.2)
 local BAR_BG = Color(0.15, 0.15, 0.15)
+local BACKDROP = Color(0.02, 0.025, 0.03)
 local HP_TRACK_SHADE = 0.25
+local CREW_RED = Color(1, 111 / 255, 101 / 255)
+local CREW_RED_TRACK = Color(103 / 255, 42 / 255, 42 / 255)
 local RANK_CLR = Color(166 / 255, 171 / 255, 177 / 255)
 local FIXED_BLUE = Color(0.35, 0.70, 0.95)
 local INTERACT_FILL = Color(1, 0.60, 0.10)
@@ -56,6 +59,17 @@ local DECK_PRIM_KEYS = {
     "_deck_damage_left", "_deck_damage_right",
 }
 
+local NORMALIZE_ALPHA_KEYS = {
+    "_name_text", "_peer_dot", "_rank_text",
+    "_hp_bg", "_health_fill", "_health_text",
+    "_ar_bg", "_armor_fill", "_armor_text", "_weapon_text",
+    "_reserve_text", "_inactive_ammo_text",
+    "_equipment_text", "_cables_text", "_projectile_text",
+    "_deployable_icon", "_cables_icon", "_projectile_icon",
+    "_interaction_text", "_status_text",
+    "_downs_icon", "_downs_text", "_downs_label",
+}
+
 local RH = {0.20, 0.17, 0.16, 0.17, 0.15, 0.15}
 
 local function finite(v)
@@ -79,6 +93,12 @@ local function shape(p, x, y, w, h)
     if p:x() ~= x or p:y() ~= y or p:w() ~= w or p:h() ~= h then
         p:set_shape(x, y, w, h)
     end
+end
+
+-- Font is immutable in the constructor. Do not call Diesel's font()/set_font()
+-- bindings here, including for readback.
+local function normalize_alpha(p)
+    p:set_alpha(1)
 end
 
 local function remove_owned(parent, root)
@@ -220,33 +240,6 @@ local function fmt_ammo_value(v)
     return "---"
 end
 
-local function fmt_equipment(actor)
-    local eq = actor.equipment
-    if not eq then return "--", "", "--" end
-    local dep = eq.deployable
-    local eq_str = "--"
-    local dep_suffix
-    if dep then
-        dep_suffix = " x" .. (finite(dep.amount) and dep.amount >= 0 and math.floor(dep.amount) or "--")
-        eq_str = (dep.name_id and localized(dep.name_id) or dep.id or "?") .. dep_suffix
-    end
-    local cb = eq.cable_ties
-    local cb_str = ""
-    if cb and finite(cb.amount) and cb.amount >= 0 then
-        cb_str = "x" .. math.floor(cb.amount)
-    elseif cb and cb.amount == -1 then
-        cb_str = "\226\136\158"
-    end
-    local pj = eq.projectile
-    local pj_str = "--"
-    local pj_suffix
-    if pj and finite(pj.amount) and pj.amount >= 0 then
-        pj_str = (pj.kind or "?") .. " charge" .. math.floor(pj.amount)
-        pj_suffix = " charge" .. math.floor(pj.amount)
-    end
-    return eq_str, cb_str, pj_str, dep_suffix, pj_suffix
-end
-
 local _icon_cache = {}
 
 local function resolve_icon(icon_id)
@@ -312,6 +305,39 @@ local function fmt_qty_cb(amount)
     return ""
 end
 
+local function fmt_equipment(actor, di_actual, cb_actual, pj_actual)
+    local eq = actor.equipment
+    if not eq then return "--", "", "--" end
+    local dep = eq.deployable
+    local eq_str = "--"
+    local dep_suffix
+    if di_actual then
+        eq_str = fmt_qty(dep and dep.amount)
+    elseif dep then
+        dep_suffix = " x" .. fmt_qty(dep.amount)
+        eq_str = (dep.name_id and localized(dep.name_id) or dep.id or "?") .. dep_suffix
+    end
+    local cb = eq.cable_ties
+    local cb_str = ""
+    if cb_actual then
+        cb_str = fmt_qty_cb(cb and cb.amount)
+    elseif cb and finite(cb.amount) and cb.amount >= 0 then
+        cb_str = "x" .. math.floor(cb.amount)
+    elseif cb and cb.amount == -1 then
+        cb_str = "\226\136\158"
+    end
+    local pj = eq.projectile
+    local pj_str = "--"
+    local pj_suffix
+    if pj and pj_actual then
+        pj_str = fmt_qty(pj.amount)
+    elseif pj and finite(pj.amount) and pj.amount >= 0 then
+        pj_suffix = " charge" .. math.floor(pj.amount)
+        pj_str = (pj.kind or "?") .. pj_suffix
+    end
+    return eq_str, cb_str, pj_str, dep_suffix, pj_suffix
+end
+
 local function fmt_interaction(actor, t)
     local inter = actor.interaction
     if not inter then return "", nil end
@@ -345,34 +371,84 @@ local function fmt_status(actor)
     return ""
 end
 
-local function get_name_color(actor)
+local function peer_palette(card, actor)
     local c = actor.color
+    local r, g, b = 1, 1, 1
     if type(c) == "table" and finite(c.r) and finite(c.g) and finite(c.b) then
-        return Color(c.r, c.g, c.b)
+        r, g, b = c.r, c.g, c.b
     end
-    return WHITE
+    -- Match the stock brown swatch, not a peer number or an arbitrary custom red.
+    if not actor.ai and math.abs(r * 255 - 178) < .5 and math.abs(g * 255 - 104) < .5
+        and math.abs(b * 255 - 89) < .5 then return CREW_RED, CREW_RED_TRACK end
+    local palette = card._palette
+    if not palette or palette.r ~= r or palette.g ~= g or palette.b ~= b then
+        palette = {r=r, g=g, b=b, ink=Color(r, g, b),
+            track=Color(r * HP_TRACK_SHADE, g * HP_TRACK_SHADE, b * HP_TRACK_SHADE)}
+        card._palette = palette
+    end
+    return palette.ink, palette.track
 end
 
 local function store_color(c)
     return {r = c and c.r or 0, g = c and c.g or 0, b = c and c.b or 0}
 end
 
+local function read_texture_name(p) return p:texture_name() end
+local function read_id_key(id) return id:key() end
+
 local function _obs_tex_key(bm)
-    local tn
-    pcall(function() tn = bm:texture_name() end)
-    if tn == nil then return nil end
+    local ok, tn = pcall(read_texture_name, bm)
+    if not ok or tn == nil then return nil end
     if type(tn) == "string" then return tn end
-    local k
-    pcall(function() k = tn:key() end)
-    return k
+    local got_key, k = pcall(read_id_key, tn)
+    return got_key and k or nil
+end
+
+-- Paths come from the resolved HUD resources. Only the expected identifier
+-- is stable: always read the bitmap itself when verifying a binding.
+local _expected_key_cache = {}
+
+local function _expected_tex_key(path)
+    if type(path) ~= "string" or path == "" then return nil end
+    local cached = _expected_key_cache[path]
+    if cached ~= nil then return cached end
+    local key = nil
+    pcall(function()
+        local expected = Idstring(path)
+        if type(expected) == "string" then return end
+        key = expected:key()
+    end)
+    if key then
+        _expected_key_cache[path] = key
+    end
+    return key or nil
 end
 
 local function _des_tex_key(res)
     if not res or not res.ok then return nil end
-    local k
-    pcall(function() k = Idstring(res.texture):key() end)
+    local k = _expected_tex_key(res.texture)
     if k then return k end
     return res.texture
+end
+
+local function _tex_matches(p, expected)
+    if type(expected) ~= "string" then return false end
+    local ok, tn = pcall(read_texture_name, p)
+    if not ok then return false end
+    if type(tn) == "string" then return tn == expected end
+    if tn == nil then return false end
+    local got_key, actual = pcall(read_id_key, tn)
+    if not got_key or not actual then return false end
+    local expected_key = _expected_tex_key(expected)
+    if expected_key == nil then return false end
+    return actual == expected_key
+end
+
+local function set_icon_visible(bm, wanted)
+    if bm:visible() ~= wanted then
+        bm:set_visible(wanted)
+        if bm:visible() ~= wanted then error("icon visibility no-op") end
+    end
 end
 
 local function _bind_icon(self, bm, cfield, res, want)
@@ -396,6 +472,9 @@ local function _bind_icon(self, bm, cfield, res, want)
         end
     end
     if needs_bind then
+        -- Keep a verified, unchanged bitmap visible. Hide and read back
+        -- only the bitmap that is about to receive a texture or atlas crop.
+        set_icon_visible(bm, false)
         local ok = pcall(function()
             bm:set_image(res.texture, res.rect[1], res.rect[2], res.rect[3], res.rect[4])
         end)
@@ -1024,8 +1103,47 @@ function CC._render_and_verify_deck(card)
     return type(card.verify_deck) == "function" and card:verify_deck() == true
 end
 
+-- Reuse only the card's rectangle storage. Colors, optional textures and
+-- the receipt itself belong to one presentation; verify() still reads live UI.
+local function expect_rect(exp, key, x, y, w, h)
+    local box = exp._rects[key]
+    if not box then box = {}; exp._rects[key] = box end
+    box.x, box.y, box.w, box.h = x, y, w, h
+    exp[key] = box
+end
+
+local function write_color(widget, color)
+    widget:set_color(color)
+end
+
+local function stroke(exp, key, widget, active, x, y, w, h)
+    if not active then x, y, w, h = 0, 0, 0, 0 end
+    shape(widget, x, y, w, h)
+    widget:set_visible(active)
+    if active then widget:set_color(STROKE_CLR) end
+    widget:set_alpha(active and STROKE_ALPHA or 1)
+    expect_rect(exp, key, x, y, w, h)
+end
+
+local function downed_border(card, exp, active, e, y, w, h)
+    local sw = STROKE_W_E * e
+    stroke(exp, "down_top_geo", card._down_top, active, 0, y, w, sw)
+    stroke(exp, "down_bottom_geo", card._down_bottom, active, 0, y + h - sw, w, sw)
+    stroke(exp, "down_left_geo", card._down_left, active, 0, y, sw, h)
+    stroke(exp, "down_right_geo", card._down_right, active, w - sw, y, sw, h)
+    local rgb = active and store_color(STROKE_CLR) or nil
+    local alpha = active and STROKE_ALPHA or 1
+    exp.down_top_visible, exp.down_top_color, exp.down_top_alpha = active, rgb, alpha
+    exp.down_bottom_visible, exp.down_bottom_color, exp.down_bottom_alpha = active, rgb, alpha
+    exp.down_left_visible, exp.down_left_color, exp.down_left_alpha = active, rgb, alpha
+    exp.down_right_visible, exp.down_right_color, exp.down_right_alpha = active, rgb, alpha
+end
+
 function Card:update(actor, t)
     actor = actor or {}
+    self._rects = self._rects or {}
+    local exp = {_rects = self._rects}
+    self._exp = nil -- no previous/partial receipt during painting or after failure
     if not self._geo then
         pcall(function() self.root:set_visible(false) end)
         return false
@@ -1062,19 +1180,18 @@ function Card:update(actor, t)
     local left_w = (w - 12 * e) * 0.52
     local right_x = left_w + 12 * e
     local right_w = w - right_x
-    local exp = {}
 
     local ok = pcall(function()
         shape(self.root, g.x, g.y - body_offset, w, g.h + body_offset)
         if self.root:visible() ~= true then self.root:set_visible(true) end
         if self.root:alpha() ~= 1 then self.root:set_alpha(1) end
-        exp.root = {x = g.x, y = g.y - body_offset, w = w, h = g.h + body_offset}
+        expect_rect(exp, "root", g.x, g.y - body_offset, w, g.h + body_offset)
 
         local r0 = rows[1]
         local name_str = fmt_name(actor)
         local rank_str = fmt_rank_level(actor)
 
-        local peer_clr = get_name_color(actor)
+        local peer_clr, peer_track = peer_palette(self, actor)
 
         local dot_size = 10 * (w / 280)
         local dot_x = 2
@@ -1092,8 +1209,8 @@ function Card:update(actor, t)
         shape(self._rank_text, rank_x, rank_y, rank_w, r0.h)
         self._rank_text:set_visible(not_bot)
         exp.rank_text_visible = not_bot
-        pcall(function() self._rank_text:set_color(RANK_CLR) end)
-        exp.rank_text_geo = {x = rank_x, y = rank_y, w = rank_w, h = r0.h}
+        pcall(write_color, self._rank_text, RANK_CLR)
+        expect_rect(exp, "rank_text_geo", rank_x, rank_y, rank_w, r0.h)
         exp.rank_text = {text = rank_str, fsize = rank_sz}
         exp.rank_text_color = store_color(RANK_CLR)
 
@@ -1110,10 +1227,10 @@ function Card:update(actor, t)
         end
         shape(self._name_text, name_x, r0.y, name_w, r0.h)
         self._name_text:set_visible(true)
-        exp.name_text_geo = {x = name_x, y = r0.y, w = name_w, h = r0.h}
+        expect_rect(exp, "name_text_geo", name_x, r0.y, name_w, r0.h)
         exp.name_text = self:_fit(self._name_text, "nm", name_str, 20 * e, true)
         local name_clr = is_bot and FIXED_BLUE or peer_clr
-        pcall(function() self._name_text:set_color(name_clr) end)
+        pcall(write_color, self._name_text, name_clr)
         exp.name_color = store_color(name_clr)
 
         local nm_tr_x, nm_tr_y, nm_tr_w, nm_tr_h = self._name_text:text_rect()
@@ -1123,8 +1240,8 @@ function Card:update(actor, t)
         shape(self._peer_dot, dot_x, dot_y, dot_size, dot_size)
         self._peer_dot:set_visible(not_bot)
         exp.peer_dot_visible = not_bot
-        pcall(function() self._peer_dot:set_color(peer_clr) end)
-        exp.peer_dot_geo = {x = dot_x, y = dot_y, w = dot_size, h = dot_size}
+        pcall(write_color, self._peer_dot, peer_clr)
+        expect_rect(exp, "peer_dot_geo", dot_x, dot_y, dot_size, dot_size)
         exp.peer_dot_color = store_color(peer_clr)
 
         local r1 = rows[2]
@@ -1201,15 +1318,14 @@ function Card:update(actor, t)
         end
 
         local ar_fill_clr = is_bot and ARMOR_CLR or WHITE
-        pcall(function() self._ar_bg:set_color(BAR_BG) end)
+        pcall(write_color, self._ar_bg, BAR_BG)
         shape(self._ar_bg, ar_bg_x, ar_bg_y, ar_bg_w, ar_bg_h)
         self._ar_bg:set_visible(armor_visible)
-        pcall(function() self._armor_fill:set_color(ar_fill_clr) end)
+        pcall(write_color, self._armor_fill, ar_fill_clr)
         shape(self._armor_fill, ar_bg_x, ar_bg_y, ar_fill_w, ar_bg_h)
         self._armor_fill:set_visible(armor_visible)
-        local hp_bg_clr = is_bot and BAR_BG or Color(
-            peer_clr.r * HP_TRACK_SHADE, peer_clr.g * HP_TRACK_SHADE, peer_clr.b * HP_TRACK_SHADE)
-        pcall(function() self._hp_bg:set_color(hp_bg_clr) end)
+        local hp_bg_clr = is_bot and BAR_BG or peer_track
+        pcall(write_color, self._hp_bg, hp_bg_clr)
         shape(self._hp_bg, hp_bg_x, hp_bg_y, hp_bg_w, hp_bg_h)
         self._hp_bg:set_visible(true)
 
@@ -1220,26 +1336,26 @@ function Card:update(actor, t)
             hp_clr = peer_clr
         end
         shape(self._health_fill, hp_bg_x, hp_bg_y, hp_fill_w, hp_bg_h)
-        pcall(function() self._health_fill:set_color(hp_clr) end)
+        pcall(write_color, self._health_fill, hp_clr)
         self._health_fill:set_visible(true)
-        exp.hp_bg_geo = {x = hp_bg_x, y = hp_bg_y, w = hp_bg_w, h = hp_bg_h}
+        expect_rect(exp, "hp_bg_geo", hp_bg_x, hp_bg_y, hp_bg_w, hp_bg_h)
         exp.hp_bg_color = store_color(hp_bg_clr)
-        exp.health_fill_geo = {x = hp_bg_x, y = hp_bg_y, w = hp_fill_w, h = hp_bg_h}
+        expect_rect(exp, "health_fill_geo", hp_bg_x, hp_bg_y, hp_fill_w, hp_bg_h)
         exp.health_fill_color = store_color(hp_clr)
-        exp.ar_bg_geo = {x = ar_bg_x, y = ar_bg_y, w = ar_bg_w, h = ar_bg_h}
+        expect_rect(exp, "ar_bg_geo", ar_bg_x, ar_bg_y, ar_bg_w, ar_bg_h)
         exp.ar_bg_color = store_color(BAR_BG)
-        exp.armor_fill_geo = {x = ar_bg_x, y = ar_bg_y, w = ar_fill_w, h = ar_bg_h}
+        expect_rect(exp, "armor_fill_geo", ar_bg_x, ar_bg_y, ar_fill_w, ar_bg_h)
         exp.armor_fill_color = store_color(ar_fill_clr)
         exp.armor_visible = armor_visible
 
         local hp_tx_x = w * 0.60
         local hp_tx_w = w * 0.40
         shape(self._health_text, hp_tx_x, r1.y, hp_tx_w, r1.h)
-        exp.health_text_geo = {x = hp_tx_x, y = r1.y, w = hp_tx_w, h = r1.h}
+        expect_rect(exp, "health_text_geo", hp_tx_x, r1.y, hp_tx_w, r1.h)
         self._health_text:set_visible(false)
         exp.health_text_visible = false
         exp.health_text = self:_fit(self._health_text, "hp", hp_str, r1.h * 0.78, false)
-        pcall(function() self._health_text:set_color(hp_clr) end)
+        pcall(write_color, self._health_text, hp_clr)
         exp.health_text_color = store_color(hp_clr)
 
         local ar_tx_x = w * 0.60
@@ -1247,9 +1363,9 @@ function Card:update(actor, t)
         shape(self._armor_text, ar_tx_x, r2.y, ar_tx_w, r2.h)
         self._armor_text:set_visible(false)
         exp.armor_text_visible = false
-        exp.armor_text_geo = {x = ar_tx_x, y = r2.y, w = ar_tx_w, h = r2.h}
+        expect_rect(exp, "armor_text_geo", ar_tx_x, r2.y, ar_tx_w, r2.h)
         exp.armor_text = self:_fit(self._armor_text, "ar", ar_str, r2.h * 0.78, false)
-        pcall(function() self._armor_text:set_color(ar_fill_clr) end)
+        pcall(write_color, self._armor_text, ar_fill_clr)
         exp.armor_text_color = store_color(ar_fill_clr)
 
         local wp = actor.weapon
@@ -1282,9 +1398,6 @@ function Card:update(actor, t)
         local heart_res = resolve_heart()
         local heart_available = heart_res and heart_res.ok
 
-        self._downs_icon:set_visible(false)
-        if self._downs_icon:visible() ~= false then error("heart hide no-op") end
-
         local heart_bound = true
         if heart_available then
             if not _bind_icon(self, self._downs_icon, "_heart_ic", heart_res, true) then
@@ -1315,6 +1428,8 @@ function Card:update(actor, t)
 
         local label_visible = not_bot and not heart_visible
         local ammo_right_budget
+        local white_rgb = store_color(WHITE)
+        local dim_rgb = store_color(DIM)
 
         if heart_visible then
             ammo_right_budget = heart_x - heart_gap
@@ -1328,10 +1443,10 @@ function Card:update(actor, t)
             shape(self._downs_label, label_x, ammo_y, label_ink_w + 0.5 * e, ammo_h)
             self._downs_label:set_visible(true)
             exp.downs_label = self:_fit(self._downs_label, "dwl", "DOWN", label_sz, false)
-            pcall(function() self._downs_label:set_color(DIM) end)
-            exp.downs_label_geo = {x = label_x, y = ammo_y, w = label_ink_w + 0.5 * e, h = ammo_h}
+            pcall(write_color, self._downs_label, DIM)
+            expect_rect(exp, "downs_label_geo", label_x, ammo_y, label_ink_w + 0.5 * e, ammo_h)
             exp.downs_label_visible = true
-            exp.downs_label_color = store_color(DIM)
+            exp.downs_label_color = dim_rgb
             ammo_right_budget = label_x - heart_gap
         else
             ammo_right_budget = right_x + right_w
@@ -1339,15 +1454,13 @@ function Card:update(actor, t)
 
         if not label_visible then
             local label_sz = 16 * e
-            self._downs_label:set_font_size(label_sz)
-            self._downs_label:set_text("")
             exp.downs_label = self:_fit(self._downs_label, "dwl", "", label_sz, false)
             shape(self._downs_label, heart_x, ammo_y, 0, ammo_h)
-            self._downs_label:set_visible(false)
-            pcall(function() self._downs_label:set_color(DIM) end)
-            exp.downs_label_geo = {x = heart_x, y = ammo_y, w = 0, h = ammo_h}
+            if self._downs_label:visible() ~= false then self._downs_label:set_visible(false) end
+            pcall(write_color, self._downs_label, DIM)
+            expect_rect(exp, "downs_label_geo", heart_x, ammo_y, 0, ammo_h)
             exp.downs_label_visible = false
-            exp.downs_label_color = store_color(DIM)
+            exp.downs_label_color = dim_rgb
         end
 
         local ammo_avail = ammo_right_budget - right_x
@@ -1376,12 +1489,12 @@ function Card:update(actor, t)
         self._weapon_text:set_visible(ammo_visible)
         exp.weapon_text_visible = ammo_visible
         exp.weapon_text = self:_fit(self._weapon_text, "wp", clip_str, common_sz, false)
-        pcall(function() self._weapon_text:set_color(WHITE) end)
-        exp.weapon_text_color = store_color(WHITE)
+        pcall(write_color, self._weapon_text, WHITE)
+        exp.weapon_text_color = white_rgb
         local clip_ink_w = measure(self._weapon_text)
         if not clip_ink_w then clip_ink_w = ammo_avail end
         shape(self._weapon_text, right_x, ammo_y, clip_ink_w + 0.5 * e, ammo_h)
-        exp.weapon_text_geo = {x = right_x, y = ammo_y, w = clip_ink_w + 0.5 * e, h = ammo_h}
+        expect_rect(exp, "weapon_text_geo", right_x, ammo_y, clip_ink_w + 0.5 * e, ammo_h)
 
         local res_x = right_x + clip_ink_w + 0.5 * e + clip_gap
         local res_avail = ammo_right_budget - res_x
@@ -1390,12 +1503,12 @@ function Card:update(actor, t)
         self._reserve_text:set_visible(ammo_visible)
         exp.reserve_text_visible = ammo_visible
         exp.reserve_text = self:_fit(self._reserve_text, "rv", res_str, common_sz, false)
-        pcall(function() self._reserve_text:set_color(DIM) end)
-        exp.reserve_text_color = store_color(DIM)
+        pcall(write_color, self._reserve_text, DIM)
+        exp.reserve_text_color = dim_rgb
         local res_ink_w = measure(self._reserve_text)
         if not res_ink_w then res_ink_w = res_avail end
         shape(self._reserve_text, res_x, ammo_y, res_ink_w + 0.5 * e, ammo_h)
-        exp.reserve_text_geo = {x = res_x, y = ammo_y, w = res_ink_w + 0.5 * e, h = ammo_h}
+        expect_rect(exp, "reserve_text_geo", res_x, ammo_y, res_ink_w + 0.5 * e, ammo_h)
 
         local ia_x = res_x + res_ink_w + 0.5 * e + clip_gap
         local ia_avail = ammo_right_budget - ia_x
@@ -1403,21 +1516,21 @@ function Card:update(actor, t)
         shape(self._inactive_ammo_text, ia_x, ammo_y, ia_avail, ammo_h)
         self._inactive_ammo_text:set_visible(ammo_visible)
         exp.inactive_ammo_text = self:_fit(self._inactive_ammo_text, "iaw", ia_str, common_sz, false)
-        pcall(function() self._inactive_ammo_text:set_color(DIM) end)
-        exp.inactive_ammo_text_color = store_color(DIM)
+        pcall(write_color, self._inactive_ammo_text, DIM)
+        exp.inactive_ammo_text_color = dim_rgb
         local ia_ink_w = measure(self._inactive_ammo_text)
         if not ia_ink_w then ia_ink_w = ia_avail end
         shape(self._inactive_ammo_text, ia_x, ammo_y, ia_ink_w + 0.5 * e, ammo_h)
-        exp.inactive_ammo_text_geo = {x = ia_x, y = ammo_y, w = ia_ink_w + 0.5 * e, h = ammo_h}
+        expect_rect(exp, "inactive_ammo_text_geo", ia_x, ammo_y, ia_ink_w + 0.5 * e, ammo_h)
         exp.inactive_ammo_text_visible = ammo_visible
 
         shape(self._downs_icon, heart_x, heart_cy - heart_sz_val * 0.5, heart_sz_val, heart_sz_val)
-        self._downs_icon:set_visible(heart_visible)
-        pcall(function() self._downs_icon:set_color(WHITE) end)
+        set_icon_visible(self._downs_icon, heart_visible == true)
+        pcall(write_color, self._downs_icon, WHITE)
 
-        exp.downs_icon_geo = {x = heart_x, y = heart_cy - heart_sz_val * 0.5, w = heart_sz_val, h = heart_sz_val}
+        expect_rect(exp, "downs_icon_geo", heart_x, heart_cy - heart_sz_val * 0.5, heart_sz_val, heart_sz_val)
         exp.downs_icon_visible = heart_visible
-        exp.downs_icon_color = store_color(WHITE)
+        exp.downs_icon_color = white_rgb
         if heart_visible and heart_res then
             exp.downs_icon_texture = heart_res.texture
         end
@@ -1426,21 +1539,13 @@ function Card:update(actor, t)
         self._downs_text:set_visible(not_bot)
         exp.downs_text_visible = not_bot
         exp.downs_text = self:_fit(self._downs_text, "dwt", count_str, count_sz, false)
-        pcall(function() self._downs_text:set_color(WHITE) end)
-        exp.downs_text_color = store_color(WHITE)
+        pcall(write_color, self._downs_text, WHITE)
+        exp.downs_text_color = white_rgb
         local count_ink_w2 = measure(self._downs_text)
         if not count_ink_w2 then count_ink_w2 = count_ink_w end
         shape(self._downs_text, count_x, ammo_y, count_ink_w2 + 0.5 * e, ammo_h)
-        exp.downs_text_geo = {x = count_x, y = ammo_y, w = count_ink_w2 + 0.5 * e, h = ammo_h}
+        expect_rect(exp, "downs_text_geo", count_x, ammo_y, count_ink_w2 + 0.5 * e, ammo_h)
 
-        if not_bot then
-            if heart_visible then
-                self._downs_label:set_text("")
-                self._downs_label:set_visible(false)
-            end
-        end
-
-        local eq_str, cb_str, pj_str, dep_suffix, pj_suffix = fmt_equipment(actor)
         local eq_x = right_x
         local eq_w = right_w / 3
         local cb_x = right_x + right_w / 3
@@ -1472,12 +1577,6 @@ function Card:update(actor, t)
             end
         end
 
-        local disp_eq = eq_str
-        local disp_cb = cb_str
-        local disp_pj = pj_str
-        local disp_eq_suffix = dep_suffix
-        local disp_pj_suffix = pj_suffix
-
         local icon_sz = 22 * e
 
         local eq_ref_cy
@@ -1502,13 +1601,6 @@ function Card:update(actor, t)
         shape(self._cables_icon, ci_x, ci_y, icon_sz, icon_sz)
         shape(self._projectile_icon, pi_x, pi_y, icon_sz, icon_sz)
 
-        self._deployable_icon:set_visible(false)
-        if self._deployable_icon:visible() ~= false then error("deployable hide no-op") end
-        self._cables_icon:set_visible(false)
-        if self._cables_icon:visible() ~= false then error("cables hide no-op") end
-        self._projectile_icon:set_visible(false)
-        if self._projectile_icon:visible() ~= false then error("projectile hide no-op") end
-
         local all_bound = true
         if not _bind_icon(self, self._deployable_icon, "_di_ic", dep_res, dep_icon_vis) then
             all_bound = false
@@ -1524,30 +1616,18 @@ function Card:update(actor, t)
         local cb_actual = all_bound and cb_icon_vis
         local pj_actual = all_bound and pj_icon_vis
 
-        if di_actual then
-            local dep = actor.equipment and actor.equipment.deployable
-            disp_eq = fmt_qty(dep and dep.amount)
-            disp_eq_suffix = nil
-        end
-        if cb_actual then
-            local cb = actor.equipment and actor.equipment.cable_ties
-            disp_cb = fmt_qty_cb(cb and cb.amount)
-        end
-        if pj_actual then
-            local pj = actor.equipment and actor.equipment.projectile
-            disp_pj = fmt_qty(pj and pj.amount)
-            disp_pj_suffix = nil
-        end
+        local disp_eq, disp_cb, disp_pj, disp_eq_suffix, disp_pj_suffix =
+            fmt_equipment(actor, di_actual, cb_actual, pj_actual)
 
-        self._deployable_icon:set_visible(di_actual)
-        self._cables_icon:set_visible(cb_actual)
-        self._projectile_icon:set_visible(pj_actual)
+        set_icon_visible(self._deployable_icon, di_actual)
+        set_icon_visible(self._cables_icon, cb_actual)
+        set_icon_visible(self._projectile_icon, pj_actual)
 
-        exp.deployable_icon_geo = {x = di_x, y = di_y, w = icon_sz, h = icon_sz}
+        expect_rect(exp, "deployable_icon_geo", di_x, di_y, icon_sz, icon_sz)
         exp.deployable_icon_visible = di_actual
-        exp.cables_icon_geo = {x = ci_x, y = ci_y, w = icon_sz, h = icon_sz}
+        expect_rect(exp, "cables_icon_geo", ci_x, ci_y, icon_sz, icon_sz)
         exp.cables_icon_visible = cb_actual
-        exp.projectile_icon_geo = {x = pi_x, y = pi_y, w = icon_sz, h = icon_sz}
+        expect_rect(exp, "projectile_icon_geo", pi_x, pi_y, icon_sz, icon_sz)
         exp.projectile_icon_visible = pj_actual
         if di_actual and dep_res then
             exp.deployable_icon_texture = dep_res.texture
@@ -1564,9 +1644,9 @@ function Card:update(actor, t)
             self._cables_icon:set_color(WHITE)
             self._projectile_icon:set_color(WHITE)
         end)
-        exp.deployable_icon_color = store_color(WHITE)
-        exp.cables_icon_color = store_color(WHITE)
-        exp.projectile_icon_color = store_color(WHITE)
+        exp.deployable_icon_color = white_rgb
+        exp.cables_icon_color = white_rgb
+        exp.projectile_icon_color = white_rgb
 
         local eq_tx_x, eq_tx_w = eq_x, eq_w
         local cb_tx_x, cb_tx_w = cb_x, cb_w
@@ -1601,18 +1681,16 @@ function Card:update(actor, t)
         self._cables_text:set_visible(not_bot)
         self._projectile_text:set_visible(not_bot)
 
-        exp.equipment_text_geo = {x = eq_tx_x, y = eq_text_y, w = eq_tx_w, h = r1.h}
-        exp.cables_text_geo = {x = cb_tx_x, y = eq_text_y, w = cb_tx_w, h = r1.h}
-        exp.projectile_text_geo = {x = pj_tx_x, y = eq_text_y, w = pj_tx_w, h = r1.h}
+        expect_rect(exp, "equipment_text_geo", eq_tx_x, eq_text_y, eq_tx_w, r1.h)
+        expect_rect(exp, "cables_text_geo", cb_tx_x, eq_text_y, cb_tx_w, r1.h)
+        expect_rect(exp, "projectile_text_geo", pj_tx_x, eq_text_y, pj_tx_w, r1.h)
 
-        pcall(function()
-            self._equipment_text:set_color(DIM)
-            self._cables_text:set_color(DIM)
-            self._projectile_text:set_color(DIM)
-        end)
-        exp.equipment_text_color = store_color(DIM)
-        exp.cables_text_color = store_color(DIM)
-        exp.projectile_text_color = store_color(DIM)
+        pcall(write_color, self._equipment_text, DIM)
+        pcall(write_color, self._cables_text, DIM)
+        pcall(write_color, self._projectile_text, DIM)
+        exp.equipment_text_color = dim_rgb
+        exp.cables_text_color = dim_rgb
+        exp.projectile_text_color = dim_rgb
 
         local body_bottom = is_bot and (hp_bg_y + hp_bg_h)
             or math.max(ar_bg_y + ar_bg_h, eq_text_y + r1.h, icon_y + icon_sz)
@@ -1627,10 +1705,10 @@ function Card:update(actor, t)
         local backdrop_h = content_bottom - body_offset + 2 * e
         if backdrop_h > g.h then error("crew content exceeds card") end
         shape(self._backdrop, 0, body_offset, backdrop_w, backdrop_h)
-        self._backdrop:set_color(Color(0.02, 0.025, 0.03))
+        self._backdrop:set_color(BACKDROP)
         self._backdrop:set_alpha(0.65)
         self._backdrop:set_visible(true)
-        exp.backdrop_geo = {x = 0, y = body_offset, w = backdrop_w, h = backdrop_h}
+        expect_rect(exp, "backdrop_geo", 0, body_offset, backdrop_w, backdrop_h)
 
         local state_font = STATE_TEXT_FONT_E * e
         local state_text_y = STATE_TEXT_Y_E * e
@@ -1643,15 +1721,13 @@ function Card:update(actor, t)
         self._condition_icon:set_alpha(1)
         self._interaction_text:set_color(WHITE)
         self._status_text:set_color(WARN)
-        self._state_bg:set_color(Color(0.02, 0.025, 0.03))
+        self._state_bg:set_color(BACKDROP)
         self._state_bg:set_alpha(0.65)
 
         if state_active then
             shape(self._state_bg, 0, 0, w, STATE_BG_H_E * e)
-            self._state_bg:set_color(Color(0.02, 0.025, 0.03))
-            self._state_bg:set_alpha(0.65)
             self._state_bg:set_visible(true)
-            exp.state_bg_geo = {x = 0, y = 0, w = w, h = STATE_BG_H_E * e}
+            expect_rect(exp, "state_bg_geo", 0, 0, w, STATE_BG_H_E * e)
             exp.state_bg_visible = true
 
             -- Orange progress fill over the full black frame for the
@@ -1664,7 +1740,7 @@ function Card:update(actor, t)
             self._interaction_fill:set_color(INTERACT_FILL)
             self._interaction_fill:set_alpha(INTERACT_FILL_ALPHA)
             self._interaction_fill:set_visible(fill_w > 0)
-            exp.interaction_fill_geo = {x = 0, y = 0, w = fill_w, h = STATE_BG_H_E * e}
+            expect_rect(exp, "interaction_fill_geo", 0, 0, fill_w, STATE_BG_H_E * e)
             exp.interaction_fill_visible = fill_w > 0
             exp.interaction_fill_color = store_color(INTERACT_FILL)
             exp.interaction_fill_alpha = INTERACT_FILL_ALPHA
@@ -1687,27 +1763,24 @@ function Card:update(actor, t)
             shape(self._status_text, st_x, state_text_y, st_w, state_text_h)
             self._status_text:set_visible(status_visible)
             exp.status_text = self:_fit(self._status_text, "st", st_str, state_font, true)
-            exp.status_text_geo = {x = st_x, y = state_text_y, w = st_w, h = state_text_h}
+            expect_rect(exp, "status_text_geo", st_x, state_text_y, st_w, state_text_h)
             exp.status_text_visible = status_visible
-            pcall(function() self._status_text:set_color(WARN) end)
             exp.status_text_color = store_color(WARN)
 
             if it_str ~= "" then
                 shape(self._interaction_text, it_x, state_text_y, it_w, state_text_h)
                 self._interaction_text:set_visible(true)
                 exp.interaction_text = self:_fit(self._interaction_text, "itx", it_str, state_font, true)
-                exp.interaction_text_geo = {x = it_x, y = state_text_y, w = it_w, h = state_text_h}
+                expect_rect(exp, "interaction_text_geo", it_x, state_text_y, it_w, state_text_h)
                 exp.interaction_text_visible = true
-                pcall(function() self._interaction_text:set_color(WHITE) end)
-                exp.interaction_text_color = store_color(WHITE)
+                exp.interaction_text_color = white_rgb
             else
                 self._interaction_text:set_visible(false)
-                self._interaction_text:set_text("")
                 shape(self._interaction_text, 0, state_text_y, 0, state_text_h)
                 exp.interaction_text = self:_fit(self._interaction_text, "itx", "", state_font, true)
-                exp.interaction_text_geo = {x = 0, y = state_text_y, w = 0, h = state_text_h}
+                expect_rect(exp, "interaction_text_geo", 0, state_text_y, 0, state_text_h)
                 exp.interaction_text_visible = false
-                exp.interaction_text_color = store_color(WHITE)
+                exp.interaction_text_color = white_rgb
             end
 
             if downed_decor then
@@ -1716,155 +1789,55 @@ function Card:update(actor, t)
                     and _bind_icon(self, self._condition_icon, "_condition_ic", cond_res, true)
                 shape(self._condition_icon, condition_x, state_text_y, state_icon_sz, state_icon_sz)
                 self._condition_icon:set_visible(bound == true)
-                pcall(function() self._condition_icon:set_color(COND_CLR) end)
+                pcall(write_color, self._condition_icon, COND_CLR)
                 local pulse_t = finite(t) and t or 0
                 local pulse_alpha = 0.775 + 0.225 * math.cos(math.pi * pulse_t)
                 self._condition_icon:set_alpha(pulse_alpha)
-                exp.condition_icon_geo = {x = condition_x, y = state_text_y, w = state_icon_sz, h = state_icon_sz}
+                expect_rect(exp, "condition_icon_geo", condition_x, state_text_y, state_icon_sz, state_icon_sz)
                 exp.condition_icon_visible = bound == true
                 exp.condition_icon_color = store_color(COND_CLR)
                 exp.condition_icon_alpha = pulse_alpha
                 if bound then
                     exp.condition_icon_texture = cond_res.texture
                 end
-
-                local sw = STROKE_W_E * e
-                local bd_x = 0
-                local bd_y = body_offset
-                shape(self._down_top, bd_x, bd_y, backdrop_w, sw)
-                shape(self._down_bottom, bd_x, bd_y + backdrop_h - sw, backdrop_w, sw)
-                shape(self._down_left, bd_x, bd_y, sw, backdrop_h)
-                shape(self._down_right, bd_x + backdrop_w - sw, bd_y, sw, backdrop_h)
-                local sa = STROKE_ALPHA
-                self._down_top:set_visible(true)
-                self._down_bottom:set_visible(true)
-                self._down_left:set_visible(true)
-                self._down_right:set_visible(true)
-                pcall(function()
-                    self._down_top:set_color(STROKE_CLR)
-                    self._down_bottom:set_color(STROKE_CLR)
-                    self._down_left:set_color(STROKE_CLR)
-                    self._down_right:set_color(STROKE_CLR)
-                    self._down_top:set_alpha(sa)
-                    self._down_bottom:set_alpha(sa)
-                    self._down_left:set_alpha(sa)
-                    self._down_right:set_alpha(sa)
-                end)
-                exp.down_top_geo = {x = bd_x, y = bd_y, w = backdrop_w, h = sw}
-                exp.down_top_visible = true
-                exp.down_top_color = store_color(STROKE_CLR)
-                exp.down_top_alpha = sa
-                exp.down_bottom_geo = {x = bd_x, y = bd_y + backdrop_h - sw, w = backdrop_w, h = sw}
-                exp.down_bottom_visible = true
-                exp.down_bottom_color = store_color(STROKE_CLR)
-                exp.down_bottom_alpha = sa
-                exp.down_left_geo = {x = bd_x, y = bd_y, w = sw, h = backdrop_h}
-                exp.down_left_visible = true
-                exp.down_left_color = store_color(STROKE_CLR)
-                exp.down_left_alpha = sa
-                exp.down_right_geo = {x = bd_x + backdrop_w - sw, y = bd_y, w = sw, h = backdrop_h}
-                exp.down_right_visible = true
-                exp.down_right_color = store_color(STROKE_CLR)
-                exp.down_right_alpha = sa
-            else
-                self._condition_icon:set_visible(false)
-                shape(self._condition_icon, 0, 0, 0, 0)
-                exp.condition_icon_geo = {x = 0, y = 0, w = 0, h = 0}
-                exp.condition_icon_visible = false
-                exp.condition_icon_alpha = 1
-                self._down_top:set_visible(false)
-                self._down_bottom:set_visible(false)
-                self._down_left:set_visible(false)
-                self._down_right:set_visible(false)
-                shape(self._down_top, 0, 0, 0, 0)
-                shape(self._down_bottom, 0, 0, 0, 0)
-                shape(self._down_left, 0, 0, 0, 0)
-                shape(self._down_right, 0, 0, 0, 0)
-                exp.down_top_geo = {x = 0, y = 0, w = 0, h = 0}
-                exp.down_top_visible = false
-                exp.down_top_alpha = 1
-                exp.down_bottom_geo = {x = 0, y = 0, w = 0, h = 0}
-                exp.down_bottom_visible = false
-                exp.down_bottom_alpha = 1
-                exp.down_left_geo = {x = 0, y = 0, w = 0, h = 0}
-                exp.down_left_visible = false
-                exp.down_left_alpha = 1
-                exp.down_right_geo = {x = 0, y = 0, w = 0, h = 0}
-                exp.down_right_visible = false
-                exp.down_right_alpha = 1
             end
         else
             self._state_bg:set_visible(false)
             shape(self._state_bg, 0, 0, 0, 0)
-            exp.state_bg_geo = {x = 0, y = 0, w = 0, h = 0}
+            expect_rect(exp, "state_bg_geo", 0, 0, 0, 0)
             exp.state_bg_visible = false
             self._interaction_fill:set_visible(false)
             self._interaction_fill:set_alpha(INTERACT_FILL_ALPHA)
             shape(self._interaction_fill, 0, 0, 0, 0)
-            exp.interaction_fill_geo = {x = 0, y = 0, w = 0, h = 0}
+            expect_rect(exp, "interaction_fill_geo", 0, 0, 0, 0)
             exp.interaction_fill_visible = false
             exp.interaction_fill_color = store_color(INTERACT_FILL)
             exp.interaction_fill_alpha = INTERACT_FILL_ALPHA
-            self._condition_icon:set_visible(false)
-            shape(self._condition_icon, 0, 0, 0, 0)
-            exp.condition_icon_geo = {x = 0, y = 0, w = 0, h = 0}
-            exp.condition_icon_visible = false
-            exp.condition_icon_alpha = 1
             self._interaction_text:set_visible(false)
-            self._interaction_text:set_text("")
             shape(self._interaction_text, 0, state_text_y, 0, state_text_h)
             exp.interaction_text = self:_fit(self._interaction_text, "itx", "", state_font, true)
-            exp.interaction_text_geo = {x = 0, y = state_text_y, w = 0, h = state_text_h}
+            expect_rect(exp, "interaction_text_geo", 0, state_text_y, 0, state_text_h)
             exp.interaction_text_visible = false
-            exp.interaction_text_color = store_color(WHITE)
+            exp.interaction_text_color = white_rgb
             self._status_text:set_visible(false)
-            self._status_text:set_text("")
             shape(self._status_text, 0, state_text_y, 0, state_text_h)
             exp.status_text = self:_fit(self._status_text, "st", "", state_font, true)
-            exp.status_text_geo = {x = 0, y = state_text_y, w = 0, h = state_text_h}
+            expect_rect(exp, "status_text_geo", 0, state_text_y, 0, state_text_h)
             exp.status_text_visible = false
             exp.status_text_color = store_color(WARN)
-            self._down_top:set_visible(false)
-            self._down_bottom:set_visible(false)
-            self._down_left:set_visible(false)
-            self._down_right:set_visible(false)
-            exp.down_top_geo = {x = 0, y = 0, w = 0, h = 0}
-            exp.down_top_visible = false
-            exp.down_top_alpha = 1
-            exp.down_bottom_geo = {x = 0, y = 0, w = 0, h = 0}
-            exp.down_bottom_visible = false
-            exp.down_bottom_alpha = 1
-            exp.down_left_geo = {x = 0, y = 0, w = 0, h = 0}
-            exp.down_left_visible = false
-            exp.down_left_alpha = 1
-            exp.down_right_geo = {x = 0, y = 0, w = 0, h = 0}
-            exp.down_right_visible = false
-            exp.down_right_alpha = 1
         end
         if not downed_decor then
-            for _, p in ipairs({self._down_top, self._down_bottom, self._down_left, self._down_right}) do
-                shape(p, 0, 0, 0, 0)
-                p:set_alpha(1)
-            end
+            shape(self._condition_icon, 0, 0, 0, 0)
+            expect_rect(exp, "condition_icon_geo", 0, 0, 0, 0)
+            exp.condition_icon_visible, exp.condition_icon_alpha = false, 1
         end
+        downed_border(self, exp, downed_decor, e, body_offset, backdrop_w, backdrop_h)
     end)
 
     if ok then
         -- Normalize only our own primitives; color alpha shares the Diesel channel.
-        for _, p in ipairs({self._name_text, self._peer_dot, self._rank_text,
-            self._hp_bg, self._health_fill, self._health_text,
-            self._ar_bg, self._armor_fill, self._armor_text, self._weapon_text,
-            self._reserve_text, self._inactive_ammo_text,
-            self._equipment_text, self._cables_text, self._projectile_text,
-            self._deployable_icon, self._cables_icon, self._projectile_icon,
-            self._interaction_text, self._status_text,
-            self._downs_icon, self._downs_text, self._downs_label}) do
-            local worked = pcall(function()
-                p:set_alpha(1)
-                -- Font is immutable in the constructor. Do not call Diesel's
-                -- font()/set_font() bindings here, including for readback.
-            end)
-            if not worked then ok = false end
+        for _, key in ipairs(NORMALIZE_ALPHA_KEYS) do
+            if not pcall(normalize_alpha, self[key]) then ok = false end
         end
     end
     if ok then
@@ -1876,6 +1849,18 @@ function Card:update(actor, t)
     pcall(function() self.root:set_visible(false) end)
     self._exp = nil
     return false
+end
+
+-- Protect each live read independently so one broken getter does not skip
+-- the remaining checks. Reuse the reader, never its result.
+local function fetch_color(p, field)
+    if field then p = p[field] end
+    return p:color()
+end
+
+local function safe_color(p, field)
+    local ok, color = pcall(fetch_color, p, field)
+    if ok then return color end
 end
 
 function Card:verify()
@@ -1912,10 +1897,6 @@ function Card:verify()
 
         local function chk_text(p, e, geo_e, color_e, visible_e)
             if visible_e == nil then visible_e = true end
-            chk(near(p:x(), geo_e.x))
-            chk(near(p:y(), geo_e.y))
-            chk(near(p:w(), geo_e.w))
-            chk(near(p:h(), geo_e.h))
             chk(p:visible() == visible_e)
             chk(p:alpha() == 1)
 
@@ -1924,8 +1905,7 @@ function Card:verify()
                 chk(near(p:font_size(), e.fsize))
             end
             if color_e then
-                local c = nil
-                pcall(function() c = p:color() end)
+                local c = safe_color(p)
                 if c then
                     chk(color_near(c.r or 0, color_e.r))
                     chk(color_near(c.g or 0, color_e.g))
@@ -1935,9 +1915,16 @@ function Card:verify()
                 end
             end
             local tw, th = measure(p)
+            -- Read the actual dimensions after measuring the ink, then use
+            -- that same live geometry for placement and bounds inside this proof.
+            local pw, ph = p:w(), p:h()
+            chk(near(p:x(), geo_e.x))
+            chk(near(p:y(), geo_e.y))
+            chk(near(pw, geo_e.w))
+            chk(near(ph, geo_e.h))
             if tw then
-                chk(tw <= p:w() + 0.5)
-                chk(th <= p:h() + 0.5)
+                chk(tw <= pw + 0.5)
+                chk(th <= ph + 0.5)
             else
                 result = false
             end
@@ -1951,8 +1938,7 @@ function Card:verify()
         chk(near(self._peer_dot:h(), exp.peer_dot_geo.h))
         chk(self._peer_dot:visible() == exp.peer_dot_visible)
         chk(self._peer_dot:alpha() == 1)
-        local pdc = nil
-        pcall(function() pdc = self._peer_dot:color() end)
+        local pdc = safe_color(self, "_peer_dot")
         if pdc then
             chk(color_near(pdc.r or 0, exp.peer_dot_color.r))
             chk(color_near(pdc.g or 0, exp.peer_dot_color.g))
@@ -1968,8 +1954,7 @@ function Card:verify()
         chk(near(self._hp_bg:w(), exp.hp_bg_geo.w))
         chk(near(self._hp_bg:h(), exp.hp_bg_geo.h))
         chk(self._hp_bg:visible() == true)
-        local hpbgc = nil
-        pcall(function() hpbgc = self._hp_bg:color() end)
+        local hpbgc = safe_color(self, "_hp_bg")
         if hpbgc then
             chk(color_near(hpbgc.r or 0, exp.hp_bg_color.r))
             chk(color_near(hpbgc.g or 0, exp.hp_bg_color.g))
@@ -1983,8 +1968,7 @@ function Card:verify()
         chk(near(self._health_fill:w(), exp.health_fill_geo.w))
         chk(near(self._health_fill:h(), exp.health_fill_geo.h))
         chk(self._health_fill:visible() == true)
-        local hfc = nil
-        pcall(function() hfc = self._health_fill:color() end)
+        local hfc = safe_color(self, "_health_fill")
         if hfc then
             chk(color_near(hfc.r or 0, exp.health_fill_color.r))
             chk(color_near(hfc.g or 0, exp.health_fill_color.g))
@@ -2000,8 +1984,7 @@ function Card:verify()
         chk(near(self._ar_bg:w(), exp.ar_bg_geo.w))
         chk(near(self._ar_bg:h(), exp.ar_bg_geo.h))
         chk(self._ar_bg:visible() == exp.armor_visible)
-        local arbgc = nil
-        pcall(function() arbgc = self._ar_bg:color() end)
+        local arbgc = safe_color(self, "_ar_bg")
         if arbgc then
             chk(color_near(arbgc.r or 0, exp.ar_bg_color.r))
             chk(color_near(arbgc.g or 0, exp.ar_bg_color.g))
@@ -2015,8 +1998,7 @@ function Card:verify()
         chk(near(self._armor_fill:w(), exp.armor_fill_geo.w))
         chk(near(self._armor_fill:h(), exp.armor_fill_geo.h))
         chk(self._armor_fill:visible() == exp.armor_visible)
-        local afc = nil
-        pcall(function() afc = self._armor_fill:color() end)
+        local afc = safe_color(self, "_armor_fill")
         if afc then
             chk(color_near(afc.r or 0, exp.armor_fill_color.r))
             chk(color_near(afc.g or 0, exp.armor_fill_color.g))
@@ -2041,8 +2023,7 @@ function Card:verify()
             chk(p:visible() == vis_e)
             chk(p:alpha() == 1)
             if color_e then
-                local c = nil
-                pcall(function() c = p:color() end)
+                local c = safe_color(p)
                 if c then
                     chk(color_near(c.r or 0, color_e.r))
                     chk(color_near(c.g or 0, color_e.g))
@@ -2052,18 +2033,7 @@ function Card:verify()
                 end
             end
             if tex_e then
-                local tn = nil
-                pcall(function() tn = p:texture_name() end)
-                local tex_match = false
-                if type(tn) == "string" then
-                    tex_match = (tn == tex_e)
-                elseif tn ~= nil then
-                    pcall(function()
-                        local expected = Idstring(tex_e)
-                        tex_match = (tn:key() == expected:key())
-                    end)
-                end
-                chk(tex_match)
+                chk(_tex_matches(p, tex_e))
             end
         end
 
@@ -2119,8 +2089,7 @@ function Card:verify()
         chk(near(ci:h(), ci_geo.h))
         chk(color_near(ci:alpha(), exp.condition_icon_alpha))
         if exp.condition_icon_color then
-            local cic = nil
-            pcall(function() cic = ci:color() end)
+            local cic = safe_color(ci)
             if cic then
                 chk(color_near(cic.r or 0, exp.condition_icon_color.r))
                 chk(color_near(cic.g or 0, exp.condition_icon_color.g))
@@ -2130,18 +2099,7 @@ function Card:verify()
             end
         end
         if exp.condition_icon_texture then
-            local tn = nil
-            pcall(function() tn = ci:texture_name() end)
-            local tex_match = false
-            if type(tn) == "string" then
-                tex_match = (tn == exp.condition_icon_texture)
-            elseif tn ~= nil then
-                pcall(function()
-                    local expected = Idstring(exp.condition_icon_texture)
-                    tex_match = (tn:key() == expected:key())
-                end)
-            end
-            chk(tex_match)
+            chk(_tex_matches(ci, exp.condition_icon_texture))
         end
 
         local function chk_stroke(p, geo_e, vis_e, color_e, alpha_e)
@@ -2153,8 +2111,7 @@ function Card:verify()
             chk(near(p:h(), geo_e.h))
             chk(color_near(p:alpha(), alpha_e))
             if color_e then
-                local c = nil
-                pcall(function() c = p:color() end)
+                local c = safe_color(p)
                 if c then
                     chk(color_near(c.r or 0, color_e.r))
                     chk(color_near(c.g or 0, color_e.g))
@@ -2245,6 +2202,7 @@ function Card:destroy()
     self._deck_hidden = nil
     self._cache = nil
     self._geo = nil
+    self._rects, self._palette = nil, nil
     self._rows_table = nil
     self._rows_h = nil
     self._rows_offset = nil

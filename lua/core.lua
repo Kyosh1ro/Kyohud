@@ -2799,6 +2799,8 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
         KH:RefreshHackerPocketECMStatus()
     end
 
+    -- Consume native page/visibility changes even on an otherwise throttled frame.
+    if KH._pending_subtitle_layout then KH._pending_subtitle_layout(self) end
     KH._update_acc = (KH._update_acc or 0) + dt
     if KH._update_acc < 0.05 then return end
     KH._update_acc = 0

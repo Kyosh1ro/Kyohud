@@ -106,19 +106,19 @@ local function safe_get(fn)
     return nil
 end
 
+local function lookup_method(obj, key)
+    return obj[key]
+end
+
 local function safe_invoke(obj, method_name, ...)
     if type(obj) ~= "table" and type(obj) ~= "userdata" then
         return nil, false
     end
-    local method_lookup_ok, method = pcall(function()
-        return obj[method_name]
-    end)
+    local method_lookup_ok, method = pcall(lookup_method, obj, method_name)
     if not method_lookup_ok or type(method) ~= "function" then
         return nil, false
     end
-    local args = {...}
-    local nargs = select("#", ...)
-    local ok, result = pcall(method, obj, unpack(args, 1, nargs))
+    local ok, result = pcall(method, obj, ...)
     if ok then return result, true end
     return nil, false
 end
@@ -325,14 +325,31 @@ local function _resolve_pm_context(channel)
 end
 
 local function _qualify_pm_publication(channel, peer_id, peer_obj, current_data, certified)
-    if type(peer_id) ~= "number" then return false end
-    if current_data == nil then return false end
+    if type(peer_id) ~= "number" then return false, false end
+    if current_data == nil then return false, false end
     local session, pm, registry_source = _resolve_pm_context(channel)
     local tracker = _pm_published[channel]
-    if not tracker then return false end
+    if not tracker then return false, false end
     local slot_key = peer_id
     local prev = tracker[slot_key]
-    local data_snapshot = _snapshot_shallow(current_data)
+    local context_matches = prev ~= nil
+        and prev.session == session
+        and prev.pm == pm
+        and prev.registry_source == registry_source
+        and prev.peer_obj == peer_obj
+    if channel == "ammo" and certified then
+        local base_peer = math.floor(peer_id / 1000)
+        local selection = peer_id % 1000
+        local registry_record = nil
+        if type(registry_source) == "table" then
+            registry_record = registry_source[base_peer]
+            if selection == 1 or selection == 2 then
+                registry_record = type(registry_record) == "table" and registry_record[selection] or nil
+            end
+        end
+        if registry_record ~= current_data then return false, context_matches end
+    end
+    local data_snapshot = channel ~= "ammo" and _snapshot_shallow(current_data) or nil
     if not prev then
         tracker[slot_key] = {
             session = session,
@@ -342,7 +359,7 @@ local function _qualify_pm_publication(channel, peer_id, peer_obj, current_data,
             data = data_snapshot,
             record = current_data,
         }
-        return true
+        return true, context_matches
     end
     if certified then
         prev.session = session
@@ -351,7 +368,7 @@ local function _qualify_pm_publication(channel, peer_id, peer_obj, current_data,
         prev.registry_source = registry_source
         prev.data = data_snapshot
         prev.record = current_data
-        return true
+        return true, context_matches
     end
     if prev.session ~= session then return false end
     if prev.pm ~= pm then return false end
@@ -393,7 +410,7 @@ local function _clear_pm_published_for_peer(peer_id)
     end
 end
 
-local function collect_human_ammo(peer_id, selection_index, ammo_unknown, peer_obj, certified)
+local function collect_human_ammo(peer_id, selection_index, ammo_unknown, peer_obj, certified, existing_projection)
     if ammo_unknown then return nil end
     if type(peer_id) ~= "number" then return nil end
     if type(selection_index) ~= "number" then return nil end
@@ -411,10 +428,11 @@ local function collect_human_ammo(peer_id, selection_index, ammo_unknown, peer_o
     local sel_data = synced[selection_index]
     if type(sel_data) ~= "table" then return nil end
 
+    local context_matches = false
     if peer_obj ~= nil then
-        if not _qualify_pm_publication("ammo", peer_id * 1000 + selection_index, peer_obj, sel_data, certified) then
-            return nil
-        end
+        local accepted, context = _qualify_pm_publication("ammo", peer_id * 1000 + selection_index, peer_obj, sel_data, certified)
+        if not accepted then return nil end
+        context_matches = context
     end
 
     local max_clip = capture_num(sel_data, 1)
@@ -437,6 +455,14 @@ local function collect_human_ammo(peer_id, selection_index, ammo_unknown, peer_o
         max_total = nil
     end
 
+    if context_matches and type(existing_projection) == "table"
+        and existing_projection.max_clip == max_clip
+        and existing_projection.current_clip == current_clip
+        and existing_projection.total_raw == total_raw
+        and existing_projection.max == max_total then
+        return existing_projection, "identical"
+    end
+
     local reserve = nil
     if current_clip ~= nil and total_raw ~= nil then
         local diff = total_raw - current_clip
@@ -454,7 +480,7 @@ local function collect_human_ammo(peer_id, selection_index, ammo_unknown, peer_o
         max = max_total,
         reserve = reserve,
         provenance = "network_synced",
-    }
+    }, "changed"
 end
 
 local function digest_to_number(value)
@@ -614,12 +640,15 @@ local function _is_panel_local(self, i)
     return false
 end
 
-local function clear_slot_metrics(i)
+local function clear_vitals(r)
+    r.health, r.armor, r.revives, r.downs = nil, nil, nil, nil
+    r._vital_peer, r._vital_unit, r._vital_panel = nil, nil, nil
+    r._vital_session, r._vital_criminals = nil, nil
+end
+
+local function clear_slot_metrics(i, keep_vitals)
     if _reg[i] then
-        _reg[i].health = nil
-        _reg[i].armor = nil
-        _reg[i].revives = nil
-        _reg[i].downs = nil
+        if not keep_vitals then clear_vitals(_reg[i]) end
         _reg[i].condition_icon = nil
         _reg[i].condition_text = nil
         _reg[i]._condition_inferred = nil
@@ -630,7 +659,33 @@ local function clear_slot_metrics(i)
     _slot_color_explicit[i] = nil
 end
 
-local function _invalidate_crew_slot_metrics(s)
+-- Status relays can land between set_unit and the next roster poll. Bind each
+-- publication to the live owner, never to the previous roster or the artwork
+-- left in a reused HUDTeammate. A partial update cannot adopt old channels.
+local function vital_owner(id)
+    local session = managers.network:session()
+    local peer = session:peer(id)
+    if peer and peer ~= session:local_peer() then return session, peer, peer:unit() end
+end
+
+local function bind_vitals(r, panel)
+    if r.ai or not r.peer_id or r.slot == player_panel_slot() then return end
+    local rt = kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    local start = probe and probe.active and not probe.done and rt:_residual_stamp()
+    local ok, session, peer, unit = pcall(vital_owner, r.peer_id)
+    if not ok then session = nil end
+    local criminals = managers and managers.criminals
+    if r._vital_peer ~= peer or r._vital_unit ~= unit or r._vital_panel ~= panel
+        or r._vital_session ~= session or r._vital_criminals ~= criminals then
+        clear_vitals(r)
+        r._vital_peer, r._vital_unit, r._vital_panel = peer, unit, panel
+        r._vital_session, r._vital_criminals = session, criminals
+    end
+    if start then rt:_residual_record("crew_vital_owner", start) end
+end
+
+local function _invalidate_crew_slot_metrics(s, incoming)
     local pp = player_panel_slot()
     if s == pp then
         local r = _reg[s]
@@ -638,7 +693,13 @@ local function _invalidate_crew_slot_metrics(s)
             return
         end
     end
-    clear_slot_metrics(s)
+    local r = _reg[s]
+    local keep = incoming and not incoming.is_ai and r and r._vital_unit
+        and r._vital_unit == incoming.rec.unit and r._vital_peer == incoming.identity_key
+        and r._vital_session == _crew_source_session and r._vital_criminals == _crew_source_criminals
+        and r._vital_panel == get_panel(_crew_source_mgr, s) and r._vital_panel._peer_id == incoming.peer_id
+        and r._vital_panel._ai == false and safe_get(function() return alive(r._vital_unit) end)
+    clear_slot_metrics(s, keep)
     if _reg[s] then
         _reg[s].generation = (_reg[s].generation or 0) + 1
     end
@@ -729,6 +790,7 @@ local function on_health(self, i, data)
     local panel = get_panel(self, i)
     local prov = resolve_provenance(panel)
     local entry = ensure_entry(i)
+    bind_vitals(entry, panel)
     local bar = capture_bar(data)
     if bar then
         bar.provenance = prov
@@ -749,6 +811,7 @@ local function on_armor(self, i, data)
     local panel = get_panel(self, i)
     local prov = resolve_provenance(panel)
     local entry = ensure_entry(i)
+    bind_vitals(entry, panel)
     local bar = capture_bar(data)
     if bar then
         bar.provenance = prov
@@ -769,6 +832,7 @@ local function on_revives(self, i, amount)
     if type(amount) ~= "number" then return end
     if not finite(amount) then return end
     local entry = ensure_entry(i)
+    bind_vitals(entry, get_panel(self, i))
     entry.revives = amount
     entry.downs = math.max(amount - 1, 0)
 end
@@ -1251,9 +1315,9 @@ local function _refresh_crew_roster(manager)
             local s = prev.slot
             if type(s) == "number" then
                 local cur = current_by_slot[s]
-            if not cur or cur.identity_key ~= prev._identity_key then
-                _invalidate_crew_slot_metrics(s)
-            else
+                if not cur or cur.identity_key ~= prev._identity_key then
+                    _invalidate_crew_slot_metrics(s, cur)
+                else
                     local live_token = nil
                     if cur.rec and cur.rec.unit then
                         local unit_alive = safe_get(function()
@@ -1264,7 +1328,7 @@ local function _refresh_crew_roster(manager)
                         end
                     end
                     if live_token ~= prev.unit_id then
-                        _invalidate_crew_slot_metrics(s)
+                        _invalidate_crew_slot_metrics(s, cur)
                     end
                 end
             end
@@ -1828,7 +1892,7 @@ function ACT:crew_native_occupant(slot, peer_id)
     local entry = pos and _crew_entries[pos]
     if entry and entry.slot == slot and entry.peer_id == peer_id and entry.ai == false
         and crew_owner_current(entry) then
-        return pos, entry.occupant_token
+        return pos, entry.occupant_token, entry.unit_id
     end
 end
 
@@ -2313,28 +2377,43 @@ end
 
 local function _pm_update_crew_ammo(peer_id, selection_index, peer_obj, certified)
     local position = _crew_by_peer_id[peer_id]
-    if not position then return end
+    if not position then return "refused" end
     local entry = _crew_entries[position]
-    if not entry then return end
-    if entry.ai == true then return end
-    if selection_index ~= 1 and selection_index ~= 2 then return end
+    if not entry then return "refused" end
+    if entry.ai == true then return "refused" end
+    if selection_index ~= 1 and selection_index ~= 2 then return "refused" end
+    if not crew_owner_current(entry) then return "refused" end
+    if entry._identity_key ~= peer_obj then return "refused" end
+    local panel = get_panel(ACT._crew_source_mgr, entry.slot)
+    local panel_peer, panel_ai = read_panel_identity(panel)
+    if panel_ai ~= false or panel_peer ~= peer_id then return "refused" end
     local turret_hidden, turret_unknown = _pm_check_turret(peer_id)
     if turret_hidden then
         entry.weapon = nil
         entry.ammo_slots = nil
-        return
+        return "refused"
     end
     if turret_unknown then
         entry.ammo_slots = nil
         if entry.weapon then entry.weapon.ammo = nil end
-        return
+        return "refused"
     end
-    local ammo_data = collect_human_ammo(peer_id, selection_index, turret_unknown, peer_obj, certified)
+    local slot_projection = entry.ammo_slots and entry.ammo_slots[selection_index]
+    local ammo_data, ammo_class = collect_human_ammo(peer_id, selection_index, turret_unknown, peer_obj, certified, certified and slot_projection or nil)
+    if ammo_data == nil then
+        entry.ammo_slots = entry.ammo_slots or {}
+        entry.ammo_slots[selection_index] = nil
+        if entry.weapon and entry.weapon.selection_index == selection_index then
+            entry.weapon.ammo = nil
+        end
+        return "refused"
+    end
     entry.ammo_slots = entry.ammo_slots or {}
     entry.ammo_slots[selection_index] = ammo_data
     if entry.weapon and entry.weapon.selection_index == selection_index then
         entry.weapon.ammo = ammo_data
     end
+    return ammo_class or "changed"
 end
 
 local function on_crew_weapon_selected(self, slot, selection_index)
@@ -2399,7 +2478,7 @@ local function on_pm_synced_ammo_info(self, peer_id, selection_index, max_clip, 
     if type(selection_index) ~= "number" then return end
     local peer_obj = _pm_resolve_peer_obj(peer_id)
     if not _pm_verify_context(peer_obj) then return end
-    _pm_update_crew_ammo(peer_id, selection_index, peer_obj, true)
+    return _pm_update_crew_ammo(peer_id, selection_index, peer_obj, true)
 end
 
 local function on_pm_synced_cable_ties(self, peer_id, ...)
@@ -2485,8 +2564,76 @@ if RequiredScript == REQUIRED_CONTEXT_PM then
         PlayerManager = getmetatable(managers.player)
     end
     if type(PlayerManager) == "table" then
+        -- SuperBLT uses non-empty PostHook returns to override the wrapped setter's return.
+        local ammo_callback = function(...)
+            on_pm_synced_ammo_info(...)
+        end
+        local ammo_perf_enabled = false
+        if type(ModPath) == "string" and ModPath ~= ""
+            and type(io) == "table" and type(io.open) == "function" then
+            local perf_ok, perf_file = pcall(io.open, ModPath .. "KYO_CREW_AMMO_PERF", "r")
+            if perf_ok and perf_file then
+                pcall(function() perf_file:close() end)
+                ammo_perf_enabled = true
+            end
+        end
+        if ammo_perf_enabled then
+            -- Opt-in, bounded sampler: one short os.clock window and a fixed
+            -- event cap aggregate the certified ammo callback outcomes
+            -- ("identical"/"changed"/"refused") and emit a single log line.
+            -- No per-frame hook, no wrapping of the native setter itself.
+            local ammo_perf_state = {
+                start = nil,
+                window = 1.0,
+                cap = 400,
+                total = 0,
+                done = false,
+                counts = { identical = 0, changed = 0, refused = 0 },
+            }
+            local function ammo_perf_finish()
+                local counts = ammo_perf_state.counts
+                local message = string.format("[KyoHUD] crew ammo perf: %d events | identical=%d changed=%d refused=%d | window=%.3fs", ammo_perf_state.total, counts.identical, counts.changed, counts.refused, ammo_perf_state.window)
+                if type(log) == "function" then
+                    pcall(log, message)
+                end
+            end
+            local function ammo_perf_now()
+                local clock = type(os) == "table" and os.clock
+                if type(clock) ~= "function" then return nil end
+                local ok, t = pcall(clock)
+                if ok and finite(t) then return t end
+                return nil
+            end
+            ammo_callback = function(self, peer_id, selection_index, ...)
+                local outcome = on_pm_synced_ammo_info(self, peer_id, selection_index, ...)
+                if type(peer_id) ~= "number" then return end
+                if not _crew_by_peer_id[peer_id] then return end
+                local state = ammo_perf_state
+                if state.done then return end
+                local perf_now = ammo_perf_now()
+                if perf_now == nil or (state.start and perf_now < state.start) then
+                    state.done = true
+                    return
+                end
+                state.start = state.start or perf_now
+                if perf_now - state.start >= state.window then
+                    state.done = true
+                    ammo_perf_finish()
+                end
+                if not state.done then
+                    local class = type(outcome) == "string" and outcome or "refused"
+                    if not state.counts[class] then class = "refused" end
+                    state.counts[class] = state.counts[class] + 1
+                    state.total = state.total + 1
+                    if state.total >= state.cap then
+                        state.done = true
+                        ammo_perf_finish()
+                    end
+                end
+            end
+        end
         safe_post(PlayerManager, "set_synced_deployable_equipment", "KyohHUD_Actors_PM_Deployable", on_pm_synced_deployable_equipment)
-        safe_post(PlayerManager, "set_synced_ammo_info", "KyohHUD_Actors_PM_Ammo", on_pm_synced_ammo_info)
+        safe_post(PlayerManager, "set_synced_ammo_info", "KyohHUD_Actors_PM_Ammo", ammo_callback)
         safe_post(PlayerManager, "set_synced_cable_ties", "KyohHUD_Actors_PM_CableTies", on_pm_synced_cable_ties)
         safe_post(PlayerManager, "set_synced_grenades", "KyohHUD_Actors_PM_Grenades", on_pm_synced_grenades)
     end

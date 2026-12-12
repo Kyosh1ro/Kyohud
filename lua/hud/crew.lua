@@ -51,9 +51,13 @@ local function panel_alive(p)
     return p ~= nil
 end
 
+local function lookup_method(obj, key)
+    return obj[key]
+end
+
 local function safe_call(obj, method_name, ...)
     if obj == nil then return CALL_MISSING, nil end
-    local ok_get, method_or_err = pcall(function() return obj[method_name] end)
+    local ok_get, method_or_err = pcall(lookup_method, obj, method_name)
     if not ok_get then return CALL_ERROR, nil end
     if type(method_or_err) ~= "function" then return CALL_MISSING, nil end
     local ok_call, result = pcall(method_or_err, obj, ...)
@@ -171,7 +175,7 @@ end
 function C:_apply_layout()
     if not self._layout_cache then return end
     local lc = self._layout_cache
-    local state_h = (lc.state_h or 0) + (lc.carry_h or 0)
+    local state_h = (lc.state_h or 0) + (lc.carry_h or 0) + (lc.pickup_h or 0)
     local y = self._clearance_y or lc.y
     if self._root and panel_alive(self._root) then
         local tx, ty, tw, th = lc.x, y - state_h, lc.total_w, lc.card_h + state_h
@@ -193,20 +197,156 @@ function C:_apply_layout()
     end
 end
 
+-- HUDManager also animates the world name label. Route only the stock
+-- HUDTeammate card writer, before it creates an animation or completion flash.
+-- Never change visibility/alpha on the native panel or its circle bitmaps.
+local function progress_owner(r)
+    local slot = r.slot
+    if managers.hud ~= r.manager or r.manager._teammate_panels[r.index] ~= slot
+        or slot._peer_id ~= r.id or slot._ai ~= false or slot._main_player ~= false
+        or slot._panel ~= r.panel or slot._interact ~= r.circle or slot._custom_player_panel then return false end
+    local pos, token, unit = kyohud.hud.actors:crew_native_occupant(r.index, r.id)
+    return pos == r.pos and token == r.token and unit == r.unit and panel_alive(r.panel) and panel_alive(r.native)
+        and r.panel:child("player") == slot._player_panel and panel_alive(slot._player_panel)
+        and slot._player_panel:child("interact_panel") == r.native and r.circle._panel == r.native
+end
+
+local function progress_card_visible(card)
+    local rt = kyohud.hud.runtime
+    local root = get_runtime_root()
+    return root and not rt._freeflight and not rt._disabled and root:visible() and root:alpha() > 0
+        and panel_alive(C._root) and C._root:parent() == root and C._root:visible() and C._root:alpha() == 1
+        and card and panel_alive(card.root) and card.root:parent() == C._root
+        and card.root:visible() and card.root:alpha() == 1
+end
+
+local function can_start(slot, id, duration)
+    if not C._mounted or not C._render_verified or not enabled() or not C._manager
+        or slot._main_player ~= false or slot._id == HUDManager.PLAYER_PANEL or not slot._interact
+        or slot.teammate_progress ~= HUDTeammate.teammate_progress
+        or Hooks:GetFunction(HUDTeammate, "teammate_progress") ~= C._progress_writer
+        or type(id) ~= "string" or not finite(duration) or duration <= 0 then return end
+    local pos, token, unit = kyohud.hud.actors:crew_native_occupant(slot._id, slot._peer_id)
+    local shown = pos and C._native_coverage and C._native_coverage[pos]
+    if not unit or not shown or not shown.valid or shown.occupant_token ~= token or shown.slot ~= slot._id then return end
+    local r = {manager=C._manager, slot=slot, index=slot._id, panel=slot._panel,
+        id=slot._peer_id, token=token, unit=unit, pos=pos, circle=slot._interact, native=slot._interact._panel,
+        action=id, duration=duration, start=TimerManager:game():time()}
+    if finite(r.start) and progress_owner(r) and not r.native:visible() and progress_card_visible(C._cards[pos]) then return r end
+end
+
+local function forget_progress(r)
+    C._progress_routes[r.index] = nil
+    if not next(C._progress_routes) then C._progress_routes = nil end
+end
+
+local function route_progress(slot, active, id, duration, success)
+    local previous = C._progress_routes and C._progress_routes[slot._id]
+    if previous and previous.slot == slot then
+        forget_progress(previous)
+        C._last_present_time = nil
+        -- Deployables publish an empty id on completion. remove_panel instead
+        -- sends false as the id and must keep its native cleanup.
+        if active == false and previous.id == slot._peer_id and previous.panel == slot._panel
+            and (id == previous.action or id == "") then return true end
+    end
+    if active ~= true or success then return false end
+    local ok, r = pcall(can_start, slot, id, duration)
+    if not ok or not r then return false end
+    C._progress_routes = C._progress_routes or {}
+    C._progress_routes[r.index] = r
+    -- The manager PostHook publishes the timer after the slot call returns.
+    C._last_present_time = nil
+    return true
+end
+
+local function install_progress()
+    if RequiredScript ~= "lib/managers/hudmanagerpd2" or is_vr() or C._stock_progress
+        or not HUDTeammate or not Hooks or type(Hooks.GetFunction) ~= "function"
+        or type(Hooks.OverrideFunction) ~= "function" or not debug or not debug.getinfo then return end
+    local stock = Hooks:GetFunction(HUDTeammate, "teammate_progress")
+    if type(stock) ~= "function" then return end
+    local ok, info = pcall(debug.getinfo, stock, "S")
+    if not ok or not info or type(info.source) ~= "string" or
+        info.source:lower():gsub("\\", "/"):gsub("^[@=]", ""):gsub("%.lua$", "") ~= "lib/managers/hud/hudteammate" then return end
+    C._stock_progress = stock
+    C._progress_writer = function(slot, ...)
+        local rt = kyohud.hud.runtime
+        local start = rt and rt._residual_probe and rt:_residual_stamp()
+        local owned = route_progress(slot, ...)
+        if start then rt:_residual_record("crew_progress_event", start) end
+        if not owned then return stock(slot, ...) end
+    end
+    Hooks:OverrideFunction(HUDTeammate, "teammate_progress", C._progress_writer)
+end
+install_progress()
+
+local function timer_visible(card)
+    if not C._render_verified or not progress_card_visible(card) then return false end
+    local exp, bg, label, fill = card._exp, card._state_bg, card._interaction_text, card._interaction_fill
+    if not exp or not exp.interaction_text_visible or not panel_alive(bg) or not bg:visible()
+        or not panel_alive(label) or not label:visible() or label:alpha() <= 0 or label:w() <= 0
+        or label:parent() ~= card.root or exp.interaction_text.text == "" or label:text() ~= exp.interaction_text.text then return false end
+    -- At 0% the label is visible but the fill has no width yet.
+    return not exp.interaction_fill_visible or (panel_alive(fill) and fill:parent() == card.root
+        and fill:visible() and fill:alpha() > 0 and fill:w() > 0 and math.abs(fill:w() - exp.interaction_fill_geo.w) < .51)
+end
+
+local function retire_timer(card)
+    local label, fill = card._interaction_text, card._interaction_fill
+    if panel_alive(label) and label:parent() == card.root then label:set_visible(false) end
+    if panel_alive(fill) and fill:parent() == card.root then fill:set_visible(false) end
+end
+
+local function check_progress(r, t, releasing)
+    if not progress_owner(r) then return false end
+    local card = C._cards[r.pos]
+    local native = r.native:visible()
+    if not releasing and not native and r.presented then
+        local ok, visible = pcall(timer_visible, card)
+        if ok and visible then return true end
+    end
+    if r.presented and card then
+        pcall(retire_timer, card)
+        C._last_present_time = nil
+    end
+    -- One-way handoff to the same owner. Do not replay the network message
+    -- or the world label, and never restart an expired action at full duration.
+    local remaining = r.duration - math.max(0, t - r.start)
+    if not native and remaining > 0 then C._stock_progress(r.slot, true, r.action, remaining, false) end
+    return false
+end
+
+function C:check_progress(t, releasing)
+    local rt = kyohud.hud.runtime
+    local start = rt._residual_probe and rt:_residual_stamp()
+    for _, r in pairs(self._progress_routes) do
+        local ok, keep = pcall(check_progress, r, t, releasing)
+        if not ok or not keep then forget_progress(r) end
+    end
+    if start then rt:_residual_record("crew_progress_check", start) end
+end
+
 function C:_present_cards(snap, t)
     if not self._root or not panel_alive(self._root) then return end
     if not self._layout_cache then
         safe_call(self._root, "set_visible", false)
         return
     end
+    local rt = kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    local present_start = probe and probe.active and not probe.done and rt:_residual_stamp()
     local by_pos = {}
     local lc = self._layout_cache
     local carry = kyohud.hud.carry
-    local carry_h = 0
+    local carry_h, pickup_h = 0, 0
     if snap then
         for _, entry in ipairs(snap) do
             if entry and finite(entry.position) and entry.position >= 1 and entry.position <= MAX_CARDS then
                 by_pos[entry.position] = entry
+                if self._pickup_rows then
+                    pickup_h = math.max(pickup_h, kyohud.hud.pickups:crew_height(self, entry, lc))
+                end
                 if carry and entry.carry_label and entry.condition_icon ~= "mugshot_in_custody" then
                     carry_h = carry.HEIGHT * lc.card_h / REF_CARD_H
                 end
@@ -214,8 +354,8 @@ function C:_present_cards(snap, t)
         end
     end
     local any_visible = false
-    if carry_h ~= (lc.carry_h or 0) then
-        lc.carry_h = carry_h
+    if carry_h ~= (lc.carry_h or 0) or pickup_h ~= (lc.pickup_h or 0) then
+        lc.carry_h, lc.pickup_h = carry_h, pickup_h
         self:_apply_layout()
     end
     self._expected_positions = {}
@@ -223,8 +363,23 @@ function C:_present_cards(snap, t)
         local card = self._cards[i]
         if card then
             local actor = by_pos[i]
+            local row = actor and self._pickup_rows and self._pickup_rows[actor.slot]
+            card._pickup_h = row and row.token == actor.occupant_token and row.reserve or 0
             if actor then
                 self._expected_positions[i] = true
+                local action = actor.interaction
+                local route = self._progress_routes and self._progress_routes[actor.slot]
+                if route then
+                    route.presented = route.token == actor.occupant_token and route.unit == actor.unit_id and route.pos == i
+                        and action and action.enabled and not action.success and action.started_t ~= nil
+                        and action.tweak_data_id == route.action and action.duration == route.duration
+                    if not route.presented then actor.interaction = nil end
+                elseif action and action.enabled then
+                    -- Native fallback/third-party HUD: omit only our detached copy.
+                    local panels = self._manager and self._manager._teammate_panels
+                    local slot = panels and panels[actor.slot]
+                    if slot and slot._interact then actor.interaction = nil end
+                end
                 local ok = card:update(actor, t)
                 if ok then
                     local measured, height = pcall(function() return card._backdrop:h() end)
@@ -236,7 +391,7 @@ function C:_present_cards(snap, t)
                         if not finite(card._bottom_offset) or math.abs(card._bottom_offset - offset) > 0.01 then
                             card._bottom_offset = offset
                             card:set_geometry((i - 1) * (lc.card_w + lc.gap),
-                                (lc.state_h or 0) + carry_h + offset, lc.card_w, lc.card_h, self._pixel_mapping)
+                                (lc.state_h or 0) + carry_h + pickup_h + offset, lc.card_w, lc.card_h, self._pixel_mapping)
                             ok = card:update(actor, t)
                         end
                     end
@@ -259,6 +414,7 @@ function C:_present_cards(snap, t)
             end
         end
     end
+    if present_start then rt:_residual_record("crew_card_present", present_start) end
     local actors = kyohud.hud.actors
     if actors and type(actors.write_crew_native_coverage) == "function" then
         self._native_coverage = self._native_coverage or {}
@@ -271,12 +427,15 @@ function C:_present_cards(snap, t)
 end
 
 function C:_verify_render()
+    local rt = kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    local verify_start = probe and probe.active and not probe.done and rt:_residual_stamp()
     local lc = self._layout_cache
     local ok, valid = pcall(function()
         if not lc or not panel_alive(self._root) or not self._expected_positions then return false end
         if not self._root:visible() or self._root:alpha() ~= 1 then return false end
         local function close(a, b) return finite(a) and math.abs(a - b) <= 0.5 end
-        local state_h = (lc.state_h or 0) + (lc.carry_h or 0)
+        local state_h = (lc.state_h or 0) + (lc.carry_h or 0) + (lc.pickup_h or 0)
         local y = self._clearance_y or lc.y
         if not close(self._root:x(), lc.x) or not close(self._root:y(), y - state_h)
             or not close(self._root:w(), lc.total_w) or not close(self._root:h(), lc.card_h + state_h) then return false end
@@ -293,6 +452,7 @@ function C:_verify_render()
         end
         return any
     end)
+    if verify_start then rt:_residual_record("crew_card_verify", verify_start) end
     self._render_verified = ok and valid == true
     -- quality split approved 2026-11-10
     self._verify_ok_now = self._render_verified
@@ -310,7 +470,7 @@ function C:_occupied_top_offset()
                 if not panel_alive(card._state_bg) then return nil end
                 local header_ok, header = pcall(function() return card._state_bg:visible() end)
                 if not header_ok or type(header) ~= "boolean" then return nil end
-                local offset = (card._bottom_offset or 0) - (card._carry_h or 0)
+                local offset = (card._bottom_offset or 0) - (card._carry_h or 0) - (card._pickup_h or 0)
                 if header then offset = offset - (self._layout_cache.state_h or 0) end
                 top = top and math.min(top, offset) or offset
             end
@@ -409,7 +569,7 @@ function C:get_buff_exclusions(panel)
             if self._expected_positions and self._expected_positions[i] and card and card._exp then
                 local offset = card._bottom_offset or 0
                 local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
-                header = header + (card._carry_h or 0)
+                header = header + (card._carry_h or 0) + (card._pickup_h or 0)
                 row.x = px - bx + lc.x + (i - 1) * (lc.card_w + lc.gap)
                 row.y = py - by + lc.y + offset - header
                 row.w, row.h = lc.card_w, lc.card_h - offset + header
@@ -479,7 +639,9 @@ function C:mount(manager)
     end
 end
 
-function C:unmount()
+function C:unmount(manager, rebuilding)
+    if self._progress_routes and not rebuilding then self:check_progress(self._last_time, true) end
+    if self._pickup_rows then kyohud.hud.pickups:release_crew(self, rebuilding) end
     if not self._mounted and not self._root then return true end
     if self._cards then
         for i = 1, MAX_CARDS do
@@ -547,6 +709,7 @@ function C:refresh_settings(manager)
 end
 
 function C:on_heist_start(manager)
+    self._progress_routes = nil
     self._manager = manager or self._manager
     self._last_poll_time = nil
     self._last_present_time = nil
@@ -583,8 +746,12 @@ function C:update(manager, t, dt)
     if not poll and self._last_present_time ~= nil and t >= self._last_present_time and (t - self._last_present_time) < PRESENT_INTERVAL then
         return
     end
+    local rt = kyohud.hud.runtime
+    local probing = rt and rt._residual_probe
     if actors and (poll or (mgr ~= nil and actors._crew_human_add_manager == mgr)) and type(actors.refresh_crew) == "function" then
+        local start = probing and rt:_residual_stamp()
         actors:refresh_crew(mgr, t, not poll)
+        if start then rt:_residual_record("crew_roster", start) end
         if poll then
             self._last_poll_time = t
         end
@@ -594,48 +761,42 @@ function C:update(manager, t, dt)
     self._update_ran_now = true
     local snap = nil
     if actors and type(actors.get_crew_snapshot) == "function" then
+        local start = probing and rt:_residual_stamp()
         snap = actors:get_crew_snapshot()
+        if start then rt:_residual_record("crew_snapshot", start) end
     end
-    local presented = false
     if poll then
         self:_create_cards()
         self._clearance_y = nil
+    end
+    -- A poll can clear an existing conflict. Otherwise do not paint a hidden card.
+    if poll or (not self._conflict and self._layout_cache) then
         self:_apply_layout()
         local aok, alpha_now = safe_call(self._root, "alpha")
         if aok ~= CALL_OK or alpha_now ~= 1 then
             safe_call(self._root, "set_alpha", 1)
         end
-        local RT = kyohud.hud.runtime
-        if RT and type(RT._sync_crew_perkdeck) == "function" then
-            RT:_sync_crew_perkdeck(mgr, t)
+        if rt and type(rt._sync_crew_perkdeck) == "function" then
+            rt:_sync_crew_perkdeck(mgr, t)
         end
         self:_present_cards(snap, t)
+    end
+    if poll then
         self._conflict = self:_combat_conflict()
         if self._conflict and self:_settle_combat_layout() then
             self._conflict = self:_combat_conflict()
         end
-        presented = true
     end
     if self._conflict then
         safe_call(self._root, "set_visible", false)
         self._render_verified = false
+        if self._pickup_rows then kyohud.hud.pickups:release_crew(self) end
         return
     end
     if not self._layout_cache then
         safe_call(self._root, "set_visible", false)
+        if self._pickup_rows then kyohud.hud.pickups:release_crew(self) end
         return
-    end
-    if not presented then
-        self:_apply_layout()
-        local aok, alpha_now = safe_call(self._root, "alpha")
-        if aok ~= CALL_OK or alpha_now ~= 1 then
-            safe_call(self._root, "set_alpha", 1)
-        end
-        local RT = kyohud.hud.runtime
-        if RT and type(RT._sync_crew_perkdeck) == "function" then
-            RT:_sync_crew_perkdeck(mgr, t)
-        end
-        self:_present_cards(snap, t)
     end
     local verifier = self._verify_render
     if not verifier(self) then
@@ -648,12 +809,15 @@ function C:update(manager, t, dt)
             verifier = self._verify_render
             if not verifier(self) then
                 safe_call(self._root, "set_visible", false)
+                if self._pickup_rows then kyohud.hud.pickups:release_crew(self) end
                 return
             end
         else
+            if self._pickup_rows then kyohud.hud.pickups:release_crew(self) end
             return
         end
     end
+    if self._pickup_rows then kyohud.hud.pickups:sync_crew(self) end
     return {
         module = self,
         root = self._root,
@@ -667,5 +831,7 @@ function C:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
+    self._pickup_rows = nil -- final teardown: no widget reads or replay
+    self._progress_routes = nil
     self:unmount()
 end

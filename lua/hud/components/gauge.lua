@@ -923,7 +923,11 @@ local function verify_expected(self)
             if type(p.color) ~= "function" or type(p.alpha) ~= "function" then maniac_diag("full", "color_getter", "color", "callable", "missing", diag_index); return false end
             local color = p:color()
             for _, key in ipairs(RGB_KEYS) do
-                if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then maniac_diag("full", "color", key, d.color[key], color and color[key], diag_index); return false end
+                local actual = color and color[key]
+                if not isfinite(actual) or math.abs(actual - d.color[key]) > 0.001 then
+                    maniac_diag("full", "color", key, d.color[key], actual, diag_index)
+                    return false
+                end
             end
         end
         if d.layer then
@@ -964,7 +968,11 @@ local function expected_entry_valid(d, diag_verifier, diag_index)
         if type(p.color) ~= "function" or type(p.alpha) ~= "function" then if diag_verifier then maniac_diag(diag_verifier, "color_getter", "color", "callable", "missing", diag_index) end; return false end
         local color = p:color()
         for _, key in ipairs(RGB_KEYS) do
-            if not color or not isfinite(color[key]) or math.abs(color[key] - d.color[key]) > 0.001 then if diag_verifier then maniac_diag(diag_verifier, "color", key, d.color[key], color and color[key], diag_index) end; return false end
+            local actual = color and color[key]
+            if not isfinite(actual) or math.abs(actual - d.color[key]) > 0.001 then
+                if diag_verifier then maniac_diag(diag_verifier, "color", key, d.color[key], actual, diag_index) end
+                return false
+            end
         end
     end
     if d.layer then

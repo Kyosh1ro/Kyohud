@@ -1242,11 +1242,12 @@ end
 S:attach(H.runtime)
 
 -- Remote base-HUD writers reset alpha through set_color(), including every
--- resume of the health tween. Mediate only the four already leased leaves;
--- neither the native containers nor their visibility are owned here.
+-- resume of the health tween. Mediate only already leased leaves; neither
+-- the native containers nor their visibility are owned here.
 local CREW_COLOR_KEYS = {"crew_1", "crew_2", "crew_3"}
 local CREW_COLOR_RADIAL = {radial_health = true, radial_shield = true}
 local CREW_COLOR_AMMO = {ammo_clip = true, ammo_total = true}
+local CREW_COLOR_REVIVES = "revive_panel"
 
 local function crew_color_position(rt, entry)
     local settings = kyohud.settings
@@ -1309,14 +1310,16 @@ local function crew_color_group(source)
     return state, card.root
 end
 
-local function crew_color_check_chain(source, panel, weapon, name, leaf)
+local function crew_color_check_chain(source, panel, branch, name, leaf)
     local entry = source.entry
     local entry_panel, player = entry._panel, entry._player_panel
     if not entry_panel or not player or entry_panel:child("player") ~= player
         or player:parent() ~= entry_panel then return false end
-    if weapon then
+    if branch == CREW_COLOR_REVIVES then
+        if player:child(branch) ~= panel or panel:parent() ~= player then return false end
+    elseif branch then
         local weapons = player:child("weapons_panel")
-        if not weapons or weapons:parent() ~= player or weapons:child(weapon) ~= panel
+        if not weapons or weapons:parent() ~= player or weapons:child(branch) ~= panel
             or panel:parent() ~= weapons then return false end
     else
         -- During the synchronous native call the Lua field can be proxied;
@@ -1326,18 +1329,18 @@ local function crew_color_check_chain(source, panel, weapon, name, leaf)
     return panel:child(name) == leaf and leaf:parent() == panel
 end
 
-local function crew_color_leaf_current(source, panel, weapon, name, leaf)
-    local ok, matches = pcall(crew_color_check_chain, source, panel, weapon, name, leaf)
+local function crew_color_leaf_current(source, panel, branch, name, leaf)
+    local ok, matches = pcall(crew_color_check_chain, source, panel, branch, name, leaf)
     return ok and matches == true
 end
 
-local function crew_finish_color(source, panel, weapon, name, leaf, state, root, nv, record, stamp, ok, ...)
+local function crew_finish_color(source, panel, branch, name, leaf, state, root, nv, record, stamp, ok, ...)
     local rt = source.rt
     local current = rt._h5_groups and rt._h5_groups[source.key]
     if ok and select(1, ...) ~= false and current == state and H.native_visibility == nv then
         local pos, token = crew_color_position(rt, source.entry)
         if pos == source.pos and token == source.token and rt._generation == source.generation
-            and crew_color_leaf_current(source, panel, weapon, name, leaf)
+            and crew_color_leaf_current(source, panel, branch, name, leaf)
             and not nv:_finish_native_color(record) then
             -- Let the native card win if the exact owned-alpha readback fails.
             read(root, "set_visible", false)
@@ -1349,21 +1352,21 @@ local function crew_finish_color(source, panel, weapon, name, leaf, state, root,
     return ...
 end
 
-local function crew_set_color(source, panel, weapon, name, leaf, fn, ...)
+local function crew_call_color_writer(source, panel, branch, name, leaf, fn, receiver, ...)
     local rt = source.rt
     local stamp = rt:_residual_stamp()
     local state, root = crew_color_group(source)
     local nv = H.native_visibility
     if state and nv and type(nv._begin_native_color) == "function"
         and type(nv._finish_native_color) == "function"
-        and crew_color_leaf_current(source, panel, weapon, name, leaf) then
+        and crew_color_leaf_current(source, panel, branch, name, leaf) then
         local record = nv:_begin_native_color(state.owner, state.generation, leaf)
         if record then
-            return crew_finish_color(source, panel, weapon, name, leaf, state, root, nv, record, stamp,
-                pcall(fn, leaf, ...))
+            return crew_finish_color(source, panel, branch, name, leaf, state, root, nv, record, stamp,
+                pcall(fn, receiver, ...))
         end
     end
-    return fn(leaf, ...)
+    return fn(receiver, ...)
 end
 
 local function crew_color_proxy(source, panel, names, weapon)
@@ -1380,7 +1383,7 @@ local function crew_color_proxy(source, panel, names, weapon)
                     if type(fn) ~= "function" then return fn end
                     if method == "set_color" then
                         return function(_, ...)
-                            return crew_set_color(source, panel, weapon, name, leaf, fn, ...)
+                            return crew_call_color_writer(source, panel, weapon, name, leaf, fn, leaf, ...)
                         end
                     end
                     return function(_, ...) return fn(leaf, ...) end
@@ -1420,11 +1423,30 @@ local function install_crew_radial_color(class, installed, key)
     class[key] = wrapped
 end
 
+local function install_crew_revives_color(class, installed)
+    local native = class.set_revives_amount
+    if type(native) ~= "function" or installed.set_revives_amount then return end
+    local function wrapped(entry, amount, ...)
+        local source = finite(amount) and crew_color_source(entry)
+        local panel = source and read(entry._player_panel, "child", CREW_COLOR_REVIVES)
+        local bg = panel and read(panel, "child", "revive_bg")
+        if not bg then return native(entry, amount, ...) end
+        -- The synchronous native body writes the amount text and the colour
+        -- of this background. Preserve both, but keep the exact held alpha:
+        -- exposing the background would make H5 release the whole crew group.
+        return crew_call_color_writer(source, panel, CREW_COLOR_REVIVES, "revive_bg", bg,
+            native, entry, amount, ...)
+    end
+    installed.set_revives_amount = wrapped
+    class.set_revives_amount = wrapped
+end
+
 local function install_crew_color(class)
     local installed = S._installed and S._installed[class]
     if not installed then return end
     install_crew_radial_color(class, installed, "set_health")
     install_crew_radial_color(class, installed, "set_armor")
+    install_crew_revives_color(class, installed)
     local ammo = class.set_ammo_amount_by_type
     if type(ammo) ~= "function" or installed.crew_ammo then return end
     local function wrapped(entry, kind, max_clip, clip, total, max, ...)
