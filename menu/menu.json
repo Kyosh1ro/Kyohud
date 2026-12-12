@@ -256,6 +256,16 @@
     },
     {
       "type": "toggle",
+      "id": "ky_enable_interaction_bar",
+      "title": "ky_opt_enable_interaction_bar",
+      "description": "ky_opt_enable_interaction_bar_desc",
+      "callback": "KY_ToggleInteractionBar",
+      "value": "enable_interaction_bar",
+      "default_value": true,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
       "id": "ky_enable_player",
       "title": "ky_opt_enable_player",
       "description": "ky_opt_enable_player_desc",

@@ -88,6 +88,31 @@ class NVExistsTests(unittest.TestCase):
 
 
 class NVProductionTests(unittest.TestCase):
+    def test_property_reads_protect_lookup_and_call_together_without_losing_false(self):
+        lua = _svc_with_obj()
+        counts = lua.execute('''
+            local raw,n=pcall,0
+            pcall=function(...) n=n+1; return raw(...) end
+            local function read(p,k,v,err)
+                local actual,failed=svc:_read_value(p,k)
+                assert(actual==v and failed==err)
+            end
+            _obj._vis=false; _obj._alpha=0
+            read(_obj,'visible',false,false); read(_obj,'alpha',0,false)
+            local valid=n
+            local function broken() error('lost getter') end
+            for _,key in ipairs({'visible','alpha'}) do
+                read({},key,nil,false)
+                read({[key]=function() return 0/0 end},key,nil,false)
+                read({[key]=broken},key,nil,true)
+                read(setmetatable({},{__index=broken}),key,nil,true)
+            end
+            read(setmetatable({},{__index=broken}),'other',nil,false)
+            pcall=raw
+            return valid,n
+        ''')
+        self.assertEqual(counts, (2, 10))
+
     def test_production_empty_whitelist_rejects_all(self):
         lua, _ = _lua_with(None)
         lua.execute('''

@@ -158,9 +158,11 @@ local function is_alive(u)
     return ok and v == true
 end
 
+local function lookup(obj, name) return obj[name] end
+
 local function field(obj, name)
     if obj == nil then return nil end
-    local ok, v = pcall(function() return obj[name] end)
+    local ok, v = pcall(lookup, obj, name)
     if ok then return v end
 end
 
@@ -549,7 +551,9 @@ function D:reset(hud)
     outfit_primary_index, outfit_secondary_index = nil, nil
 end
 
-function D:rows(hud, report, stamp)
+-- A view owns its scratch space for one press. Public callers without a
+-- buffer still get detached snapshots. Never reuse an occupant's values.
+function D:rows(hud, report, stamp, buffer)
     local net, stats = source()
     local me = net and net:local_peer()
     local list = managers and get(managers.criminals, "characters")
@@ -563,7 +567,11 @@ function D:rows(hud, report, stamp)
     local player_tweak = tweak_data and tweak_data.player
     local lerp = player_tweak and player_tweak.SUSPICION_OFFSET_LERP or .75
     local colors = tweak_data and tweak_data.chat_colors or {}
-    local rows = {}
+    local rows = buffer and buffer.rows or {}
+    if buffer then
+        buffer.now = now
+        rows[1], rows[2], rows[3], rows[4] = nil, nil, nil, nil
+    end
     for _, rec in ipairs(list) do
         local data = rec.taken and rec.data
         local slot = data and integer(data.panel_id)
@@ -599,11 +607,15 @@ function D:rows(hud, report, stamp)
                         if start then rt:_residual_record("team_tab_armor_read", start) end
                     end
                 end
-                rows[slot] = {name = name, ai = ai, kills = k, specials = s, revives = v,
-                    skills = skills, perk = perk, ping = ping, armor = armor, detection_risk = risk,
-                    detection_maxed = risk ~= nil and risk == math.round(lerp * 100),
-                    primary_weapon = primary_weapon, secondary_weapon = secondary_weapon, active_weapon = active_weapon,
-                    color = colors[ai and #colors or id] or Color.white}
+                local row = buffer and buffer[slot] or {}
+                if buffer then buffer[slot] = row end
+                row.name, row.ai, row.kills, row.specials, row.revives = name, ai, k, s, v
+                row.skills, row.perk, row.ping = skills, perk, ping
+                row.armor, row.detection_risk = armor, risk
+                row.detection_maxed = risk ~= nil and risk == math.round(lerp * 100)
+                row.primary_weapon, row.secondary_weapon, row.active_weapon = primary_weapon, secondary_weapon, active_weapon
+                row.color = colors[ai and #colors or id] or Color.white
+                rows[slot] = row
             end
         end
     end

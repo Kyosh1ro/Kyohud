@@ -125,8 +125,23 @@ function RT:_residual_load()
             kingpin_mode = true
         end
     end
+    local mode = completion_mode and "completion" or (kingpin_mode and "kingpin" or nil)
+    if not mode then
+        local ok, flag = pcall(io.open, ModPath .. "KYO_INTERACTION_PERF", "r")
+        if ok and flag then
+            pcall(function() flag:close() end)
+            mode = "interaction"
+        end
+    end
+    if not mode then
+        local ok, flag = pcall(io.open, ModPath .. "KYO_ASSAULT_PERF", "r")
+        if ok and flag then
+            pcall(function() flag:close() end)
+            mode = "assault"
+        end
+    end
     self._residual_probe = {
-        mode = completion_mode and "completion" or (kingpin_mode and "kingpin" or nil),
+        mode = mode,
         active = false,
         done = false,
         aborted = false,
@@ -175,6 +190,11 @@ function RT:_residual_load()
             carry_pickup_land = {count = 0, sum = 0, max = 0},
             mission_pickup_layout = {count = 0, sum = 0, max = 0},
             mission_pickup_event = {count = 0, sum = 0, max = 0},
+            interaction_open = {count = 0, sum = 0, max = 0},
+            interaction_validity = {count = 0, sum = 0, max = 0},
+            interaction_width = {count = 0, sum = 0, max = 0},
+            interaction_release = {count = 0, sum = 0, max = 0},
+            interaction_handoff = {count = 0, sum = 0, max = 0},
             harmony = {count = 0, sum = 0, max = 0},
             harmony_delayed_sync = {count = 0, sum = 0, max = 0},
             perk_native_write = {count = 0, sum = 0, max = 0},
@@ -224,6 +244,7 @@ function RT:_residual_load()
             team_tab_refresh = {count = 0, sum = 0, max = 0},
             team_tab_throttled = {count = 0, sum = 0, max = 0},
             team_tab_roster = {count = 0, sum = 0, max = 0},
+            team_tab_loot = {count = 0, sum = 0, max = 0},
             team_tab_xp = {count = 0, sum = 0, max = 0},
             team_tab_footer = {count = 0, sum = 0, max = 0},
             team_tab_columns = {count = 0, sum = 0, max = 0},
@@ -643,6 +664,10 @@ function RT:_residual_finish()
         .. "; damage_feedback_verify is inclusive around the real pcall P.verify inside _sync_damage_feedback on every frame reaching it, throttled or not; damage_feedback_idle_clean covers the fresh pre-write root/edge certification of a stable zero-native-alpha frame where all 19 historical setters are skipped, read-only, no construction and no group acquisition; damage_feedback_idle_write covers the historical setter block plus its fresh certification for zero-native-alpha frames that wrote (transition to zero, idle resumes after mismatch, first mounts at zero), also including the failed pre-write certification when one exists, excluding construction and group acquisition; damage_feedback_active covers the same block for positive native alpha; the three write/clean buckets are mutually exclusive and nested under runtime; all four damage_feedback buckets are nested under harmony_duplicates for every caller"
     if p.mode == "completion" then
         label = label .. "; mode=completion"
+    elseif p.mode == "interaction" then
+        label = label .. "; mode=interaction; previous HUD tick anchor; open after qualification; handoff includes stock replay"
+    elseif p.mode == "assault" then
+        label = label .. "; mode=assault; first live HUD tick with an active wave; 20s window includes transitions, not GPU frames"
     elseif p.mode == "kingpin" then
         label = label .. "; mode=kingpin; capture anchored to previous validated update time; excludes pre-trigger and native work"
     end
@@ -785,8 +810,9 @@ function RT:_residual_finish()
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
         for _, name in ipairs({"carry_local_event", "carry_peer_event", "carry_local_layout", "carry_pickup_open", "carry_pickup_land",
+            "interaction_open", "interaction_validity", "interaction_width", "interaction_release", "interaction_handoff",
             "mission_pickup_layout", "mission_pickup_event", "team_tab_open", "team_tab_close",
-            "team_tab_event", "team_tab_refresh", "team_tab_throttled", "team_tab_roster", "team_tab_xp",
+            "team_tab_event", "team_tab_refresh", "team_tab_throttled", "team_tab_roster", "team_tab_loot", "team_tab_xp",
             "team_tab_footer", "team_tab_columns", "team_tab_weapon_render", "team_tab_armor_read", "team_tab_armor_render"}) do
             local phase = ph[name]
             message = message .. string.format("; %s %d %.3f %.3f", name, phase.count, phase.sum * 1000, phase.max * 1000)
@@ -854,6 +880,23 @@ function RT:_residual_tick(t)
     if not live then
         p.warm_start = nil
         p.last_t = nil
+        return
+    end
+    if p.mode == "assault" then
+        -- Wait through stealth/preparation without polling the game for a
+        -- second wave snapshot. Start before the first eligible HUD update.
+        local a = kyohud.hud.assault
+        if kyohud.settings.enable_assault == true and self._mounted and not self._disabled
+            and not self._freeflight and not is_vr() and self._manager and managers.hud == self._manager
+            and a and a._mounted and a._manager == self._manager and a._state and a._state.active == true then
+            p.active, p.capture_start, p.last_t = true, t, t
+        end
+        return
+    end
+    if p.mode == "interaction" then
+        -- Wait for the first qualified local hold, however late in the heist.
+        -- The SHOW relay starts capture; no clock reads or target scans here.
+        if p.last_t and t < p.last_t then p.last_t = nil else p.last_t = t end
         return
     end
     if p.mode == "kingpin" then
@@ -1474,6 +1517,8 @@ function RT:rebuild(manager)
 end
 
 function RT:refresh_settings(manager)
+    local interaction = kyohud.hud.interaction
+    if interaction then interaction:refresh_settings(manager) end
     if kyohud.settings.enable_hud_foundation == true then
         if not self._mounted or not self._root_panel or not panel_alive(self._root_panel) then
             self:mount(manager)
@@ -1513,6 +1558,7 @@ function RT:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
+    if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
     self:_coordinate_mission("destroy", manager)
     self:_coordinate_objectives("destroy", manager)
     self:_coordinate_alerts("destroy", manager)

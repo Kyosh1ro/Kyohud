@@ -717,6 +717,67 @@ class TeamTabTests(unittest.TestCase):
                 self.assertEqual(count(cards[0]),0)
                 self.assertFalse(vm.eval('hud:showing_stats_screen() or hud._updators._hud_statsscreen ~= nil'))
 
+    def test_capture_distinguishes_held_updates_loot_and_release(self):
+        vm = boot(SIZES[0], game(), True, None, True)
+        prepare(vm)
+        vm.execute('''
+            local rt, original = kyohud.hud.runtime, io.open
+            function io.open(path)
+                if path == ModPath..'KYO_RESIDUAL_PERF' then return {close=function() end} end
+            end
+            rt:_residual_load(); io.open=original
+            tab.frame(.1); tab.frame(6)
+            assert(rt._residual_probe.active)
+        ''')
+        edge(vm, 'press')
+        vm.execute('''
+            hud._hud_statsscreen:update(s.time,.01)
+            hud._hud_statsscreen:update(s.time,.25)
+            hud:on_ext_inventory_changed()
+            assert(observe().visible)
+        ''')
+        edge(vm, 'release')
+        vm.execute('''
+            tab.reports={}
+            function log(s) tab.reports[#tab.reports+1]=s end
+            tab.frame(.5); tab.frame(21); tab.frame(.5)
+            assert(not observe().visible and kyohud.hud.runtime._residual_probe.done)
+            assert(#tab.reports==1)
+        ''')
+        for phase, count in (('open', 1), ('close', 1), ('throttled', 1), ('refresh', 1),
+                             ('event', 1), ('roster', 3), ('xp', 1), ('loot', 2)):
+            self.assertIn(f'team_tab_{phase} {count} ', vm.eval('tab.reports[1]'))
+
+    def test_held_loot_events_read_both_amounts_but_only_format_changes(self):
+        vm = boot(SIZES[0], game(), True, None, False)
+        prepare(vm)
+        edge(vm, 'press')
+        self.assertIn('Payout $7,500', text(vm))
+        vm.execute('''
+            local xp = managers.experience
+            local cash = xp.cash_string
+            tab.cash_reads, tab.payout_reads, tab.small_reads = 0, 0, 0
+            tab.payout, tab.small = 7500, managers.loot:get_real_total_small_loot_value()
+            function xp:cash_string(...)
+                tab.cash_reads=tab.cash_reads+1
+                return cash(self,...)
+            end
+            function managers.money:get_potential_payout_from_current_stage()
+                tab.payout_reads=tab.payout_reads+1; return tab.payout
+            end
+            function managers.loot:get_real_total_small_loot_value()
+                tab.small_reads=tab.small_reads+1; return tab.small
+            end
+            for i=1,20 do hud:on_ext_inventory_changed() end
+            assert(observe().visible and tab.small_reads==20 and tab.payout_reads==20)
+        ''')
+        self.assertEqual(vm.eval('tab.cash_reads'), 0)
+        vm.execute('tab.payout=0; hud:on_ext_inventory_changed()')
+        self.assertIn('Payout $0', text(vm))
+        vm.execute('tab.small=997; hud:on_ext_inventory_changed()')
+        self.assertIn('Instant cash  $997', text(vm))
+        self.assertEqual(vm.eval('tab.cash_reads'), 2)
+
     def test_inventory_and_no_time_refresh_keep_painted_values_current(self):
         vm = boot(SIZES[0],game(),True,None,False); prepare(vm); edge(vm,'press')
         self.assertIn('1/2',text(vm)); self.assertNotIn('$1,250',text(vm))

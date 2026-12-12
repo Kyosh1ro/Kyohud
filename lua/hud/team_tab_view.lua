@@ -217,14 +217,32 @@ function V:header()
     if not job:current_stage_data() then return reject(self, "job.stage") end
     local stars = job:current_difficulty_stars()
     local id = tweak_data.difficulties[stars + 2]
-    local difficulty = upper(tweak_data.difficulty_name_ids[id])
-    if Global.game_settings.one_down then difficulty = difficulty .. " · " .. loc("menu_one_down") end
-    local day = loc("hud_days_title", {DAY = job:current_stage(), DAYS = #job:current_job_chain_data()})
-    self:put(self.title, loc(level.name_id)); self:put(self.meta, day .. "   /   " .. difficulty)
-    local shadow = managers.groupai:state():whisper_mode()
-    if job:is_level_ghostable(job:current_level_id()) then
-        self.ghost:show(); self.ghost:set_color(shadow and Color.white or tweak_data.screen_colors.important_1)
-    else self.ghost:hide() end
+    local difficulty_id, one_down = tweak_data.difficulty_name_ids[id], Global.game_settings.one_down
+    local stage, days = job:current_stage(), #job:current_job_chain_data()
+    local changed = self.localization ~= managers.localization
+    if changed or self.level_name ~= level.name_id then
+        self:put(self.title, loc(level.name_id))
+        self.level_name = level.name_id
+    end
+    if changed or self.stage ~= stage or self.days ~= days or self.difficulty_id ~= difficulty_id or self.one_down ~= one_down then
+        local difficulty = upper(difficulty_id)
+        if one_down then difficulty = difficulty .. " · " .. loc("menu_one_down") end
+        local day = loc("hud_days_title", {DAY = stage, DAYS = days})
+        self:put(self.meta, day .. "   /   " .. difficulty)
+        self.stage, self.days, self.difficulty_id, self.one_down = stage, days, difficulty_id, one_down
+    end
+    self.localization = managers.localization
+    local state = managers.groupai:state()
+    local shadow = state:whisper_mode()
+    local ghostable = job:is_level_ghostable(job:current_level_id()) and true or false
+    if self.ghostable ~= ghostable then
+        if ghostable then self.ghost:show() else self.ghost:hide() end
+        self.ghostable = ghostable
+    end
+    if ghostable then
+        local color = shadow and Color.white or tweak_data.screen_colors.important_1
+        if self.ghost_color ~= color then self.ghost:set_color(color); self.ghost_color = color end
+    end
     local context = ""
     if shadow then
         local pager = tweak_data.player.alarm_pager
@@ -232,7 +250,7 @@ function V:header()
             and pager.bluff_success_chance_w_skill or pager.bluff_success_chance
         local max = #chances
         for i, chance in ipairs(chances) do if chance == 0 then max = i-1; break end end
-        context = loc("hud_stats_pagers_used") .. "  " .. managers.groupai:state():get_nr_successful_alarm_pager_bluffs() .. "/" .. max
+        context = loc("hud_stats_pagers_used") .. "  " .. state:get_nr_successful_alarm_pager_bluffs() .. "/" .. max
     elseif managers.player:has_category_upgrade("player", "convert_enemies") then
         context = loc("hud_stats_enemies_converted") .. "  " .. managers.player:num_local_minions()
     end
@@ -241,13 +259,25 @@ function V:header()
 end
 
 function V:refresh_loot()
+    local rt, start = self.stamp()
     local loot, money = managers.loot, managers.money
     local req, bonus = loot:get_mandatory_bags_data(), loot:get_secured_bonus_bags_amount()
     local bags = req and req.amount and req.amount > 0 and (loot:get_secured_mandatory_bags_amount() .. "/" .. req.amount
         .. (bonus > 0 and ("+" .. bonus) or "")) or tostring(bonus)
     self:put(self.loot[1], bags); self:put(self.loot[2], managers.player:get_body_bags_amount())
-    self:put(self.instant, self.cash_label .. "  " .. cash(loot:get_real_total_small_loot_value()))
-    self:put(self.payout, loc("hud_day_payout", {MONEY = cash(money:get_potential_payout_from_current_stage())}))
+    -- Sample both totals on every notification, even when the bag count is
+    -- unchanged. Only the formatted text is reusable for this press.
+    local small = loot:get_real_total_small_loot_value()
+    if self.instant.value == nil or self.small_amount ~= small then
+        self:put(self.instant, self.cash_label .. "  " .. cash(small))
+        self.small_amount = small
+    end
+    local payout = money:get_potential_payout_from_current_stage()
+    if self.payout.value == nil or self.payout_amount ~= payout then
+        self:put(self.payout, loc("hud_day_payout", {MONEY = cash(payout)}))
+        self.payout_amount = payout
+    end
+    if start then rt:_residual_record("team_tab_loot", start) end
     return self.fits
 end
 
@@ -292,7 +322,7 @@ end
 
 function V:crew()
     local rt, start = self.stamp()
-    local src = self.data:rows(self.hud, self.report, self.stamp)
+    local src = self.data:rows(self.hud, self.report, self.stamp, self.roster)
     if start then rt:_residual_record("team_tab_roster", start) end
     if not src then return reject(self, "roster.unavailable") end
     if not next(src) then return reject(self, "roster.empty") end
@@ -303,15 +333,18 @@ function V:crew()
     if self._perk1 ~= p1 or self._perk2 ~= p2 or self._perk3 ~= p3 or self._perk4 ~= p4
         or self.row_w ~= self._col_rw then
         self._perk1, self._perk2, self._perk3, self._perk4 = p1, p2, p3, p4
-        self.perks = {p1, p2, p3, p4}
+        local perks = self.perks
+        perks[1], perks[2], perks[3], perks[4] = p1, p2, p3, p4
+        local previous = self.cols
         self:compute_columns()
-        self:_apply_columns()
+        if self.initial_layout then
+            self:_build_rows(self.initial_layout)
+            self.initial_layout = nil
+        elseif previous.perk ~= self.cols.perk or previous.x_ping ~= self.cols.x_ping then
+            self:_apply_columns(previous)
+        end
     end
-    local now
-    do
-        local ok, value = pcall(function() return Application:time() end)
-        if ok then now = value end
-    end
+    local now = self.roster.now
     for i = 1, 4 do
         local r, v = self.rows[i], src[i]
         if v then
@@ -447,29 +480,30 @@ function V:compute_columns()
     if start then rt:_residual_record("team_tab_columns", start) end
 end
 
-function V:_apply_columns()
+-- Only the perk column can change width. Moving the fixed-width cells
+-- doesn't invalidate their fitted text, even when a peer changes deck.
+function V:_apply_columns(previous)
     local c = self.cols
-    local function reheading(h, x, w, label)
-        reposition(h, x, w)
-        h.value = nil
-        self:put(h, label)
+    local resize = previous.perk ~= c.perk
+    if resize then
+        self.h_perk.p:set_w(c.perk - 6)
+        self.h_perk.value = nil
+        self:put(self.h_perk, self.perk_label)
     end
-    reheading(self.h_section, 20, c.first - 18, self.section_label)
-    reheading(self.h_perk, 8 + c.x_perk, c.perk - 6, self.perk_label)
-    reheading(self.h_kills, 8 + c.x_kills, c.kills - 6, self.kills_label)
-    reheading(self.h_specials, 8 + c.x_specials, c.specials - 6, self.specials_label)
-    reheading(self.h_weapons, 8 + c.x_weapons, c.weapons - 6, self.weapons_label)
-    reheading(self.h_armor, 8 + c.x_armor, c.armor - 6, self.armor_label)
-    reheading(self.h_ping, 8 + c.x_ping, c.ping - 6, self.ping_label)
+    self.h_perk.p:set_x(8 + c.x_perk)
+    self.h_kills.p:set_x(8 + c.x_kills)
+    self.h_specials.p:set_x(8 + c.x_specials)
+    self.h_weapons.p:set_x(8 + c.x_weapons)
+    self.h_armor.p:set_x(8 + c.x_armor)
+    if previous.x_ping ~= c.x_ping then self.h_ping.p:set_x(8 + c.x_ping) end
     for i = 1, 4 do
         local r = self.rows[i]
-        reposition(r.name, 12, c.first - 18); r.name.value = nil
-        reposition(r.skills, 12, c.first - 18); r.skills.value = nil
-        reposition(r.perk, c.x_perk, c.perk - 6); r.perk.value = nil
-        reposition(r.kills, c.x_kills, c.kills - 6); r.kills.value = nil
-        reposition(r.specials, c.x_specials, c.specials - 6); r.specials.value = nil
+        if resize then r.perk.p:set_w(c.perk - 6); r.perk.value = nil end
+        r.perk.p:set_x(c.x_perk)
+        r.kills.p:set_x(c.x_kills)
+        r.specials.p:set_x(c.x_specials)
         r.armor:set_x(c.x_armor)
-        reposition(r.ping, c.x_ping, c.ping - 6); r.ping.value = nil
+        if previous.x_ping ~= c.x_ping then r.ping.p:set_x(c.x_ping) end
         if r.wp.bmp then r.wp.bmp:set_x(self.weapons_x + r.wp.rel_x) end
         if r.ws.bmp then r.ws.bmp:set_x(self.weapons_x + r.ws.rel_x) end
     end
@@ -481,7 +515,7 @@ local function loadout_icon(parent, lane, id, now, method, x, y, w, h)
         if lane.retry and now and now < lane.retry then return end
         if lane.fails >= ICON_MAX_FAILS then return end
     else
-        lane.id, lane.path, lane.retry, lane.fails = id, nil, nil, 0
+        lane.id, lane.path, lane.retry, lane.fails, lane.alpha = id, nil, nil, 0, nil
     end
     if id == nil then
         if lane.bmp then lane.bmp:set_visible(false) end
@@ -502,9 +536,12 @@ local function loadout_icon(parent, lane, id, now, method, x, y, w, h)
     if lane.bmp then lane.bmp:set_visible(false) end
 end
 
-function V:_weapon_alpha(row, active)
-    if row.wp.bmp then row.wp.bmp:set_alpha(active == 2 and WEAPON_ACTIVE_ALPHA or WEAPON_IDLE_ALPHA) end
-    if row.ws.bmp then row.ws.bmp:set_alpha(active == 1 and WEAPON_ACTIVE_ALPHA or WEAPON_IDLE_ALPHA) end
+local function weapon_alpha(lane, active)
+    local value = active and WEAPON_ACTIVE_ALPHA or WEAPON_IDLE_ALPHA
+    if lane.path and lane.alpha ~= value then
+        lane.bmp:set_alpha(value)
+        lane.alpha = value
+    end
 end
 
 function V:render_weapons(row, v, now)
@@ -512,7 +549,8 @@ function V:render_weapons(row, v, now)
     if v then primary, secondary, active = v.primary_weapon, v.secondary_weapon, v.active_weapon end
     loadout_icon(row.p, row.wp, primary, now, "get_weapon_icon_path", self.weapons_x, 2, WEAPON_LANE_W, WEAPON_LANE_H)
     loadout_icon(row.p, row.ws, secondary, now, "get_weapon_icon_path", self.weapons_x + row.ws.rel_x, 2, WEAPON_LANE_W, WEAPON_LANE_H)
-    self:_weapon_alpha(row, active)
+    weapon_alpha(row.wp, active == 2)
+    weapon_alpha(row.ws, active == 1)
 end
 
 function V:render_armor(row, v, now)
@@ -591,9 +629,21 @@ function V.create(root, hud, data, build, stamp, report)
         end
         self.loot[i] = cell(b.loot,"value"..i,lx+20,20,cw-24,26,21,self.ink)
     end
-    self.row_w = b.rows[1]:w()
-    self.perks = {}
-    self:compute_columns()
+    -- Construct the cells at their final widths on the first live roster
+    -- read instead of painting a provisional grid and immediately refitting it.
+    self.row_w, self.initial_layout = b.rows[1]:w(), b
+    self.perks, self.roster = {}, {rows = {}}
+    self:put(cell(b.footer,"section",12,0,w-24,19,16,self.accent),upper("hud_stats_tracked"))
+    if #tracked == 0 then
+        self:put(cell(b.footer,"empty",12,19,w-24,21,17,self.soft,nil,true),loc("hud_stats_no_tracked"))
+    else
+        for i, id in ipairs(tracked) do if not self:add_track(b.tracks[i],id) then return end end
+    end
+
+    if self:refresh_loot() and self:update() then return self end
+end
+
+function V:_build_rows(b)
     local c = self.cols
     self.h_section = cell(b.team,"section",20,1,c.first-18,20,16,self.accent)
     self:put(self.h_section, self.section_label)
@@ -629,14 +679,6 @@ function V.create(root, hud, data, build, stamp, report)
         r.ws = {id = nil, path = nil, bmp = nil, fails = 0, retry = nil, rel_x = WEAPON_LANE_W + WEAPON_LANE_GAP, name = "wsec"}
         self.rows[i] = r
     end
-    self:put(cell(b.footer,"section",12,0,w-24,19,16,self.accent),upper("hud_stats_tracked"))
-    if #tracked == 0 then
-        self:put(cell(b.footer,"empty",12,19,w-24,21,17,self.soft,nil,true),loc("hud_stats_no_tracked"))
-    else
-        for i, id in ipairs(tracked) do if not self:add_track(b.tracks[i],id) then return end end
-    end
-
-    if self:refresh_loot() and self:update() then return self end
 end
 
 kyohud.team_tab_view = V

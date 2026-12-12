@@ -28,6 +28,7 @@ class ModTxtStructureTests(unittest.TestCase):
         paths = [h["script_path"] for h in self.meta["hooks"]]
         consumers = {"lua/hud/mission.lua", "lua/hud/objectives.lua", "lua/hud/alerts.lua",
                      "lua/hud/assault.lua", "lua/hud/carry.lua", "lua/hud/pickups.lua",
+                     "lua/hud/interaction.lua",
                      "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
                      "lua/hud/player.lua", "lua/hud/components/weapon.lua", "lua/hud/weapons.lua",
                      "lua/hud/components/equipment.lua", "lua/hud/equipment.lua",
@@ -121,6 +122,7 @@ class ManifestIntegrationAcceptanceTests(unittest.TestCase):
         "lua/hud/runtime.lua", "lua/hud/perk_native_writes.lua",
         "lua/hud/mission.lua", "lua/hud/objectives.lua",
         "lua/hud/alerts.lua", "lua/hud/assault.lua", "lua/hud/carry.lua", "lua/hud/pickups.lua",
+        "lua/hud/interaction.lua",
         "lua/hud/actors.lua", "lua/hud/components/gauge.lua",
         "lua/hud/player.lua",
         "lua/hud/components/weapon.lua", "lua/hud/weapons.lua",

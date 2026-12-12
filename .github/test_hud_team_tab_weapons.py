@@ -108,6 +108,86 @@ def ids(vm, slot):
 
 
 class TeamTabWeaponTests(unittest.TestCase):
+    def test_throttled_frames_still_detect_resize_but_do_not_resample_crew(self):
+        vm = board.boot(board.SIZES[0], board.game() + native_chunks(), True, None, True)
+        board.prepare(vm, 'french')
+        board.edge(vm, 'press')
+        vm.execute('''
+            local parent=s.full.panel
+            local root=parent:child('kyohud_team_tab')
+            assert(root and root:visible())
+            local sizes,rows=0,0
+            local function size(p) sizes=sizes+1; return p:w(),p:h() end
+            root.size,parent.size=size,size
+            local data=kyohud.team_tab_data
+            local read=data.rows
+            function data:rows(...) rows=rows+1; return read(self,...) end
+            for i=1,20 do hud._hud_statsscreen:update(i,1/120) end
+            assert(root:visible() and rows==0 and sizes==40, rows..'/'..sizes)
+            parent:set_w(parent:w()+1)
+            hud._hud_statsscreen:update(21,1/120)
+            assert(not parent:child('kyohud_team_tab') and rows==0)
+        ''')
+
+    def test_stable_hold_reuses_private_rows_and_only_repaints_changes(self):
+        vm = board.boot(board.SIZES[0], board.game() + native_chunks(), True, None, True)
+        board.prepare(vm, 'french')
+        vm.globals().wfact = vm.table_from(IDS)
+        vm.execute(SETUP)
+        vm.execute('''
+            local P=getmetatable(panel_double).__index
+            local alpha,write=P.set_alpha,P.set_text
+            local d=kyohud.team_tab_data
+            local rows,loc=d.rows,managers.localization.text
+            calls={alpha=0,labels=0,days=0,rows=0,new=0}
+            function P:set_alpha(...)
+                if self:name()=='wpri' or self:name()=='wsec' then calls.alpha=calls.alpha+1 end
+                return alpha(self,...)
+            end
+            function P:set_text(...)
+                if self:name()=='column_kills' then calls.labels=calls.labels+1 end
+                return write(self,...)
+            end
+            function managers.localization:text(k,...)
+                if k=='hud_days_title' then calls.days=calls.days+1 end
+                return loc(self,k,...)
+            end
+            function d:rows(...)
+                local list=rows(self,...)
+                calls.rows=calls.rows+1
+                if list~=calls.list or list[4]~=calls.me then calls.new=calls.new+1 end
+                calls.list,calls.me=list,list[4]
+                return list
+            end
+        ''')
+        board.edge(vm, 'press')
+        vm.execute('''
+            assert(observe().visible and calls.rows==1 and calls.days>0)
+            calls.alpha,calls.days=0,0 -- exclude the native stats factory and initial paint
+            for i=1,20 do hud._hud_statsscreen:update(i,.25) end
+            assert(calls.rows==21 and observe().visible)
+        ''')
+        self.assertEqual(vm.execute('return calls.new,calls.days,calls.labels,calls.alpha'), (1, 0, 1, 0))
+        vm.execute('''
+            tab.peer_inv._equipped_selection=2
+            tab.recs[4].taken=false
+            function managers.job:current_stage() return 2 end
+            hud._hud_statsscreen:update(21,.25)
+            assert(calls.alpha==2 and calls.days==1 and not calls.list[3] and observe().visible)
+            tweak_data.skilltree.specializations[18]={name_id='ky_tab_deck_long'}
+            tab_strings.ky_tab_deck_long='Super Long Perk Name'
+            s.session:local_peer()._profile.outfit_string=tab.outfit('00_12_03_00_00_18_06_00_00_23_06_00_00_16_00-18_9')
+            hud._hud_statsscreen:update(22,.25)
+            assert(calls.list[4].perk==tab_strings.ky_tab_deck_long and observe().visible)
+            assert(calls.labels==1, 'a wider perk column must not re-fit the kills label')
+            local provider=kyohud.team_tab_data
+            local a,b=provider:rows(hud),provider:rows(hud)
+            assert(a~=b and a[4]~=b[4])
+        ''')
+        self.assertEqual(ids(vm, 2), [('akm', 1), ('deagle', .35)])
+        board.edge(vm, 'release')
+        vm.execute('local count=calls.rows; tab.frame(.5); assert(not observe().visible and calls.rows==count)')
+
     def test_weapon_rows_paint_loadouts_swap_slots_and_clear_stale_peers(self):
         chunks = board.game() + native_chunks()
         for size in board.SIZES:

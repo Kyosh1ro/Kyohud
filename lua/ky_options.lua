@@ -80,6 +80,7 @@ KH._defaults = {
     melee_damage_increase = true,
     passive_health_regen = true,
     enable_hud_foundation = false,
+    enable_interaction_bar = true,
     enable_player = false,
     enable_weapons = false,
     enable_equipment = false,
@@ -350,6 +351,14 @@ MenuCallbackHandler.KY_ToggleHudFoundation = function(self, item)
     KH.Save()
     if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
         kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleInteractionBar = function(self, item)
+    KH.settings.enable_interaction_bar = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and KH.hud and KH.hud.runtime then
+        KH.hud.runtime:refresh_settings(managers.hud)
     end
 end
 

@@ -69,6 +69,7 @@
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/assault.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/carry.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/pickups.lua" },
+    { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/interaction.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/actors.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/components/gauge.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/player.lua" },

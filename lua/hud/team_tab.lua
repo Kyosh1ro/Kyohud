@@ -170,6 +170,12 @@ local function build(a)
     return visible_panel(a.root, "open", "root.visibility")
 end
 
+local function panel_size(p)
+    local read = p.size
+    if type(read) == "function" then return read(p) end
+    return p:w(), p:h()
+end
+
 local function refresh(a, method, t, dt)
     if not KH.settings.enable_team_tab then return refused("hold", "option.disabled") end
     if a.workspace then
@@ -179,7 +185,9 @@ local function refresh(a, method, t, dt)
     if not visible_panel(a.parent, "hold", "parent.visibility") then return false end
     if a.parent:child(NAME) ~= a.root then return refused("hold", "root.not_owned") end
     if not visible_panel(a.root, "hold", "root.visibility") then return false end
-    if a.root:w() ~= a.parent:w() or a.root:h() ~= a.parent:h() then return refused("hold", "root.resized") end
+    local w, h = panel_size(a.root)
+    local pw, ph = panel_size(a.parent)
+    if not (w and h and w > 0 and h > 0 and w == pw and h == ph) then return refused("hold", "root.resized") end
     if method == "loot_value_updated" then return a.view:refresh_loot(), true end
     if method == "on_ext_inventory_changed" and not a.view:refresh_loot() then return false, true end
     return a.view:update(t, dt)

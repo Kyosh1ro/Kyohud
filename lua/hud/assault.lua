@@ -568,14 +568,19 @@ local a_call_ok = "ok"
 local a_call_missing = "missing"
 local a_call_error = "error"
 
+-- Diesel can throw while indexing the object as well as when calling it.
+-- Protect both steps together and always look up the current method.
+local function a_dispatch(obj, method_name, ...)
+    local method = obj[method_name]
+    if type(method) ~= "function" then return a_call_missing end
+    return a_call_ok, (method(obj, ...))
+end
+
 local function a_safe_call(obj, method_name, ...)
     if obj == nil then return a_call_missing, nil end
-    local ok_get, method_or_err = pcall(function() return obj[method_name] end)
-    if not ok_get then return a_call_error, nil end
-    if type(method_or_err) ~= "function" then return a_call_missing, nil end
-    local ok_call, result = pcall(method_or_err, obj, ...)
-    if not ok_call then return a_call_error, nil end
-    return a_call_ok, result
+    local ok, status, result = pcall(a_dispatch, obj, method_name, ...)
+    if not ok then return a_call_error, nil end
+    return status, result
 end
 
 local function a_is_finite(v)
@@ -611,56 +616,74 @@ local function a_texture_available(path)
     return result
 end
 
+local function same_texture(actual, expected_path)
+    return actual:key() == Idstring(expected_path):key()
+end
+
 local function a_texture_matches(actual, expected_path)
     if type(expected_path) ~= "string" or expected_path == "" then return false end
     if actual == nil then return false end
     if type(actual) == "string" then return actual == expected_path end
-    local ok, matches = pcall(function()
-        return actual:key() == Idstring(expected_path):key()
-    end)
+    local ok, matches = pcall(same_texture, actual, expected_path)
     return ok and matches == true
 end
 
-local function a_index(obj, key)
-    return obj[key]
+-- Keep the hot no-argument readers fixed-arity: scalar getters return one
+-- value, while text_rect must preserve all four positions, including nils.
+local function a_scalar(prim, key)
+    local method = prim[key]
+    if type(method) ~= "function" then return false end
+    return true, (method(prim))
 end
 
 local function a_read_method(prim, method_name)
     if not prim then return false end
-    local ok_get, fn = pcall(a_index, prim, method_name)
-    if not ok_get or type(fn) ~= "function" then return false end
-    local ok, value = pcall(fn, prim)
-    if not ok then return false end
+    local ok, valid, value = pcall(a_scalar, prim, method_name)
+    if not ok or not valid then return false end
     return true, value
+end
+
+local function a_rect(prim)
+    local method = prim.text_rect
+    if type(method) ~= "function" then return false end
+    local x, y, w, h = method(prim)
+    return true, x, y, w, h
 end
 
 local function a_read_text_rect(prim)
     if not prim then return false end
-    local ok_get, fn = pcall(a_index, prim, "text_rect")
-    if not ok_get or type(fn) ~= "function" then return false end
-    local ok, x, y, w, h = pcall(fn, prim)
-    if not ok then return false end
+    local ok, valid, x, y, w, h = pcall(a_rect, prim)
+    if not ok or not valid then return false end
     return true, x, y, w, h
+end
+
+local function a_field(obj, key) return obj[key] end
+
+local function a_shape(prim)
+    local read = prim.shape
+    if type(read) == "function" then return read(prim) end
+    return prim:x(), prim:y(), prim:w(), prim:h()
+end
+
+local function a_read_shape(prim)
+    local ok, x, y, w, h = pcall(a_shape, prim)
+    if ok and a_is_finite(x) and a_is_finite(y) and a_is_finite(w) and a_is_finite(h) then
+        return x, y, w, h
+    end
+end
+
+-- The four channels form one readback. A failed component invalidates it
+-- entirely, including when a Diesel color throws while indexing its fields.
+local function a_color_values(prim)
+    local c = prim:color()
+    if type(c) ~= "table" and type(c) ~= "userdata" then return end
+    return c.r, c.g, c.b, prim:alpha()
 end
 
 local function a_read_color(prim)
     if not prim or not a_panel_alive(prim) then return nil end
-    local ok_c, c = pcall(function() return prim:color() end)
-    if not ok_c or c == nil then return nil end
-    local r, g, b
-    if type(c) == "table" then
-        r = c.r; g = c.g; b = c.b
-    elseif type(c) == "userdata" then
-        local ok_r, rv = pcall(function() return c.r end)
-        local ok_g, gv = pcall(function() return c.g end)
-        local ok_b, bv = pcall(function() return c.b end)
-        if ok_r then r = rv end
-        if ok_g then g = gv end
-        if ok_b then b = bv end
-    end
-    if not a_is_finite(r) or not a_is_finite(g) or not a_is_finite(b) then return nil end
-    local ok_a, a = pcall(function() return prim:alpha() end)
-    if not ok_a or not a_is_finite(a) then return nil end
+    local ok, r, g, b, a = pcall(a_color_values, prim)
+    if not ok or not a_is_finite(r) or not a_is_finite(g) or not a_is_finite(b) or not a_is_finite(a) then return nil end
     return r, g, b, a
 end
 
@@ -862,22 +885,22 @@ function A:_resolve_status_label()
 end
 
 function A:_resolve_ticker_text()
-    if self:_resolve_display_key() == "difficulty" then
-        return self:_resolve_banner_difficulty() or "--"
-    end
-    return self:_banner_text(self:_resolve_display_key())
+    local key, difficulty = self:_resolve_display_key()
+    if key == "difficulty" then return difficulty or "--", key end
+    return self:_banner_text(key), key
 end
 
 function A:_resolve_display_key()
     local key = self:_resolve_label_key()
     if key == "ky_hud_assault_after" or key == "ky_hud_assault_lull" then
-        return "difficulty"
+        return "difficulty", self:_resolve_banner_difficulty()
     end
     local active = self._state.active == true or self._state.endless == true
-    if active and key ~= "ky_hud_assault_preparation" and key ~= "ky_hud_assault_after"
-        and key ~= "ky_hud_assault_lull"
-        and (not self._display_reminder or key == "ky_hud_assault_build")
-        and self:_resolve_banner_difficulty() then return "difficulty" end
+    if active and key ~= "ky_hud_assault_preparation"
+        and (not self._display_reminder or key == "ky_hud_assault_build") then
+        local difficulty = self:_resolve_banner_difficulty()
+        if difficulty then return "difficulty", difficulty end
+    end
     if key == "ky_hud_assault_build" then return "ky_hud_assault_status" end
     return key
 end
@@ -1113,7 +1136,7 @@ end
 
 function A:_measure_text_w(prim)
     if not prim or not a_panel_alive(prim) then return 0 end
-    local ok, mx, my, mw, mh = pcall(function() return prim:text_rect() end)
+    local ok, mx, my, mw, mh = a_read_text_rect(prim)
     if ok and a_is_finite(mw) and mw > 0 then return mw end
     return 0
 end
@@ -1306,9 +1329,8 @@ end
 function A:_sync_ticker_text()
     if not self._ticker_a or not a_panel_alive(self._ticker_a) then return end
     if not self._ticker_b or not a_panel_alive(self._ticker_b) then return end
-    local new_text = self:_resolve_ticker_text()
+    local new_text, new_key = self:_resolve_ticker_text()
     self._ticker_x_a = 0
-    local new_key = self:_resolve_display_key()
     local old_key = self._cached_label_key
     local label_key_changed = PHASE_LABEL_KEYS[new_key] and PHASE_LABEL_KEYS[old_key] and new_key ~= old_key
     local snap_text, snap_x_a, snap_x_b, snap_w, snap_r, snap_g, snap_b
@@ -2080,7 +2102,7 @@ function A:_verify_render_residual_body()
         _pred_fail("root_panel_dead")
         return false
     end
-    local ok_parent, owned_parent = pcall(function() return self._root_panel:parent() end)
+    local ok_parent, owned_parent = a_read_method(self._root_panel, "parent")
     if not ok_parent or owned_parent~=self._parent_panel then
         _pred_fail("root_parent_mismatch")
         return false
@@ -2130,16 +2152,9 @@ function A:_verify_render_residual_body()
         return false
     end
     local tol = 0.5
-    local ox_s, ox = a_safe_call(self._root_panel, "x")
-    local oy_s, oy = a_safe_call(self._root_panel, "y")
-    local ow_s, ow = a_safe_call(self._root_panel, "w")
-    local oh_s, oh = a_safe_call(self._root_panel, "h")
-    if ox_s ~= a_call_ok or oy_s ~= a_call_ok or ow_s ~= a_call_ok or oh_s ~= a_call_ok then
-        _pred_fail("root_x_read_failed")
-        return false
-    end
-    if not a_is_finite(ox) or not a_is_finite(oy) or not a_is_finite(ow) or not a_is_finite(oh) then
-        _pred_fail("root_geom_non_finite")
+    local ox, oy, ow, oh = a_read_shape(self._root_panel)
+    if ox == nil then
+        _pred_fail("root_geom_read_failed")
         return false
     end
     if math.abs(ox - geom.root_x) > tol or math.abs(oy - geom.root_y) > tol
@@ -2147,22 +2162,15 @@ function A:_verify_render_residual_body()
         _pred_fail("root_geom_drift")
         return false
     end
-    local ok_vis, vis = pcall(function() return self._root_panel:visible() end)
+    local ok_vis, vis = a_read_method(self._root_panel, "visible")
     if not ok_vis or vis ~= true then
         _pred_fail("root_visible_false")
         return false
     end
     local bg_geom = geom.bg or geom.ticker
-    local bg_x_s, bg_x = a_safe_call(self._bg_rect, "x")
-    local bg_y_s, bg_y = a_safe_call(self._bg_rect, "y")
-    local bg_w_s, bg_w = a_safe_call(self._bg_rect, "w")
-    local bg_h_s, bg_h = a_safe_call(self._bg_rect, "h")
-    if bg_x_s ~= a_call_ok or bg_y_s ~= a_call_ok or bg_w_s ~= a_call_ok or bg_h_s ~= a_call_ok then
-        _pred_fail("bg_rect_read_failed")
-        return false
-    end
-    if not a_is_finite(bg_x) or not a_is_finite(bg_y) or not a_is_finite(bg_w) or not a_is_finite(bg_h) then
-        _pred_fail("bg_rect_non_finite")
+    local bg_x, bg_y, bg_w, bg_h = a_read_shape(self._bg_rect)
+    if bg_x == nil then
+        _pred_fail("bg_geom_read_failed")
         return false
     end
     if math.abs(bg_x - bg_geom.x) > tol or math.abs(bg_y - bg_geom.y) > tol
@@ -2170,21 +2178,14 @@ function A:_verify_render_residual_body()
         _pred_fail("bg_rect_drift")
         return false
     end
-    local ok_bv, bv = pcall(function() return self._bg_rect:visible() end)
+    local ok_bv, bv = a_read_method(self._bg_rect, "visible")
     if not ok_bv or bv ~= true then
         _pred_fail("bg_rect_visible_false")
         return false
     end
-    local tp_x_s, tp_x = a_safe_call(self._ticker_panel, "x")
-    local tp_y_s, tp_y = a_safe_call(self._ticker_panel, "y")
-    local tp_w_s, tp_w = a_safe_call(self._ticker_panel, "w")
-    local tp_h_s, tp_h = a_safe_call(self._ticker_panel, "h")
-    if tp_x_s ~= a_call_ok or tp_y_s ~= a_call_ok or tp_w_s ~= a_call_ok or tp_h_s ~= a_call_ok then
-        _pred_fail("ticker_panel_read_failed")
-        return false
-    end
-    if not a_is_finite(tp_x) or not a_is_finite(tp_y) or not a_is_finite(tp_w) or not a_is_finite(tp_h) then
-        _pred_fail("ticker_panel_non_finite")
+    local tp_x, tp_y, tp_w, tp_h = a_read_shape(self._ticker_panel)
+    if tp_x == nil then
+        _pred_fail("ticker_panel_geom_read_failed")
         return false
     end
     if math.abs(tp_x - geom.ticker.x) > tol or math.abs(tp_y - geom.ticker.y) > tol
@@ -2192,7 +2193,7 @@ function A:_verify_render_residual_body()
         _pred_fail("ticker_panel_drift")
         return false
     end
-    local ok_tv, tv = pcall(function() return self._ticker_panel:visible() end)
+    local ok_tv, tv = a_read_method(self._ticker_panel, "visible")
     if not ok_tv or tv ~= true then
         _pred_fail("ticker_panel_visible_false")
         return false
@@ -2203,12 +2204,12 @@ function A:_verify_render_residual_body()
         return false
     end
     local function check_text(prim, desired, expected_fs, skip_x, skip_y, region_y, region_h, prim_name)
-        local ok_v, v = pcall(function() return prim:visible() end)
+        local ok_v, v = a_read_method(prim, "visible")
         if not ok_v or v ~= true then
             _pred_fail(prim_name .. "_visible_false")
             return false
         end
-        local ok_t, t = pcall(function() return prim:text() end)
+        local ok_t, t = a_read_method(prim, "text")
         if not ok_t or type(t) ~= "string" then
             _pred_fail(prim_name .. "_text_read_failed")
             return false
@@ -2217,7 +2218,7 @@ function A:_verify_render_residual_body()
             _pred_fail(prim_name .. "_text_mismatch")
             return false
         end
-        local ok_fs, fs = pcall(function() return prim:font_size() end)
+        local ok_fs, fs = a_read_method(prim, "font_size")
         if not ok_fs or not a_is_finite(fs) or fs <= 0 then
             _pred_fail(prim_name .. "_font_size_invalid")
             return false
@@ -2226,16 +2227,9 @@ function A:_verify_render_residual_body()
             _pred_fail(prim_name .. "_font_size_drift")
             return false
         end
-        local s_px, px = a_safe_call(prim, "x")
-        local s_py, py = a_safe_call(prim, "y")
-        local s_pw, pw = a_safe_call(prim, "w")
-        local s_ph, ph = a_safe_call(prim, "h")
-        if s_px ~= a_call_ok or s_py ~= a_call_ok or s_pw ~= a_call_ok or s_ph ~= a_call_ok then
+        local px, py, pw, ph = a_read_shape(prim)
+        if px == nil then
             _pred_fail(prim_name .. "_geom_read_failed")
-            return false
-        end
-        if not a_is_finite(px) or not a_is_finite(py) or not a_is_finite(pw) or not a_is_finite(ph) then
-            _pred_fail(prim_name .. "_geom_non_finite")
             return false
         end
         if not skip_y and region_y then
@@ -2252,7 +2246,7 @@ function A:_verify_render_residual_body()
         if prim == title_prim and title_ok then
             mr_x, mr_y, mw, mh = title_x, title_y, title_w, title_h
         else
-            local ok_mr, rx, ry, rw, rh = pcall(function() return prim:text_rect() end)
+            local ok_mr, rx, ry, rw, rh = a_read_text_rect(prim)
             if not ok_mr then
                 _pred_fail(prim_name .. "_text_rect_failed")
                 return false
@@ -2271,7 +2265,7 @@ function A:_verify_render_residual_body()
             _pred_fail(prim_name .. "_text_rect_overflow")
             return false
         end
-        return true, px, pw
+        return true, px, pw, mw
     end
     local ok_a, tax, taw = check_text(self._ticker_a, desired_ticker, geom.ticker_font, true, false, 0, geom.ticker.h, "ticker_a")
     if not ok_a then
@@ -2322,22 +2316,15 @@ function A:_verify_render_residual_body()
         _pred_fail("no_status_texture")
         return false
     end
-    local ok_gv, gv = pcall(function() return self._glyph_prim:visible() end)
+    local ok_gv, gv = a_read_method(self._glyph_prim, "visible")
     if not ok_gv or gv ~= true then
         _pred_fail("glyph_visible_false")
         return false
     end
     if geom.status then
-        local gx_s, gx = a_safe_call(self._glyph_prim, "x")
-        local gy_s, gy = a_safe_call(self._glyph_prim, "y")
-        local gw_s, gw = a_safe_call(self._glyph_prim, "w")
-        local gh_s, gh = a_safe_call(self._glyph_prim, "h")
-        if gx_s ~= a_call_ok or gy_s ~= a_call_ok or gw_s ~= a_call_ok or gh_s ~= a_call_ok then
+        local gx, gy, gw, gh = a_read_shape(self._glyph_prim)
+        if gx == nil then
             _pred_fail("glyph_geom_read_failed")
-            return false
-        end
-        if not a_is_finite(gx) or not a_is_finite(gy) or not a_is_finite(gw) or not a_is_finite(gh) then
-            _pred_fail("glyph_geom_non_finite")
             return false
         end
         if math.abs(gx - geom.status.x) > tol or math.abs(gy - geom.status.y) > tol
@@ -2346,7 +2333,7 @@ function A:_verify_render_residual_body()
             return false
         end
     end
-    local ok_gt, gt = pcall(function() return self._glyph_prim:texture_name() end)
+    local ok_gt, gt = a_read_method(self._glyph_prim, "texture_name")
     if not ok_gt or gt == nil then
         _pred_fail("glyph_texture_read_failed")
         return false
@@ -2360,7 +2347,10 @@ function A:_verify_render_residual_body()
         _pred_fail("no_hostages_text")
         return false
     end
-    if not check_text(self._hostages_prim, desired_hostages, geom.counter_font, true, false, geom.counter_y, geom.counter_h, "hostages_prim") then
+    local hp, cp = self._hostages_prim, self._converted_prim
+    local ok_h, hx, hw, h_tw = check_text(hp, desired_hostages, geom.counter_font, true, false,
+        geom.counter_y, geom.counter_h, "hostages_prim")
+    if not ok_h then
         return false
     end
     local desired_converted = self._cached_converted_text
@@ -2368,7 +2358,9 @@ function A:_verify_render_residual_body()
         _pred_fail("no_converted_text")
         return false
     end
-    if not check_text(self._converted_prim, desired_converted, geom.counter_font, true, false, geom.counter_y, geom.counter_h, "converted_prim") then
+    local ok_c, cx, cw, c_tw = check_text(cp, desired_converted, geom.counter_font, true, false,
+        geom.counter_y, geom.counter_h, "converted_prim")
+    if not ok_c then
         return false
     end
     a_init_colors()
@@ -2454,17 +2446,17 @@ function A:_verify_render_residual_body()
                 _pred_fail(prim_name .. "_dead")
                 return false
             end
-            local ok_v, v = pcall(function() return prim:visible() end)
+            local ok_v, v = a_read_method(prim, "visible")
             if not ok_v or v ~= true then
                 _pred_fail(prim_name .. "_visible_false")
                 return false
             end
-            local ok_t, t = pcall(function() return prim:text() end)
+            local ok_t, t = a_read_method(prim, "text")
             if not ok_t or type(t) ~= "string" or t ~= snap then
                 _pred_fail(prim_name .. "_text_mismatch")
                 return false
             end
-            local ok_fs, fs = pcall(function() return prim:font_size() end)
+            local ok_fs, fs = a_read_method(prim, "font_size")
             if not ok_fs or not a_is_finite(fs) or fs <= 0 then
                 _pred_fail(prim_name .. "_font_size_invalid")
                 return false
@@ -2473,34 +2465,24 @@ function A:_verify_render_residual_body()
                 _pred_fail(prim_name .. "_font_size_drift", fs, geom.ticker_font)
                 return false
             end
-            local ok_y, y = pcall(function() return prim:y() end)
-            if not ok_y or not a_is_finite(y) then
-                _pred_fail(prim_name .. "_y_read_failed")
+            local x, y, w, h = a_read_shape(prim)
+            if x == nil then
+                _pred_fail(prim_name .. "_geom_read_failed")
                 return false
             end
             if math.abs(y - 0) > tol then
                 _pred_fail(prim_name .. "_y_drift", y, 0)
                 return false
             end
-            local ok_w, w = pcall(function() return prim:w() end)
-            if not ok_w or not a_is_finite(w) then
-                _pred_fail(prim_name .. "_w_read_failed")
-                return false
-            end
             if math.abs(w - out_w) > 1.5 then
                 _pred_fail(prim_name .. "_w_drift", w, out_w)
-                return false
-            end
-            local ok_h, h = pcall(function() return prim:h() end)
-            if not ok_h or not a_is_finite(h) then
-                _pred_fail(prim_name .. "_h_read_failed")
                 return false
             end
             if math.abs(h - out_ticker_h) > tol then
                 _pred_fail(prim_name .. "_h_drift", h, out_ticker_h)
                 return false
             end
-            local ok_l, l = pcall(function() return prim:layer() end)
+            local ok_l, l = a_read_method(prim, "layer")
             if not ok_l or not a_is_finite(l) then
                 _pred_fail(prim_name .. "_layer_read_failed")
                 return false
@@ -2509,21 +2491,16 @@ function A:_verify_render_residual_body()
                 _pred_fail(prim_name .. "_layer_drift", l, 1)
                 return false
             end
-            local ok_p, p = pcall(function() return prim:parent() end)
+            local ok_p, p = a_read_method(prim, "parent")
             if not ok_p or p ~= self._ticker_panel then
                 _pred_fail(prim_name .. "_parent_mismatch")
-                return false
-            end
-            local ok_x, x = pcall(function() return prim:x() end)
-            if not ok_x or not a_is_finite(x) then
-                _pred_fail(prim_name .. "_x_read_failed")
                 return false
             end
             if math.abs(x - exp_x) > 1.5 then
                 _pred_fail(prim_name .. "_x_drift", x, exp_x)
                 return false
             end
-            local ok_al, al = pcall(function() return prim:alpha() end)
+            local ok_al, al = a_read_method(prim, "alpha")
             if not ok_al or not a_is_finite(al) then
                 _pred_fail(prim_name .. "_alpha_read_failed")
                 return false
@@ -2532,7 +2509,7 @@ function A:_verify_render_residual_body()
                 _pred_fail(prim_name .. "_alpha_drift", al, exp_outgoing_a)
                 return false
             end
-            local ok_mr, mr_x, mr_y, mw, mh = pcall(function() return prim:text_rect() end)
+            local ok_mr, mr_x, mr_y, mw, mh = a_read_text_rect(prim)
             if not ok_mr then
                 _pred_fail(prim_name .. "_text_rect_failed")
                 return false
@@ -2597,7 +2574,7 @@ function A:_verify_render_residual_body()
             _pred_fail(prim_name .. "_dead")
             return false
         end
-        local ok_v, v = pcall(function() return prim:visible() end)
+        local ok_v, v = a_read_method(prim, "visible")
         if not ok_v or v ~= true then
             _pred_fail(prim_name .. "_visible_false")
             return false
@@ -2616,32 +2593,18 @@ function A:_verify_render_residual_body()
     if not check_visible_explicit(self._converted_icon, "converted_icon") then
         return false
     end
-    local hbg_x_s, hbg_x = a_safe_call(self._hostages_bg, "x")
-    local hbg_y_s, hbg_y = a_safe_call(self._hostages_bg, "y")
-    local hbg_w_s, hbg_w = a_safe_call(self._hostages_bg, "w")
-    local hbg_h_s, hbg_h = a_safe_call(self._hostages_bg, "h")
-    if hbg_x_s ~= a_call_ok or hbg_y_s ~= a_call_ok or hbg_w_s ~= a_call_ok or hbg_h_s ~= a_call_ok then
+    local hbg_x, hbg_y, hbg_w, hbg_h = a_read_shape(self._hostages_bg)
+    if hbg_x == nil then
         _pred_fail("hostages_bg_geom_read_failed")
         return false
     end
-    if not a_is_finite(hbg_x) or not a_is_finite(hbg_y) or not a_is_finite(hbg_w) or not a_is_finite(hbg_h) then
-        _pred_fail("hostages_bg_geom_non_finite")
-        return false
-    end
-    local cbg_x_s, cbg_x = a_safe_call(self._converted_bg, "x")
-    local cbg_y_s, cbg_y = a_safe_call(self._converted_bg, "y")
-    local cbg_w_s, cbg_w = a_safe_call(self._converted_bg, "w")
-    local cbg_h_s, cbg_h = a_safe_call(self._converted_bg, "h")
-    if cbg_x_s ~= a_call_ok or cbg_y_s ~= a_call_ok or cbg_w_s ~= a_call_ok or cbg_h_s ~= a_call_ok then
+    local cbg_x, cbg_y, cbg_w, cbg_h = a_read_shape(self._converted_bg)
+    if cbg_x == nil then
         _pred_fail("converted_bg_geom_read_failed")
         return false
     end
-    if not a_is_finite(cbg_x) or not a_is_finite(cbg_y) or not a_is_finite(cbg_w) or not a_is_finite(cbg_h) then
-        _pred_fail("converted_bg_geom_non_finite")
-        return false
-    end
-    local h_tw = self:_measure_text_w(self._hostages_prim)
-    local c_tw = self:_measure_text_w(self._converted_prim)
+    -- Same verifier, no intervening writes. Use the measured text width for
+    -- cell layout and compare it to the actual primitive width, not itself.
     local h_cw = self:_cell_width(h_tw)
     local c_cw = self:_cell_width(c_tw)
     local cg = geom.cell_gap or REF_CELL_GAP
@@ -2682,28 +2645,14 @@ function A:_verify_render_residual_body()
         _pred_fail("hostages_bg_h_drift", hbg_h, expected_cell_h)
         return false
     end
-    local hi_x_s, hi_x = a_safe_call(self._hostages_icon, "x")
-    local hi_y_s, hi_y = a_safe_call(self._hostages_icon, "y")
-    local hi_w_s, hi_w = a_safe_call(self._hostages_icon, "w")
-    local hi_h_s, hi_h = a_safe_call(self._hostages_icon, "h")
-    if hi_x_s ~= a_call_ok or hi_y_s ~= a_call_ok or hi_w_s ~= a_call_ok or hi_h_s ~= a_call_ok then
+    local hi_x, hi_y, hi_w, hi_h = a_read_shape(self._hostages_icon)
+    if hi_x == nil then
         _pred_fail("hostages_icon_geom_read_failed")
         return false
     end
-    if not a_is_finite(hi_x) or not a_is_finite(hi_y) or not a_is_finite(hi_w) or not a_is_finite(hi_h) then
-        _pred_fail("hostages_icon_geom_non_finite")
-        return false
-    end
-    local ci_x_s, ci_x = a_safe_call(self._converted_icon, "x")
-    local ci_y_s, ci_y = a_safe_call(self._converted_icon, "y")
-    local ci_w_s, ci_w = a_safe_call(self._converted_icon, "w")
-    local ci_h_s, ci_h = a_safe_call(self._converted_icon, "h")
-    if ci_x_s ~= a_call_ok or ci_y_s ~= a_call_ok or ci_w_s ~= a_call_ok or ci_h_s ~= a_call_ok then
+    local ci_x, ci_y, ci_w, ci_h = a_read_shape(self._converted_icon)
+    if ci_x == nil then
         _pred_fail("converted_icon_geom_read_failed")
-        return false
-    end
-    if not a_is_finite(ci_x) or not a_is_finite(ci_y) or not a_is_finite(ci_w) or not a_is_finite(ci_h) then
-        _pred_fail("converted_icon_geom_non_finite")
         return false
     end
     local pad = geom.cell_pad or REF_CELL_PAD
@@ -2712,31 +2661,23 @@ function A:_verify_render_residual_body()
     if expected_icon_y < expected_counter_y then expected_icon_y = expected_counter_y end
     local expected_hi_x = expected_h_x + pad
     local expected_ci_x = expected_c_x + pad
-    local function counter_geometry(p, expected_x, width, prim_name)
-        local ok, same = pcall(function()
-            return math.abs(p:x()-expected_x)<=tol and math.abs(p:w()-width)<=tol
-                and p:parent()==self._root_panel
-        end)
-        if not ok then
-            _pred_fail(prim_name .. "_geom_read_failed")
-            return false
-        end
-        if same ~= true then
-            _pred_fail(prim_name .. "_geom_drift")
-            return false
-        end
-        return true
-    end
     if expected_h_x<0 then
         _pred_fail("hostages_prim_x_negative")
         return false
     end
-    if not counter_geometry(self._hostages_prim,
-        expected_h_x+pad+isz+(geom.icon_gap or REF_ICON_GAP),h_tw, "hostages_prim") then
+    local inset = pad + isz + (geom.icon_gap or REF_ICON_GAP)
+    if hp ~= self._hostages_prim or cp ~= self._converted_prim or not a_panel_alive(hp) or not a_panel_alive(cp) then
+        _pred_fail("counter_identity_changed")
         return false
     end
-    if not counter_geometry(self._converted_prim,
-        expected_c_x+pad+isz+(geom.icon_gap or REF_ICON_GAP),c_tw, "converted_prim") then
+    local h_ok, h_parent = a_read_method(hp, "parent")
+    if not h_ok or h_parent ~= self._root_panel or math.abs(hx-(expected_h_x+inset))>tol or math.abs(hw-h_tw)>tol then
+        _pred_fail("hostages_prim_geom_drift")
+        return false
+    end
+    local c_ok, c_parent = a_read_method(cp, "parent")
+    if not c_ok or c_parent ~= self._root_panel or math.abs(cx-(expected_c_x+inset))>tol or math.abs(cw-c_tw)>tol then
+        _pred_fail("converted_prim_geom_drift")
         return false
     end
     if math.abs(hi_x - expected_hi_x) > tol then
@@ -2771,7 +2712,7 @@ function A:_verify_render_residual_body()
         _pred_fail("converted_icon_h_drift", ci_h, isz)
         return false
     end
-    local ok_hi_tex, hi_tex = pcall(function() return self._hostages_icon:texture_name() end)
+    local ok_hi_tex, hi_tex = a_read_method(self._hostages_icon, "texture_name")
     if not ok_hi_tex or hi_tex == nil then
         _pred_fail("hostages_icon_texture_read_failed")
         return false
@@ -2780,7 +2721,7 @@ function A:_verify_render_residual_body()
         _pred_fail("hostages_icon_texture_mismatch")
         return false
     end
-    local ok_ci_tex, ci_tex = pcall(function() return self._converted_icon:texture_name() end)
+    local ok_ci_tex, ci_tex = a_read_method(self._converted_icon, "texture_name")
     if not ok_ci_tex or ci_tex == nil then
         _pred_fail("converted_icon_texture_read_failed")
         return false
@@ -2795,7 +2736,7 @@ function A:_verify_render_residual_body()
             _pred_fail(prim_name .. "_dead")
             return false
         end
-        local ok_l, l = pcall(function() return prim:layer() end)
+        local ok_l, l = a_read_method(prim, "layer")
         if not ok_l or not a_is_finite(l) then
             _pred_fail(prim_name .. "_layer_read_failed")
             return false
@@ -2908,16 +2849,8 @@ function A:_verify_light_root(geom)
     if not as or not a_is_finite(alpha) or math.abs(alpha - 1) > 0.02 then
         return false
     end
-    local sx, ax = a_read_method(self._root_panel, "x")
-    local sy, ay = a_read_method(self._root_panel, "y")
-    local sw, aw = a_read_method(self._root_panel, "w")
-    local sh, ah = a_read_method(self._root_panel, "h")
-    if not sx or not sy or not sw or not sh then
-        return false
-    end
-    if not a_is_finite(ax) or not a_is_finite(ay) or not a_is_finite(aw) or not a_is_finite(ah) then
-        return false
-    end
+    local ax, ay, aw, ah = a_read_shape(self._root_panel)
+    if ax == nil then return false end
     if math.abs(ax - geom.root_x) > 0.5 or math.abs(ay - geom.root_y) > 0.5
         or math.abs(aw - geom.root_w) > 0.5 or math.abs(ah - geom.root_h) > 0.5 then
         return false
@@ -2936,16 +2869,8 @@ function A:_verify_light_ticker_panel(geom)
     if not vs or vis ~= true then return false end
     local as, alpha = a_read_method(self._ticker_panel, "alpha")
     if not as or not a_is_finite(alpha) or alpha <= 0 then return false end
-    local sx, ax = a_read_method(self._ticker_panel, "x")
-    local sy, ay = a_read_method(self._ticker_panel, "y")
-    local sw, aw = a_read_method(self._ticker_panel, "w")
-    local sh, ah = a_read_method(self._ticker_panel, "h")
-    if not sx or not sy or not sw or not sh then
-        return false
-    end
-    if not a_is_finite(ax) or not a_is_finite(ay) or not a_is_finite(aw) or not a_is_finite(ah) then
-        return false
-    end
+    local ax, ay, aw, ah = a_read_shape(self._ticker_panel)
+    if ax == nil then return false end
     if math.abs(ax - geom.ticker.x) > 0.5 or math.abs(ay - geom.ticker.y) > 0.5
         or math.abs(aw - geom.ticker.w) > 0.5 or math.abs(ah - geom.ticker.h) > 0.5 then
         return false
@@ -2954,7 +2879,7 @@ function A:_verify_light_ticker_panel(geom)
 end
 
 function A:_verify_light_text(prim, desired, expected_fs, expected_h,
-    expected_layer, exp_r, exp_g, exp_b, exp_a)
+    expected_layer, exp_r, exp_g, exp_b, exp_a, measured, mw, mh)
     if not prim or not a_panel_alive(prim) then return false end
     local ps, parent = a_read_method(prim, "parent")
     if not ps or parent ~= self._ticker_panel then return false end
@@ -2968,22 +2893,19 @@ function A:_verify_light_text(prim, desired, expected_fs, expected_h,
     end
     local ls, layer = a_read_method(prim, "layer")
     if not ls or layer ~= expected_layer then return false end
-    local sx, ax = a_read_method(prim, "x")
-    local sy, ay = a_read_method(prim, "y")
-    local sw, aw = a_read_method(prim, "w")
-    local sh, ah = a_read_method(prim, "h")
-    if not sx or not sy or not sw or not sh then
-        return false
-    end
-    if not a_is_finite(ax) or not a_is_finite(ay) or not a_is_finite(aw) or not a_is_finite(ah) then
-        return false
-    end
+    local ax, ay, aw, ah = a_read_shape(prim)
+    if ax == nil then return false end
     if math.abs(ay - 0) > 0.5 or math.abs(ah - expected_h) > 0.5 then
         return false
     end
-    local mr_ok, mx, my, mw, mh = a_read_text_rect(prim)
-    if not mr_ok or not a_is_finite(mw) or not a_is_finite(mh)
-        or mw <= 0 or mh <= 0 or mh > expected_h + 0.5 then
+    -- As in the full verifier, only reuse the measurement of this exact
+    -- primitive from the current title check, never from a previous frame.
+    if prim ~= measured then
+        local ok, x, y, w, h = a_read_text_rect(prim)
+        if not ok then return false end
+        mw, mh = w, h
+    end
+    if not a_is_finite(mw) or not a_is_finite(mh) or mw <= 0 or mh <= 0 or mh > expected_h + 0.5 then
         return false
     end
     local r, g, b, a = a_read_color(prim)
@@ -2991,10 +2913,10 @@ function A:_verify_light_text(prim, desired, expected_fs, expected_h,
         or math.abs(b - exp_b) > 0.01 or math.abs(a - exp_a) > 0.02 then
         return false
     end
-    return true
+    return true, ax, aw
 end
 
-function A:_verify_light_ticker(geom)
+function A:_verify_light_ticker(geom, measured, mw, mh)
     if not geom then return false end
     local desired = self._cached_ticker_text
     if type(desired) ~= "string" or desired == "" then return false end
@@ -3007,21 +2929,13 @@ function A:_verify_light_ticker(geom)
         if p > 1 then p = 1 end
         exp_alpha = p
     end
-    if not self:_verify_light_text(self._ticker_a, desired, geom.ticker_font,
-        geom.ticker.h, 1, palette.ir, palette.ig, palette.ib, exp_alpha) then
-        return false
-    end
-    if not self:_verify_light_text(self._ticker_b, desired, geom.ticker_font,
-        geom.ticker.h, 1, palette.ir, palette.ig, palette.ib, exp_alpha) then
-        return false
-    end
-    local ok_ax, tax = a_read_method(self._ticker_a, "x")
-    local ok_aw, taw = a_read_method(self._ticker_a, "w")
-    local ok_bx, tbx = a_read_method(self._ticker_b, "x")
-    local ok_bw, tbw = a_read_method(self._ticker_b, "w")
-    if not ok_ax or not ok_aw or not ok_bx or not ok_bw then
-        return false
-    end
+    local pa, pb = self._ticker_a, self._ticker_b
+    local ok_a, tax, taw = self:_verify_light_text(pa, desired, geom.ticker_font,
+        geom.ticker.h, 1, palette.ir, palette.ig, palette.ib, exp_alpha, measured, mw, mh)
+    if not ok_a then return false end
+    local ok_b, tbx, tbw = self:_verify_light_text(pb, desired, geom.ticker_font,
+        geom.ticker.h, 1, palette.ir, palette.ig, palette.ib, exp_alpha)
+    if not ok_b or pa ~= self._ticker_a or pb ~= self._ticker_b then return false end
     if not a_is_finite(tax) or not a_is_finite(taw)
         or not a_is_finite(tbx) or not a_is_finite(tbw) then
         return false
@@ -3065,18 +2979,13 @@ function A:_verify_light_outgoing(prim, expected_x, exp_alpha, out_w, geom)
     local fs_status, fs = a_read_method(prim, "font_size")
     if not fs_status or not a_is_finite(fs) or fs <= 0
         or math.abs(fs - geom.ticker_font) > 0.5 then return false end
-    local ys, y = a_read_method(prim, "y")
-    if not ys or not a_is_finite(y) or math.abs(y - 0) > 0.5 then return false end
-    local ws, w = a_read_method(prim, "w")
-    if not ws or not a_is_finite(w) or math.abs(w - out_w) > 1.5 then return false end
-    local hs, h = a_read_method(prim, "h")
-    if not hs or not a_is_finite(h) or math.abs(h - geom.ticker.h) > 0.5 then return false end
+    local x, y, w, h = a_read_shape(prim)
+    if x == nil or math.abs(x - expected_x) > 1.5 or math.abs(y) > 0.5
+        or math.abs(w - out_w) > 1.5 or math.abs(h - geom.ticker.h) > 0.5 then return false end
     local ls, layer = a_read_method(prim, "layer")
     if not ls or not a_is_finite(layer) or math.abs(layer - 1) > 0.001 then return false end
     local ps, parent = a_read_method(prim, "parent")
     if not ps or parent ~= self._ticker_panel then return false end
-    local xs, x = a_read_method(prim, "x")
-    if not xs or not a_is_finite(x) or math.abs(x - expected_x) > 1.5 then return false end
     local as, alpha = a_read_method(prim, "alpha")
     if not as or not a_is_finite(alpha) or math.abs(alpha - exp_alpha) > 0.05 then return false end
     local mr_ok, mx, my, mw, mh = a_read_text_rect(prim)
@@ -3095,8 +3004,8 @@ function A:_verify_render_light()
     if not geom then return false end
     if not self:_verify_light_root(geom) then return false end
     if not self:_verify_light_ticker_panel(geom) then return false end
-    if not self:_verify_title() then return false end
-    if not self:_verify_light_ticker(geom) then return false end
+    local ok, measured, x, y, w, h = self:_verify_title()
+    if not ok or not self:_verify_light_ticker(geom, measured, w, h) then return false end
     if self._transition_active then
         local dur = self._transition_duration or TRANSITION_DURATION
         local p = (self._transition_elapsed or 0) / dur
@@ -3189,106 +3098,74 @@ function A:_handle_render_failure()
     self:_release_native()
 end
 
-function A:_resolve_native_targets()
-    if not self._manager then return nil end
-    local function check_parent(child, expected_parent)
-        if not child or not a_panel_alive(child) then return false end
-        local ok, p = pcall(function() return child:parent() end)
-        if not ok then return false end
-        return p == expected_parent
-    end
-    local ok_corner, corner = pcall(function() return self._manager._hud_assault_corner end)
-    if not ok_corner or not corner then return nil end
-    local ok_pnr, pnr = pcall(function() return corner._point_of_no_return end)
-    if ok_pnr and pnr == true then return nil end
-    local ok_cas, cas = pcall(function() return corner._casing end)
-    if ok_cas and cas == true then return nil end
-    local ok_hp, hp = pcall(function() return corner._hud_panel end)
-    if not ok_hp or not hp then return nil end
-    if not a_panel_alive(hp) then return nil end
-    local ok_ap, ap = pcall(function() return hp:child("assault_panel") end)
-    if not ok_ap or not ap then return nil end
-    if not a_panel_alive(ap) then return nil end
-    if not check_parent(ap, hp) then return nil end
-    local ok_icon, icon = pcall(function() return ap:child("icon_assaultbox") end)
-    if not ok_icon or not icon then return nil end
-    if not a_panel_alive(icon) then return nil end
-    if not check_parent(icon, ap) then return nil end
-    local ok_bg, bg = pcall(function() return corner._bg_box end)
-    if not ok_bg or not bg then return nil end
-    if not a_panel_alive(bg) then return nil end
-    if not check_parent(bg, ap) then return nil end
-    local ok_tp, tp = pcall(function() return bg:child("text_panel") end)
-    if not ok_tp then return nil end
-    local tp_absent = false
+-- All required lookups fail closed together. Recheck every name and parent on
+-- every pass, without allocating a protected closure for each Diesel call.
+local function belongs(child, parent)
+    return child and a_panel_alive(child) and child:parent() == parent
+end
+
+local function frame_leaves(box, held)
+    local bg = box:child("bg")
+    if not belongs(bg, box) then return end
+    local lt = box:child("left_top")
+    if not belongs(lt, box) then return end
+    local lb = box:child("left_bottom")
+    if not belongs(lb, box) then return end
+    local rt = box:child("right_top")
+    if not belongs(rt, box) then return end
+    local rb = box:child("right_bottom")
+    if not belongs(rb, box) then return end
+    if held and #held == 5 and held[1] == bg and held[2] == lt and held[3] == lb
+        and held[4] == rt and held[5] == rb then return held end
+    return {bg, lt, lb, rt, rb}
+end
+
+local function resolve_targets(self, held)
+    local corner = self._manager._hud_assault_corner
+    if not corner or corner._point_of_no_return == true or corner._casing == true then return end
+    local hp = corner._hud_panel
+    if not hp or not a_panel_alive(hp) then return end
+    local ap = hp:child("assault_panel")
+    if not belongs(ap, hp) then return end
+    local icon = ap:child("icon_assaultbox")
+    if not belongs(icon, ap) then return end
+    local bg = corner._bg_box
+    if not belongs(bg, ap) then return end
+    local tp = bg:child("text_panel")
+    if tp ~= nil and ((type(tp) ~= "table" and type(tp) ~= "userdata") or not belongs(tp, bg)) then return end
+    local bg_leaves = frame_leaves(bg, held and held.bg_leaves)
+    if not bg_leaves then return end
+    local hostages_panel = hp:child("hostages_panel")
+    if not belongs(hostages_panel, hp) then return end
+    local hi = hostages_panel:child("hostages_icon")
+    if not belongs(hi, hostages_panel) then return end
+    local hb = corner._hostages_bg_box
+    if not belongs(hb, hostages_panel) then return end
+    local num = hb:child("num_hostages")
+    if not belongs(num, hb) then return end
+    local hostage_bg_leaves = frame_leaves(hb, held and held.hostage_bg_leaves)
+    if not hostage_bg_leaves then return end
     if tp == nil then
-        tp_absent = true
-    else
-        if type(tp) ~= "table" and type(tp) ~= "userdata" then return nil end
-        if not a_panel_alive(tp) then return nil end
-        if not check_parent(tp, bg) then return nil end
-    end
-    local bg_leaf_names = { "bg", "left_top", "left_bottom", "right_top", "right_bottom" }
-    local bg_leaves = {}
-    for _, name in ipairs(bg_leaf_names) do
-        local ok_l, leaf = pcall(function() return bg:child(name) end)
-        if not ok_l or not leaf then return nil end
-        if not a_panel_alive(leaf) then return nil end
-        if not check_parent(leaf, bg) then return nil end
-        bg_leaves[#bg_leaves + 1] = leaf
-    end
-    local ok_hpnl, hostages_panel = pcall(function() return hp:child("hostages_panel") end)
-    if not ok_hpnl or not hostages_panel then return nil end
-    if not a_panel_alive(hostages_panel) then return nil end
-    if not check_parent(hostages_panel, hp) then return nil end
-    local ok_hi, hi = pcall(function() return hostages_panel:child("hostages_icon") end)
-    if not ok_hi or not hi then return nil end
-    if not a_panel_alive(hi) then return nil end
-    if not check_parent(hi, hostages_panel) then return nil end
-    local ok_hb, hb = pcall(function() return corner._hostages_bg_box end)
-    if not ok_hb or not hb then return nil end
-    if not a_panel_alive(hb) then return nil end
-    if not check_parent(hb, hostages_panel) then return nil end
-    local ok_num, num = pcall(function() return hb:child("num_hostages") end)
-    if not ok_num or not num then return nil end
-    if not a_panel_alive(num) then return nil end
-    if not check_parent(num, hb) then return nil end
-    local hostage_bg_leaf_names = { "bg", "left_top", "left_bottom", "right_top", "right_bottom" }
-    local hostage_bg_leaves = {}
-    for _, name in ipairs(hostage_bg_leaf_names) do
-        local ok_l, leaf = pcall(function() return hb:child(name) end)
-        if not ok_l or not leaf then return nil end
-        if not a_panel_alive(leaf) then return nil end
-        if not check_parent(leaf, hb) then return nil end
-        hostage_bg_leaves[#hostage_bg_leaves + 1] = leaf
-    end
-    if tp_absent then
         if self._state.active == true then return nil end
         if self._state.endless == true then return nil end
         local host_anticipation = (self._state.is_host == true and self._state.phase == "anticipation")
         local client_prep_known = (self._state.client_preparation == true)
         if not host_anticipation and not client_prep_known then return nil end
-        local ok_ca, ca = pcall(function() return corner._assault end)
-        if not ok_ca then return nil end
+        local ca = corner._assault
         if ca ~= nil and ca ~= false then return nil end
-        return {
-            corner = corner,
-            hud_panel = hp,
-            text_panel = nil,
-            text_panel_absent = true,
-            bg_leaves = bg_leaves,
-            assault_icon = icon,
-            hostage_icon = hi,
-            hostage_bg = hb,
-            hostage_bg_leaves = hostage_bg_leaves,
-            num = num,
-        }
+    end
+    -- Reuse only the immutable list of identities, never a visibility proof.
+    if held and held.corner == corner and held.hud_panel == hp and held.text_panel == tp
+        and held.text_panel_absent == (tp == nil) and held.bg_leaves == bg_leaves
+        and held.assault_icon == icon and held.hostage_icon == hi and held.hostage_bg == hb
+        and held.hostage_bg_leaves == hostage_bg_leaves and held.num == num then
+        return held
     end
     return {
         corner = corner,
         hud_panel = hp,
         text_panel = tp,
-        text_panel_absent = false,
+        text_panel_absent = tp == nil,
         bg_leaves = bg_leaves,
         assault_icon = icon,
         hostage_icon = hi,
@@ -3298,16 +3175,27 @@ function A:_resolve_native_targets()
     }
 end
 
+function A:_resolve_native_targets(held)
+    if not self._manager then return nil end
+    local ok, targets = pcall(resolve_targets, self, held)
+    if ok then return targets end
+    return nil
+end
+
+local fallback_panels = {"point_of_no_return_panel", "buffs_panel"}
+local function read_child(panel, name) return panel:child(name) end
+local function group_state() return managers.groupai:state() end
+
 function A:_should_fallback_native()
     if not self._manager then return true, "disabled" end
-    local ok_corner, corner = pcall(function() return self._manager._hud_assault_corner end)
+    local ok_corner, corner = pcall(a_field, self._manager, "_hud_assault_corner")
     if not ok_corner or not corner then return true, "not_present" end
-    local ok_waves, waves = pcall(function() return corner:should_display_waves() end)
+    local ok_waves, waves = a_read_method(corner, "should_display_waves")
     if not ok_waves then return true, "should_display_waves" end
     if waves == true then return true, "should_display_waves" end
-    local ok_pnr, pnr = pcall(function() return corner._point_of_no_return end)
+    local ok_pnr, pnr = pcall(a_field, corner, "_point_of_no_return")
     if ok_pnr and pnr == true then return true, "pnr" end
-    local ok_cas, cas = pcall(function() return corner._casing end)
+    local ok_cas, cas = pcall(a_field, corner, "_casing")
     if ok_cas and cas == true then return true, "casing" end
     local AL = kyohud and kyohud.hud and kyohud.hud.alerts
     if type(AL) == "table" and type(AL.blocks_assault) == "function" then
@@ -3318,33 +3206,32 @@ function A:_should_fallback_native()
             return true, "alerts_blocking"
         end
     else
-        local ok_hp2, hp2 = pcall(function() return corner._hud_panel end)
+        local ok_hp2, hp2 = pcall(a_field, corner, "_hud_panel")
         if ok_hp2 and hp2 and a_panel_alive(hp2) then
-            local ok_cp, cp = pcall(function() return hp2:child("casing_panel") end)
+            local ok_cp, cp = pcall(read_child, hp2, "casing_panel")
             if ok_cp and cp and a_panel_alive(cp) then
-                local ok_cv, cv = pcall(function() return cp:visible() end)
+                local ok_cv, cv = a_read_method(cp, "visible")
                 if ok_cv and cv == true then return true, "casing" end
             end
         end
     end
-    local ok_hp, hp = pcall(function() return corner._hud_panel end)
+    local ok_hp, hp = pcall(a_field, corner, "_hud_panel")
     if ok_hp and hp and a_panel_alive(hp) then
-        local check_panels = { "point_of_no_return_panel", "buffs_panel" }
-        for _, name in ipairs(check_panels) do
-            local ok_p, pnl = pcall(function() return hp:child(name) end)
+        for _, name in ipairs(fallback_panels) do
+            local ok_p, pnl = pcall(read_child, hp, name)
             if not ok_p then return true, "alerts_blocking" end
             if pnl and a_panel_alive(pnl) then
-                local ok_v, v = pcall(function() return pnl:visible() end)
+                local ok_v, v = a_read_method(pnl, "visible")
                 if not ok_v then return true, "alerts_blocking" end
                 if v == true then return true, "buffs" end
             end
         end
     end
-    local ok_am, am = pcall(function() return corner._assault_mode end)
+    local ok_am, am = pcall(a_field, corner, "_assault_mode")
     if ok_am and am == "phalanx" then
-        local ok_state, state = pcall(function() return managers.groupai:state() end)
+        local ok_state, state = pcall(group_state)
         if not ok_state or not state then return true, "phalanx" end
-        local ok_hunt, hunt = pcall(function() return state:get_hunt_mode() end)
+        local ok_hunt, hunt = a_read_method(state, "get_hunt_mode")
         if not ok_hunt then return true, "phalanx" end
         if hunt ~= true then return true, "phalanx" end
     end
@@ -3359,12 +3246,23 @@ function A:_should_fallback_native()
     return false
 end
 
+-- Used only during a partial rebuild. A surviving leaf may still have been
+-- changed by another HUD; never read the obsolete handles as current ones.
+local function still_target(targets, obj)
+    if obj == targets.text_panel or obj == targets.assault_icon or obj == targets.hostage_icon
+        or obj == targets.num then return true end
+    for i = 1, 5 do
+        if obj == targets.bg_leaves[i] or obj == targets.hostage_bg_leaves[i] then return true end
+    end
+    return false
+end
+
 function A:_try_acquire_native_residual_body()
     if not self._render_verified then return false end
     if self._state.presenting ~= true then return false end
     if a_is_vr() then return false end
     if self:_should_fallback_native() then return false end
-    local targets = self:_resolve_native_targets()
+    local targets = self:_resolve_native_targets(self._native_targets)
     if not targets then return false end
     if self._conflict_corner and self._conflict_corner == targets.corner then
         return false
@@ -3375,39 +3273,28 @@ function A:_try_acquire_native_residual_body()
     local nv = kyohud.hud.native_visibility
     if not nv then return false end
     local has_text_panel = (targets.text_panel ~= nil) and (not targets.text_panel_absent)
-    if self._native_acquired then
-        if self._native_corner ~= targets.corner then
-            local released = self:_release_native()
-            if not released then return false end
-        else
-            local set_changed = ((self._native_had_text_panel or false) ~= has_text_panel)
-            if not set_changed and has_text_panel and self._native_targets then
-                if self._native_targets.text_panel ~= targets.text_panel then
-                    set_changed = true
+    if self._native_acquired and self._native_corner == targets.corner then
+        -- resolve_targets returns the held table only after comparing every
+        -- current identity, including both frames and the optional ticker.
+        local same = targets == self._native_targets
+        local requests = self._native_requests
+        if not requests then return false end
+        for _, req in ipairs(requests) do
+            if same or still_target(targets, req.id) then
+                local actual, err = nv:_read_value(req.id, req.property)
+                if err or actual == nil or actual ~= req.value then
+                    self._conflict_corner = self._native_corner
+                    nv:release("assault", self._native_generation)
+                    self._native_acquired = false
+                    return false
                 end
-            end
-            if set_changed then
-                local released = self:_release_native()
-                if not released then return false end
-            else
-                local requests = self._native_requests
-                if requests then
-                    for _, req in ipairs(requests) do
-                        local actual, err = nv:_read_value(req.id, req.property)
-                        if err or actual == nil or actual ~= req.value then
-                            self._conflict_corner = self._native_corner
-                            nv:release("assault", self._native_generation)
-                            self._native_acquired = false
-                            return false
-                        end
-                    end
-                end
-                return true
             end
         end
-    elseif self._native_corner and self._native_corner ~= targets.corner then
-        local released = self:_release_native()
-        if not released then return false end
+        if same and self._native_generation == gen and self._native_had_text_panel == has_text_panel then return true end
+    end
+    if self._native_corner then
+        if not self:_release_native() or not self:_verify_render() then return false end
+        if self:_should_fallback_native() or self:_resolve_native_targets(targets) ~= targets then return false end
     end
     if has_text_panel then
         nv._whitelist[targets.text_panel] = nv._whitelist[targets.text_panel] or {}
@@ -3570,7 +3457,7 @@ end
 function A:_check_native_corner()
     if not self._native_corner then return end
     if not self._manager then return end
-    local ok_corner, corner = pcall(function() return self._manager._hud_assault_corner end)
+    local ok_corner, corner = pcall(a_field, self._manager, "_hud_assault_corner")
     if not ok_corner or not corner then return end
     if corner == self._native_corner then return end
     self:_release_native()
@@ -3913,8 +3800,10 @@ function A:_is_lull()
         and self._state.phase ~= "anticipation" and self._state.client_preparation ~= true
 end
 
+local function banner_translation(key) return managers.localization:text(key) end
+
 function A:_banner_text(key)
-    local ok, text = pcall(function() return managers.localization:text(key) end)
+    local ok, text = pcall(banner_translation, key)
     if ok and type(text)=="string" and text~="" and text~=key
         and not string.find(text,"LOC:",1,true) then return text end
     return STATUS_FALLBACKS[key] or key
@@ -4064,46 +3953,55 @@ function A:_update_title(dt)
     a_safe_call(self._title_b,"set_x",self._title_x+self._title_cycle)
 end
 
+-- Protected together by _verify_title, before and after the animation writes.
+local function title_shape(p,parent,x,y,w,h,layer)
+    if not a_panel_alive(p) or p:parent()~=parent or p:visible()~=true then return false end
+    local ax,ay,aw,ah = a_shape(p)
+    return math.abs(ax-x)<=.5 and math.abs(ay-y)<=.5 and math.abs(aw-w)<=.5 and math.abs(ah-h)<=.5
+        and p:layer()==layer
+end
+
+local function verify_title(self, g)
+    local t = g.title
+    -- Text and divider opacity are checked with their ink below.
+    if not title_shape(self._title_panel,self._root_panel,t.x,t.y,t.w,t.h,1)
+        or not (math.abs(self._title_panel:alpha()-1)<=.02) then return false end
+    local ticker = self._ticker_a
+    if not a_panel_alive(ticker) then return false end
+    local sx,sy,sw,sh = ticker:text_rect()
+    if not a_is_finite(sw) or not a_is_finite(sh) or sw>g.ticker.w+.5
+        or sh>g.ticker.h+.5 then return false end
+    if not self._title_a or not self._title_b then return false end
+    if not a_is_finite(self._title_cycle) or not a_is_finite(self._title_x)
+        or self._title_cycle<=0 or self._title_x>0 or self._title_x < -self._title_cycle then return false end
+    if self._title_run_base ~= self:_resolve_title_text()
+        or type(self._title_run_text) ~= "string" or self._title_run_text == ""
+        or self._title_w < t.w or math.abs(self._title_cycle-self._title_w)>.5 then return false end
+    local text = self._title_run_text
+    local ink = self:_banner_palette().ink
+    for i=1,2 do
+        local p = i==1 and self._title_a or self._title_b
+        if not title_shape(p,self._title_panel,self._title_x+(i-1)*self._title_cycle,0,self._title_w,t.h,1)
+            or p:text()~=text or p:font_size()~=g.ticker_font then return false end
+        local x,y,w,h = p:text_rect()
+        if not a_is_finite(w) or not a_is_finite(h) or math.abs(w-self._title_w)>1.5 or h>t.h+.5 then return false end
+        local r,green,b,alpha = a_read_color(p)
+        if not r or math.abs(r-ink.r)>.01 or math.abs(green-ink.g)>.01
+            or math.abs(b-ink.b)>.01 or math.abs(alpha-1)>.02 then return false end
+    end
+    if not title_shape(self._title_divider,self._root_panel,g.separator_x,8*g.es,2*g.es,24*g.es,2) then return false end
+    local r,green,b,alpha = a_read_color(self._title_divider)
+    if not (r and math.abs(r-ink.r)<=.01 and math.abs(green-ink.g)<=.01 and math.abs(b-ink.b)<=.01
+        and math.abs(alpha-1)<=.02) then
+        return false
+    end
+    return ticker == self._ticker_a, ticker, sx, sy, sw, sh
+end
+
 function A:_verify_title()
     local g = self._layout_cache
     if not g or not g.title then return false end
-    local ok,verified,ticker_prim,ticker_x,ticker_y,ticker_w,ticker_h = pcall(function()
-        local function shape(p,parent,x,y,w,h,layer)
-            return a_panel_alive(p) and p:parent()==parent and p:visible()==true
-                and math.abs(p:x()-x)<=.5 and math.abs(p:y()-y)<=.5
-                and math.abs(p:w()-w)<=.5 and math.abs(p:h()-h)<=.5
-                and p:layer()==layer and math.abs(p:alpha()-1)<=.02
-        end
-        local t = g.title
-        if not shape(self._title_panel,self._root_panel,t.x,t.y,t.w,t.h,1) then return false end
-        if not a_panel_alive(self._ticker_a) then return false end
-        local sx,sy,sw,sh = self._ticker_a:text_rect()
-        if not a_is_finite(sw) or not a_is_finite(sh) or sw>g.ticker.w+.5
-            or sh>g.ticker.h+.5 then return false end
-        if not self._title_a or not self._title_b then return false end
-        if not a_is_finite(self._title_cycle) or not a_is_finite(self._title_x)
-            or self._title_cycle<=0 or self._title_x>0 or self._title_x < -self._title_cycle then return false end
-        if self._title_run_base ~= self:_resolve_title_text()
-            or type(self._title_run_text) ~= "string" or self._title_run_text == ""
-            or self._title_w < t.w or math.abs(self._title_cycle-self._title_w)>.5 then return false end
-        local text = self._title_run_text
-        local ink = self:_banner_palette().ink
-        for i,p in ipairs({self._title_a,self._title_b}) do
-            if not shape(p,self._title_panel,self._title_x+(i-1)*self._title_cycle,0,self._title_w,t.h,1)
-                or p:text()~=text or p:font_size()~=g.ticker_font then return false end
-            local x,y,w,h = p:text_rect()
-            if not a_is_finite(w) or not a_is_finite(h) or math.abs(w-self._title_w)>1.5 or h>t.h+.5 then return false end
-            local r,green,b,alpha = a_read_color(p)
-            if not r or math.abs(r-ink.r)>.01 or math.abs(green-ink.g)>.01
-                or math.abs(b-ink.b)>.01 or math.abs(alpha-1)>.02 then return false end
-        end
-        if not shape(self._title_divider,self._root_panel,g.separator_x,8*g.es,2*g.es,24*g.es,2) then return false end
-        local r,green,b = a_read_color(self._title_divider)
-        if not (r and math.abs(r-ink.r)<=.01 and math.abs(green-ink.g)<=.01 and math.abs(b-ink.b)<=.01) then
-            return false
-        end
-        return true, self._ticker_a, sx, sy, sw, sh
-    end)
+    local ok,verified,ticker_prim,ticker_x,ticker_y,ticker_w,ticker_h = pcall(verify_title, self, g)
     if not ok or verified ~= true then return false end
     return true, ticker_prim, ticker_x, ticker_y, ticker_w, ticker_h
 end

@@ -52,33 +52,28 @@ local function is_obj_alive(obj)
     return true
 end
 
-local function safe_lookup(obj, key)
-    local ok_fn, fn = pcall(function() return obj[key] end)
-    if not ok_fn then return nil, true end
-    return fn, false
+-- A missing method is not a Diesel exception. Keep that distinction while
+-- protecting both the dynamic lookup and the invocation in one scope.
+local function read_property(obj, key)
+    local fn = obj[key]
+    if type(fn) == "function" then return (fn(obj)) end
 end
 
 function NV:_read_value(obj, property)
-    local ok, val
+    if property ~= "visible" and property ~= "alpha" then return nil, false end
+    local ok, val = pcall(read_property, obj, property)
+    if not ok then return nil, true end
     if property == "visible" then
-        local fn, lookup_err = safe_lookup(obj, "visible")
-        if lookup_err then return nil, true end
-        if type(fn) ~= "function" then return nil, false end
-        ok, val = pcall(fn, obj)
-        if not ok then return nil, true end
-        if val ~= true and val ~= false then return nil, false end
-        return val, false
+        if type(val) ~= "boolean" then return nil, false end
+    elseif not is_finite(val) then
+        return nil, false
     end
-    if property == "alpha" then
-        local fn, lookup_err = safe_lookup(obj, "alpha")
-        if lookup_err then return nil, true end
-        if type(fn) ~= "function" then return nil, false end
-        ok, val = pcall(fn, obj)
-        if not ok then return nil, true end
-        if not is_finite(val) then return nil, false end
-        return val, false
-    end
-    return nil, false
+    return val, false
+end
+
+local function write_property(obj, key, value)
+    local fn = obj[key]
+    return type(fn) == "function" and fn(obj, value) ~= false
 end
 
 function NV:_write_value(obj, property, value)
@@ -90,13 +85,8 @@ function NV:_write_value(obj, property, value)
     else
         return false
     end
-    local fn, lookup_err = safe_lookup(obj, setter_key)
-    if lookup_err then return false end
-    if type(fn) ~= "function" then return false end
-    local ok, result = pcall(fn, obj, value)
-    if not ok then return false end
-    if result == false then return false end
-    return true
+    local ok, result = pcall(write_property, obj, setter_key, value)
+    return ok and result
 end
 
 function NV:_find_entry(object, property)
