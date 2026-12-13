@@ -674,6 +674,7 @@ function P:verify()
 end
 
 local PERK_KINDS = {
+    vitals = true,
     maniac = true,
     absorption = true,
     dodge = true,
@@ -918,8 +919,10 @@ function P:_capture_and_render(mgr, checked_gauge)
     local armor = snapshot and snapshot.armor or nil
     local effects = snapshot and snapshot.health_effects or nil
     local delayed = effects and effects.delayed_damage or nil
+    local panels = self._manager and self._manager._teammate_panels
     self._delayed_source_receipt = {
         manager = mgr or self._manager,
+        entry = panels and panels[slot],
         runtime_root = rt and rt._root_panel or nil,
         generation = rt and rt._generation or nil,
         root = self._root,

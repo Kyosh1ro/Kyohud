@@ -240,7 +240,7 @@ function NV:_begin_native_color(owner, generation, leaf)
     if not err and actual == 0 then return record end
 end
 
-function NV:_finish_native_color(record, native_alpha)
+function NV:_finish_native_color(record, native_alpha, expected_alpha)
     local leaf = record.object
     if not self:_is_allowed(leaf, "alpha") or not is_obj_alive(leaf) or record.applied_value ~= 0
         or indexed_entry(self, self:_get_entry_index(), leaf, "alpha") ~= record then
@@ -254,6 +254,9 @@ function NV:_finish_native_color(record, native_alpha)
         if native_alpha == 0 then record.old_value = 0 end
         return true
     end
+    -- For writers with an explicit colour alpha, any other nonzero value
+    -- cannot be explained by that call. Leave it to the external owner.
+    if expected_alpha ~= nil and actual ~= expected_alpha then return false end
     record.old_value = actual
     if not self:_write_value(leaf, "alpha", 0) then return false end
     local after, read_error = self:_read_value(leaf, "alpha")

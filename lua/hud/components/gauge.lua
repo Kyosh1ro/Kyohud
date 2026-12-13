@@ -29,7 +29,6 @@ local INK_COPR = Color(0.95, 0.90, 0.45)
 local INK_OUTER_TRACK = Color(0, 0, 0)
 local INK_NUMERIC_BG = Color(1, .03, .035, .043)
 local INK_NUMERIC_FRAME = Color(1, 0.35, 0.38, 0.42)
-local GEOMETRY_KEYS = {"x", "y", "w", "h"}
 local RGB_KEYS = {"r", "g", "b"}
 local OUTLINE_EDGES = {"top", "bottom", "left", "right"}
 
@@ -425,18 +424,18 @@ end
 
 local function read_rgb(c) return c.r, c.g, c.b end
 
-local function place_value_cell(place, surface, bg, frame, x, w, e)
+local function place_value_cell(place, surface, bg, frame, x, w, e, visible)
     local h = 32 * e
     if surface then
         -- Both frame and translucent fill are baked in; tint at full white.
-        place(bg, x, 0, w, h, INK_ARMOR, nil, nil, 4)
+        place(bg, x, 0, w, h, INK_ARMOR, nil, nil, 4, nil, visible)
         return
     end
-    place(bg, x, 0, w, h, INK_NUMERIC_BG, nil, nil, 4, .86)
-    place(frame[1], x, 0, w, e, INK_NUMERIC_FRAME, nil, nil, 5)
-    place(frame[2], x + w - e, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5)
-    place(frame[3], x, h - e, w, e, INK_NUMERIC_FRAME, nil, nil, 5)
-    place(frame[4], x, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5)
+    place(bg, x, 0, w, h, INK_NUMERIC_BG, nil, nil, 4, .86, visible)
+    place(frame[1], x, 0, w, e, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
+    place(frame[2], x + w - e, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
+    place(frame[3], x, h - e, w, e, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
+    place(frame[4], x, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
 end
 
 -- Measure the alternate value first, leaving the requested text on screen.
@@ -489,7 +488,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     self._render_ok = isfinite(e) and e > 0
     if not self._render_ok then return end
     local ht = mode == "real" and fmt_real(health, multiplier) or fmt_pct(health)
-    local at = mode == "real" and fmt_real(armor, multiplier) or fmt_pct(armor)
+    local converted = armor and armor.converted == true and armor.provenance == "local"
+        and armor.current == 0 and armor.total == 0 and health and health.valid == true
+    local at = converted and "" or mode == "real" and fmt_real(armor, multiplier) or fmt_pct(armor)
     local hr = health and health.valid and clamp01(health.ratio) or 0
     local ar = armor and armor.valid and clamp01(armor.ratio) or 0
     local hp_ink = INK_HEALTH
@@ -565,9 +566,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     local hw = number_width(self, self._hp_measure, self.health_text, ht,
         mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), e, delta)
     local aw = number_width(self, self._ar_measure, self.armor_text, at,
-        mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), e, delta)
+        converted and "" or mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), e, delta)
     local bx, by = 14 * e + hw + 12 * e, 3 * e
-    local bw = self._w - 28 * e - hw - aw - 24 * e
+    local bw = self._w - 28 * e - hw - 12 * e - (converted and 0 or aw + 12 * e)
     if bw <= 16 * e then self._render_ok = false; return end
     -- Cocaine info meter: total/max is the capacity track, current/max the
     -- consumed fill. An explicit manager publication applied through
@@ -854,9 +855,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         end
     end
     local htx = 14 * e
-    local atx = bx + bw + 12 * e
+    local atx = self._w - 14 * e - aw
     place(self.health_text, htx, 4 * e, hw, 24 * e, hp_ink, ht, hfs, 6)
-    place(self.armor_text, atx, 4 * e, aw, 24 * e, INK_ARMOR, at, afs, 6)
+    place(self.armor_text, atx, 4 * e, aw, 24 * e, INK_ARMOR, at, afs, 6, nil, not converted)
     if self._value_surface and not delta then
         local ok, valid = pcall(value_bitmaps_valid, self)
         if not ok or not valid then
@@ -871,7 +872,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     place_value_cell(place, self._value_surface, self._health_value_bg, self._health_value_frame,
         htx - 4 * e, hw + 8 * e, e)
     place_value_cell(place, self._value_surface, self._armor_value_bg, self._armor_value_frame,
-        atx - 4 * e, aw + 8 * e, e)
+        atx - 4 * e, aw + 8 * e, e, not converted)
     local expected_len = #expected
     if not reindex and expected_len == expected_index then return end
     if expected_len > expected_index then
@@ -939,15 +940,36 @@ function G:apply_dodge(ratio, fresh_authoritative)
     return visible_ok == true, true
 end
 
+local function dimension_matches(d, key, value, verifier, index)
+    if isfinite(value) and math.abs(value - d[key]) <= 0.01 then return true end
+    if verifier then maniac_diag(verifier, "geometry", key, d[key], value, index) end
+    return false
+end
+
+-- Diesel Object:shape() returns local x, y, w, h in one call. Read again
+-- on every proof, including after a native setter. Only an absent method
+-- permits scalar getters; a malformed tuple or exception fails the proof.
+local function geometry_matches(p, d, verifier, index)
+    local shape = p.shape
+    if shape == nil then
+        return dimension_matches(d, "x", p:x(), verifier, index)
+            and dimension_matches(d, "y", p:y(), verifier, index)
+            and dimension_matches(d, "w", p:w(), verifier, index)
+            and dimension_matches(d, "h", p:h(), verifier, index)
+    end
+    local x, y, w, h = shape(p)
+    return dimension_matches(d, "x", x, verifier, index)
+        and dimension_matches(d, "y", y, verifier, index)
+        and dimension_matches(d, "w", w, verifier, index)
+        and dimension_matches(d, "h", h, verifier, index)
+end
+
 local function verify_expected(self)
     if self._value_surface and not value_bitmaps_valid(self) then return false end
     for diag_index, d in ipairs(self._expected) do
         local p = d.p
         if not p or not alive(p) then self._primitive_lost = true; maniac_diag("full", "primitive_alive", "alive", true, false, diag_index); return false end
-        for _, key in ipairs(GEOMETRY_KEYS) do
-            local value = p[key](p)
-            if not isfinite(value) or math.abs(value - d[key]) > 0.01 then maniac_diag("full", "geometry", key, d[key], value, diag_index); return false end
-        end
+        if not geometry_matches(p, d, "full", diag_index) then return false end
         local diag_visible = p:visible()
         if diag_visible ~= d.visible then maniac_diag("full", "visibility", "visible", d.visible, diag_visible, diag_index); return false end
         local alpha = p:alpha()
@@ -989,10 +1011,7 @@ end
 local function expected_entry_valid(d, diag_verifier, diag_index)
     local p = d and d.p
     if not p or not alive(p) then if diag_verifier then maniac_diag(diag_verifier, "primitive_alive", "alive", true, false, diag_index) end; return false end
-    for _, key in ipairs(GEOMETRY_KEYS) do
-        local value = p[key](p)
-        if not isfinite(value) or math.abs(value - d[key]) > 0.01 then if diag_verifier then maniac_diag(diag_verifier, "geometry", key, d[key], value, diag_index) end; return false end
-    end
+    if not geometry_matches(p, d, diag_verifier, diag_index) then return false end
     local diag_visible = p:visible()
     if diag_visible ~= d.visible then if diag_verifier then maniac_diag(diag_verifier, "visibility", "visible", d.visible, diag_visible, diag_index) end; return false end
     local alpha = p:alpha()
@@ -1212,7 +1231,24 @@ local function verify_perk_expected(self, kind, expected, index)
         if not verify_perk_primitive(self, expected, index, diag_verifier, segment.background, self.health_fill) then return false end
         if not verify_perk_primitive(self, expected, index, diag_verifier, segment.fill, self.health_fill) then return false end
     end
-    if kind == "maniac" then
+    if kind == "vitals" then
+        -- HP, shield and delayed damage share the same track. Verify the
+        -- hidden armor cell too: it must stay hidden at zero capacity.
+        if not verify_perk_primitive(self, expected, index, nil, self._delayed_armor)
+            or not verify_perk_primitive(self, expected, index, nil, self.health_text)
+            or not verify_perk_primitive(self, expected, index, nil, self.armor_text)
+            or not verify_perk_primitive(self, expected, index, nil, self._health_value_bg)
+            or not verify_perk_primitive(self, expected, index, nil, self._armor_value_bg) then return false end
+        for i = 1, 4 do
+            if not verify_perk_primitive(self, expected, index, nil, self._delayed_health[i], self.health_fill) then return false end
+            if i < 4 and not verify_perk_primitive(self, expected, index, nil, self.markers[i], self.health_fill) then return false end
+            if not self._value_surface then
+                if not verify_perk_primitive(self, expected, index, nil, self._health_value_frame[i])
+                    or not verify_perk_primitive(self, expected, index, nil, self._armor_value_frame[i]) then return false end
+            end
+        end
+        if self._value_surface and not value_bitmaps_valid(self) then return false end
+    elseif kind == "maniac" then
         if not verify_perk_primitive(self, expected, index, diag_verifier, self._info_meter_bg) then return false end
         if not verify_perk_primitive(self, expected, index, diag_verifier, self._info_meter_fill) then return false end
     elseif kind == "absorption" then
@@ -1238,7 +1274,7 @@ local function verify_perk_expected(self, kind, expected, index)
 end
 
 function G:verify_perk(kind)
-    if kind ~= "maniac" and kind ~= "absorption" and kind ~= "dodge" then
+    if kind ~= "vitals" and kind ~= "maniac" and kind ~= "absorption" and kind ~= "dodge" then
         return false
     end
     if self._render_ok ~= true or type(self._expected) ~= "table" then

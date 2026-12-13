@@ -1653,6 +1653,23 @@ local function _refresh_crew_roster(manager)
     end
 end
 
+-- The native entry also starts at 0/0 on ordinary decks. Only the current
+-- local PlayerDamage and the effective upgrade can disambiguate that tuple.
+function ACT:local_armor_converted(manager, unit, cd, current, maximum)
+    if current ~= 0 or maximum ~= 0 or not unit or not cd or cd._unit ~= unit
+        or self._local_unit ~= unit or self._mgr ~= manager or managers.hud ~= manager then return false end
+    local slot = player_panel_slot()
+    local panel = get_panel(manager, slot)
+    if not panel or panel._id ~= slot or panel._main_player ~= true
+        or not _is_panel_local(manager, slot) or resolve_local_unit() ~= unit then return false end
+    local data = panel._armor_data
+    local pm = managers.player
+    return type(data) == "table" and data.current == 0 and data.total == 0
+        and safe_invoke(unit, "character_damage") == cd
+        and safe_invoke(pm, "has_category_upgrade", "player", "armor_to_health_conversion") == true
+        and safe_invoke(pm, "upgrade_value", "player", "armor_to_health_conversion") == 100
+end
+
 function ACT:refresh(manager)
     if type(manager) ~= "table" then return end
 
@@ -1707,6 +1724,10 @@ function ACT:refresh(manager)
     if a ~= nil or ma ~= nil then
         entry.armor = build_entry(a, ma)
         entry.armor.provenance = "local"
+        if a == 0 and ma == 0 and entry.health and entry.health.valid and h >= 0
+            and self:local_armor_converted(manager, unit, cd, a, ma) then
+            entry.armor.converted = true
+        end
     else
         entry.armor = nil
     end
@@ -1796,6 +1817,7 @@ function ACT:get_actor(slot)
             ratio = r.armor.ratio,
             valid = r.armor.valid,
             provenance = r.armor.provenance,
+            converted = r.armor.converted,
         }
     end
     if r.revives ~= nil then snap.revives = r.revives end

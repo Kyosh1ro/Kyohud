@@ -214,6 +214,8 @@ function RT:_residual_load()
             interaction_handoff = {count = 0, sum = 0, max = 0},
             harmony = {count = 0, sum = 0, max = 0},
             harmony_delayed_sync = {count = 0, sum = 0, max = 0},
+            local_debt_write = {count = 0, sum = 0, max = 0},
+            local_base_write = {count = 0, sum = 0, max = 0},
             perk_native_write = {count = 0, sum = 0, max = 0},
             perk_native_sync = {count = 0, sum = 0, max = 0},
             perk_native_txn = {count = 0, sum = 0, max = 0},
@@ -1130,7 +1132,7 @@ function RT:_residual_finish()
         label, inconclusive)
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
-        for _, name in ipairs({"weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
+        for _, name in ipairs({"local_debt_write", "local_base_write", "weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
             "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds", "backdrop_reuse",
             "gauge_dds", "gauge_rects", "gear_dds", "gear_mesh", "counter_layout",
             "deployable_zero_present", "deployable_zero_throttled", "deployable_color",
@@ -1782,6 +1784,7 @@ function RT:_do_refresh()
 end
 
 function RT:unmount()
+    self._local_radial_conflict = nil
     self:_release_delayed_replacement(true)
     self:_release_reserve_replacement(true)
     self:_release_copr_replacement(true)
@@ -3308,6 +3311,27 @@ local function h5_player_downs_known(P)
     return vis_s == CALL_OK and vis == true
 end
 
+local function converted_armor_current(P, actors, entry_panel)
+    local r = P._delayed_source_receipt
+    local unit, cd = r and r.unit, r and r.damage
+    local mgr = RT._manager
+    local entry = mgr._teammate_panels[h5_player_slot()]
+    if not cd or not entry or entry ~= r.entry or entry._panel ~= entry_panel or r.manager ~= mgr
+        or r.generation ~= RT._generation or r.runtime_root ~= RT._root_panel or r.root ~= P._root
+        or r.armor_current ~= 0 or r.armor_total ~= 0 or not panel_alive(unit) then return false end
+    local _, live = safe_call(managers.player, "player_unit")
+    if live ~= unit then return false end
+    local _, damage = safe_call(unit, "character_damage")
+    if damage ~= cd then return false end
+    local _, hp = safe_call(cd, "get_real_health")
+    local _, total = safe_call(cd, "_max_health")
+    if not finite(hp) or hp ~= r.health_current or total ~= r.health_total then return false end
+    local _, current = safe_call(cd, "get_real_armor")
+    local _, maximum = safe_call(cd, "_max_armor")
+    return actors:local_armor_converted(mgr, unit, cd, current, maximum)
+        and P._render_verified == true and P:verify_perk("vitals")
+end
+
 local function h5_collect_player_targets(entry_panel, P)
     local targets = {}
     if not entry_panel or not panel_alive(entry_panel) then return targets end
@@ -3324,9 +3348,9 @@ local function h5_collect_player_targets(entry_panel, P)
             if leaf then targets[#targets + 1] = leaf end
         end
     end
-    local player = h5_child(entry_panel, "player")
+    local player = h5_child_verified(entry_panel, "player")
     if player then
-        local radial = h5_child(player, "radial_health_panel")
+        local radial = h5_child_verified(player, "radial_health_panel")
         if radial then
             -- Read the live actor registry directly instead of re-snapshotting
             -- it: the player module already ran ACT:refresh/get_actor this frame
@@ -3337,12 +3361,19 @@ local function h5_collect_player_targets(entry_panel, P)
                 and actor_reg.health ~= nil and actor_reg.health.valid == true
             local armor_valid = actor_reg ~= nil
                 and actor_reg.armor ~= nil and actor_reg.armor.valid == true
+            local rendered = P._gauge and P._gauge._armor
+            if rendered and rendered.converted then
+                armor_valid = health_valid and actor_reg.armor and actor_reg.armor.current == 0
+                    and actor_reg.armor.total == 0
+                    and converted_armor_current(P, ACT, entry_panel)
+                health_valid = armor_valid
+            end
             for _, name in ipairs(H5_RADIAL_LEAVES) do
                 if name == "radial_health" and not health_valid then
                 elseif name == "radial_shield" and not armor_valid then
                 elseif name == "radial_bg" and not (health_valid and armor_valid) then
                 else
-                    local leaf = h5_child(radial, name)
+                    local leaf = h5_child_verified(radial, name)
                     if leaf then targets[#targets + 1] = leaf end
                 end
             end
@@ -4148,6 +4179,18 @@ function RT:_h5_release_group(group_key)
     return true
 end
 
+-- Release alone must not make a foreign alpha eligible on the next frame.
+function RT:_local_radial_refusal(state, leaf, name)
+    if not self._h5_groups or self._h5_groups.local_p_p ~= state then return end
+    if leaf then
+        self._local_radial_conflict = {leaf = leaf, name = name, generation = state.root_gen}
+    end
+    self:_h5_release_group("local_p_p")
+    local P = kyohud.hud.player
+    if P then safe_call(P._root, "set_visible", false) end
+    self:_release_delayed_replacement(false)
+end
+
 function RT:_h5_acquire_group(group_key, targets, source_id, property)
     property = property or "alpha"
     if property ~= "alpha" and property ~= "visible" then return end
@@ -4168,12 +4211,29 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
             and (old.property or "alpha") == property
         if same_source then
             if group_key == H5_FLASH_GROUP then old.flash_source = source_id end
+            -- Only a local HUDTeammate is covered by the color adapters.
+            -- Once identified, losing its fields must not turn a conflict
+            -- into an ordinary H5 release/requalification on this group.
+            if source_id.local_radial_writer then old.local_radial_writer = true end
             if not old._release_pending then
                 if h5_consume_sync_receipt(self, group_key, old, property, value, nv) then
                     return H5_SYNC_RECEIPT_OK
                 end
                 local ok = nv:acquire(old.owner, old.generation, old.requests)
                 if not ok then
+                    if group_key == "local_p_p" and old.local_radial_writer then
+                        local player = h5_child_verified(old.entry_panel, "player")
+                        local radial = player and h5_child_verified(player, "radial_health_panel")
+                        for _, name in ipairs(H5_RADIAL_LEAVES) do
+                            local leaf = radial and h5_child_verified(radial, name)
+                            if leaf and nv:_held_native_alpha(old.owner, old.generation, leaf) ~= nil then
+                                local _, alpha = safe_call(leaf, "alpha")
+                                if finite(alpha) and alpha ~= 0 then
+                                    return self:_local_radial_refusal(old, leaf, name)
+                                end
+                            end
+                        end
+                    end
                     self:_h5_release_group(group_key)
                 end
                 return
@@ -4217,6 +4277,7 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
         property = property,
         added = added,
         requests = requests,
+        local_radial_writer = source_id.local_radial_writer,
         flash_source = group_key == H5_FLASH_GROUP and source_id or nil,
     }
     self._h5_groups[group_key] = state
@@ -5007,6 +5068,21 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     local player_slot = h5_player_slot()
     local handled_keys = {}
     local local_entry = teammate_panels[player_slot]
+    local conflict = self._local_radial_conflict
+    if conflict and p_ok then
+        -- Use the same ancestry as collection. Losing a writer's temporary
+        -- panel reference does not prove that the conflicting leaf changed.
+        local player = h5_child_verified(local_entry and local_entry._panel, "player")
+        local radial = player and h5_child_verified(player, "radial_health_panel")
+        local current = radial and h5_child_verified(radial, conflict.name)
+        if self._generation == conflict.generation and (not current or current == conflict.leaf) then
+            safe_call(P._root, "set_visible", false)
+            self:_release_delayed_replacement(false)
+            p_vis = false
+        else
+            self._local_radial_conflict = nil
+        end
+    end
     self:_sync_damage_feedback(p_ok, p_vis, mgr, local_entry, handled_keys)
 
     if p_ok or w_ok or e_ok then
@@ -5024,6 +5100,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                             entry_panel = entry_panel,
                             manager = mgr,
                             root_gen = self._generation,
+                            local_radial_writer = entry._main_player == true and entry._id == player_slot,
                         })
                     else
                         self:_h5_release_group(key .. "_p")
@@ -5521,10 +5598,9 @@ local function dr_root_visible(P)
     return status == CALL_OK and visible == true
 end
 
--- Read only a valid local active debt whose source identity still matches the
--- owned receipt. Direct source replacement, unknown/NaN live data and inactive
--- debt deliberately return nil so the caller keeps the existing refusal path.
-local function dr_live_source(P, mgr)
+-- Return scalars: each native write needs independent before/after reads.
+-- Only base writers can validate an idle source; debt repair needs activity.
+local function dr_live_source(P, mgr, include_idle)
     local receipt = P and P._delayed_source_receipt
     if type(receipt) ~= "table" then return nil end
     if receipt.manager ~= mgr or receipt.root ~= P._root
@@ -5537,44 +5613,37 @@ local function dr_live_source(P, mgr)
     local cds, damage = safe_call(unit, "character_damage")
     if cds ~= CALL_OK or damage == nil then return nil end
     if receipt.unit ~= unit or receipt.damage ~= damage then return nil end
+    local debt = dr_read_number(damage, "remaining_delayed_damage")
+    if debt == nil or debt < 0 or (not include_idle and debt == 0) then return nil end
     local health = dr_read_number(damage, "get_real_health")
     local health_max = dr_read_number(damage, "_max_health")
     local armor = dr_read_number(damage, "get_real_armor")
     local armor_max = dr_read_number(damage, "_max_armor")
-    local debt = dr_read_number(damage, "remaining_delayed_damage")
     local health_ratio = dr_ratio(health, health_max)
     local armor_ratio = dr_ratio(armor, armor_max)
     if health_ratio == nil or armor_ratio == nil then return nil end
-    if debt == nil or debt <= 0 then return nil end
-    return {
-        health = health,
-        health_max = health_max,
-        health_ratio = health_ratio,
-        armor = armor,
-        armor_max = armor_max,
-        armor_ratio = armor_ratio,
-        debt = debt,
-    }
+    return health, health_max, health_ratio, armor, armor_max, armor_ratio, debt
 end
 
-local function dr_receipt_stale(P, live)
+local function dr_receipt_stale(P, health, health_max, health_ratio, armor, armor_max, armor_ratio, debt)
     local receipt = P and P._delayed_source_receipt
+    if health == nil then return false end -- no valid source to refresh from
     if type(receipt) ~= "table" then return true end
     local armor_ratio_ok
-    if live.armor_max == 0 then
+    if armor_max == 0 then
         armor_ratio_ok = receipt.armor_ratio == nil
             or dr_near(receipt.armor_ratio, 0)
     else
-        armor_ratio_ok = dr_near(receipt.armor_ratio, live.armor_ratio)
+        armor_ratio_ok = dr_near(receipt.armor_ratio, armor_ratio)
     end
-    return not dr_near(receipt.health_current, live.health)
-        or not dr_near(receipt.health_total, live.health_max)
-        or not dr_near(receipt.health_ratio, live.health_ratio)
-        or not dr_near(receipt.armor_current, live.armor)
-        or not dr_near(receipt.armor_total, live.armor_max)
+    return not dr_near(receipt.health_current, health)
+        or not dr_near(receipt.health_total, health_max)
+        or not dr_near(receipt.health_ratio, health_ratio)
+        or not dr_near(receipt.armor_current, armor)
+        or not dr_near(receipt.armor_total, armor_max)
         or not armor_ratio_ok
         or receipt.delayed_known ~= true
-        or not dr_near(receipt.delayed_amount, live.debt)
+        or not dr_near(receipt.delayed_amount, debt)
 end
 
 -- Local Ex-President reserve replacement. The native set_stored_health_max /
@@ -5964,7 +6033,7 @@ function RT:_delayed_native_chain(mgr)
     }
 end
 
-function RT:_delayed_source_state(mgr, chain)
+function RT:_delayed_source_state(mgr, chain, finishing_tick)
     local trace = self._stoic_trace_enabled == true
     local P = kyohud.hud.player
     if not P or not P._root or not P._gauge or not panel_alive(P._root) then
@@ -5991,6 +6060,12 @@ function RT:_delayed_source_state(mgr, chain)
     local armor = dr_read_number(damage, "get_real_armor")
     local armor_max = dr_read_number(damage, "_max_armor")
     local debt = dr_read_number(damage, "remaining_delayed_damage")
+    if chain.entry._main_player == false or chain.entry._ai == true then return nil, "source_changed", nil end
+    if chain.entry._main_player and (receipt.entry ~= chain.entry or damage._unit ~= unit
+        or not panel_alive(unit) or chain.entry._id ~= h5_player_slot()
+        or (armor_max == 0 and not kyohud.hud.actors:local_armor_converted(mgr, unit, damage, armor, armor_max))) then
+        return nil, "source_changed", nil
+    end
     local health_ratio = dr_ratio(health, health_max)
     local armor_ratio = dr_ratio(armor, armor_max)
     if armor_ratio == nil and finite(armor) and finite(armor_max)
@@ -6014,7 +6089,7 @@ function RT:_delayed_source_state(mgr, chain)
     if health_ratio == nil or armor_ratio == nil then
         return nil, "live_data_invalid", detail
     end
-    if debt == nil or debt <= 0 then return nil, "inactive", detail end
+    if debt == nil or debt < 0 or (debt == 0 and not finishing_tick) then return nil, "inactive", detail end
 
     local receipt_armor_ratio_ok
     if armor_max == 0 then
@@ -6169,6 +6244,49 @@ function RT:_delayed_source_state(mgr, chain)
         "covered", detail
 end
 
+-- The manager PostHook has not run yet. Read PlayerDamage, not the previous
+-- event or a tween colour. Never expose a hidden root or repair corruption
+-- from a native writer, even if the gameplay value changed in the meantime.
+function RT:_local_vitals_for_write(entry, refresh)
+    local P, mgr = kyohud.hud.player, self._manager
+    if not P or not P._mounted or P._manager ~= mgr or managers.hud ~= mgr
+        or not mgr or not mgr._teammate_panels or mgr._teammate_panels[h5_player_slot()] ~= entry
+        or entry._ai == true or not entry._main_player or entry._id ~= h5_player_slot()
+        or not dr_reaches_exposed(P._root, self._parent_panel) then return false end
+    local hp, max_hp, hr, ar, max_ar, ratio, debt = dr_live_source(P, mgr, true)
+    local receipt = P._delayed_source_receipt
+    if hp == nil or not receipt or receipt.entry ~= entry or not panel_alive(receipt.unit)
+        or not receipt.damage or receipt.damage._unit ~= receipt.unit
+        or not P._render_verified or not P:verify_perk("vitals") then return false end
+    if dr_receipt_stale(P, hp, max_hp, hr, ar, max_ar, ratio, debt) then
+        if not refresh then return false end
+        -- A changed source still goes through the full post-render verifier.
+        P:_capture_and_render(mgr, P._gauge)
+        local updated = P._delayed_source_receipt
+        if not P._render_verified or not updated or updated.entry ~= entry or updated.unit ~= receipt.unit
+            or updated.damage ~= receipt.damage or dr_receipt_stale(P, hp, max_hp, hr, ar, max_ar, ratio, debt) then return false end
+    end
+    local gauge = P._gauge
+    local armor, health = gauge._armor, gauge._health
+    if not armor or not health or not health.valid or not dr_near(health.current, hp)
+        or not dr_near(health.total, max_hp) or not dr_near(armor.current, ar)
+        or not dr_near(armor.total, max_ar) then return false end
+    if max_ar == 0 then
+        return armor.converted == true and kyohud.hud.actors:local_armor_converted(
+            mgr, receipt.unit, receipt.damage, ar, max_ar)
+    end
+    return armor.valid == true
+end
+
+function RT:_new_delayed_binding(mgr, chain)
+    return {
+        manager = mgr, entry = chain.entry, entry_panel = chain.entry_panel,
+        root_gen = self._generation, player = chain.player, radial = chain.radial,
+        delayed = chain.delayed, armor_leaf = chain.armor_leaf, health_leaf = chain.health_leaf,
+        owner = DELAYED_OWNER, leased = false,
+    }
+end
+
 function RT:_delayed_acquire(binding)
     local nv = kyohud.hud.native_visibility
     if not nv or type(nv.acquire) ~= "function" then return false end
@@ -6197,15 +6315,22 @@ function RT:_delayed_acquire(binding)
     binding.lease_gen = generation
     binding.added = added
     binding.release_pending = true
-    local requests = {
+    local requests = binding.requests or {
         {id = binding.armor_leaf, property = "alpha", value = 0},
         {id = binding.health_leaf, property = "alpha", value = 0},
     }
+    binding.requests = requests
     local ok = nv:acquire(DELAYED_OWNER, generation, requests)
     if ok then
         binding.leased = true
         binding.release_pending = false
         return true
+    end
+    if binding.leased then
+        for _, request in ipairs(requests) do
+            local status, actual = safe_call(request.id, "alpha")
+            if status == CALL_OK and finite(actual) and actual ~= 0 then binding.conflict = true end
+        end
     end
     binding.leased = false
     binding.release_pending = true
@@ -6258,6 +6383,26 @@ function RT:_sync_delayed_replacement_unprofiled(mgr)
         if binding then return end
     end
 
+    -- PlayerDamage publishes zero even on decks with no delayed damage.
+    -- Nothing to acquire or restore: avoid walking the native hierarchy and
+    -- verifying the player again on throttled frames. Never use a cached
+    -- zero alone: the next live tick can precede its HUD publication.
+    if not trace and entry_panel and entry._main_player == true and entry._delayed_damage == 0
+        and (not binding or (not binding.leased and not binding.release_pending
+            and not binding.conflict and not binding.lease_gen)) then
+        local r = P._delayed_source_receipt
+        if r and r.entry == entry and r.manager == mgr and r.generation == self._generation
+            and r.runtime_root == self._root_panel and r.root == P._root
+            and r.delayed_known == true and r.delayed_amount == 0 then
+            local us, unit = safe_call(managers and managers.player, "player_unit")
+            if us == CALL_OK and unit == r.unit and panel_alive(unit) then
+                local ds, damage = safe_call(unit, "character_damage")
+                if ds == CALL_OK and damage and damage == r.damage and damage._unit == unit
+                    and dr_read_number(damage, "remaining_delayed_damage") == 0 then return end
+            end
+        end
+    end
+
     local chain = self:_delayed_native_chain(mgr)
     if not chain then
         if trace then self._stoic_trace_stage_reason = "chain_invalid" end
@@ -6277,11 +6422,14 @@ function RT:_sync_delayed_replacement_unprofiled(mgr)
         end
     end
 
+    if binding and binding.conflict then
+        if trace then self._stoic_trace_stage_reason = "external_write" end
+        return
+    end
     local fresh_ok = P._update_ran_now == true
         and P._verify_ok_now == true and P._render_verified == true
     if not fresh_ok then
-        local live = dr_live_source(P, mgr)
-        local stale = live ~= nil and dr_receipt_stale(P, live)
+        local stale = dr_receipt_stale(P, dr_live_source(P, mgr))
         local hidden = not dr_root_visible(P)
         if stale then
             -- A throttled player frame lagged behind a valid live source change.
@@ -6330,21 +6478,11 @@ function RT:_sync_delayed_replacement_unprofiled(mgr)
     end
 
     if not binding then
-        binding = {
-            manager = mgr,
-            entry = entry,
-            entry_panel = chain.entry_panel,
-            root_gen = self._generation,
-            player = chain.player,
-            radial = chain.radial,
-            delayed = chain.delayed,
-            armor_leaf = chain.armor_leaf,
-            health_leaf = chain.health_leaf,
-            leased = false,
-        }
+        binding = self:_new_delayed_binding(mgr, chain)
         self._delayed_binding = binding
     end
 
+    binding.amount = state.debt
     if not self:_delayed_acquire(binding) then
         if trace then
             self._stoic_trace_stage_reason = "acquisition_failed"
@@ -6357,7 +6495,7 @@ end
 function RT:_delayed_replacement_post_priority_unprofiled(t)
     local trace = self._stoic_trace_enabled == true
     local binding = self._delayed_binding
-    if not binding or not binding.leased then return end
+    if not binding or not binding.leased or binding.release_pending then return end
     local released = false
     local release_reason
     local function release(reason)
@@ -6382,13 +6520,17 @@ function RT:_delayed_replacement_post_priority_unprofiled(t)
         local hp, health_parent = safe_call(binding.health_leaf, "parent")
         if ap ~= CALL_OK or armor_parent ~= binding.delayed
             or hp ~= CALL_OK or health_parent ~= binding.delayed
-            or as ~= CALL_OK or not dr_near(armor_alpha, 0, 0.0001)
-            or hs ~= CALL_OK or not dr_near(health_alpha, 0, 0.0001) then
+            or as ~= CALL_OK or armor_alpha ~= 0
+            or hs ~= CALL_OK or health_alpha ~= 0 then
             if ap ~= CALL_OK or hp ~= CALL_OK
                 or armor_parent ~= binding.delayed
                 or health_parent ~= binding.delayed then
                 release("released_by_parent")
             else
+                if (as == CALL_OK and finite(armor_alpha) and armor_alpha ~= 0)
+                    or (hs == CALL_OK and finite(health_alpha) and health_alpha ~= 0) then
+                    binding.conflict = true
+                end
                 release("released_by_alpha")
             end
         end

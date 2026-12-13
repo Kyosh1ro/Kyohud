@@ -1413,6 +1413,9 @@ local function crew_color_proxy(source, panel, names, weapon)
                     local fn = leaf[method]
                     if type(fn) ~= "function" then return fn end
                     if method == "set_color" then
+                        if source.local_writer then
+                            return function(_, ...) return source.local_writer(source, name, leaf, fn, ...) end
+                        end
                         return function(_, ...)
                             return crew_call_color_writer(source, panel, weapon, name, leaf, fn, leaf, ...)
                         end
@@ -1435,11 +1438,16 @@ local function crew_restore_radial(entry, panel, proxy, ok, ...)
     return ...
 end
 
+local local_radial_call
 local function install_crew_radial_color(class, installed, key)
     local native = class[key]
     if type(native) ~= "function" or installed[key] then return end
     local function wrapped(entry, data, ...)
         local panel = entry._radial_health_panel
+        if panel and entry._main_player and HUDManager and entry._id == HUDManager.PLAYER_PANEL
+            and type(data) == "table" and local_radial_call then
+            return local_radial_call(native, entry, panel, key, data, ...)
+        end
         if not panel or type(data) ~= "table" or not finite(data.current) or data.current < 0
             or not finite(data.total) or data.total <= 0 then return native(entry, data, ...) end
         local source = crew_color_source(entry)
@@ -1560,6 +1568,100 @@ end
 local function crew_deck_leaf_current(entry, radial, parent, name, leaf)
     local ok, matches = pcall(crew_deck_check_chain, entry, radial, parent, name, leaf)
     return ok and matches == true
+end
+
+-- A heal retains the health child in a closure, not the HUDTeammate field.
+-- Retain only its source identity, never an old lease or a render verdict.
+local function base_current(s, rt, state, name, leaf, refresh)
+    local entry = s.entry
+    local r = H.player and H.player._delayed_source_receipt
+    return eligible(entry) and rt._manager == s.mgr and r and r.unit == s.unit and r.damage == s.damage
+        and not state._release_pending and state.manager == s.mgr and state.root_gen == rt._generation
+        and state.entry_panel == entry._panel and s.panel == entry._panel
+        and entry[s.field] == s.data and s.name == name and finite(s.data.current) and s.data.current >= 0
+        and finite(s.data.total) and s.data.total == r[s.total]
+        and crew_deck_leaf_current(entry, s.radial, s.radial, name, leaf)
+        and rt:_local_vitals_for_write(entry, refresh)
+end
+
+local function base_done(s, rt, state, name, leaf, nv, record, stamp, ok, ...)
+    if not ok or select(1, ...) == false or not record or H.native_visibility ~= nv
+        or not rt._h5_groups or rt._h5_groups.local_p_p ~= state
+        or record.owner ~= state.owner or record.generation ~= state.generation
+        or not base_current(s, rt, state, name, leaf, false)
+        or not nv:_finish_native_color(record, nil, 1) then
+        local actual = read(leaf, "alpha")
+        local conflict = finite(actual) and actual ~= 0 and actual ~= 1
+        rt:_local_radial_refusal(state, conflict and leaf, name)
+    end
+    if stamp then rt:_residual_record("local_base_write", stamp) end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function base_color(s, name, leaf, fn, ...)
+    if not s.entry then return fn(leaf, ...) end
+    s.wrote = true
+    local rt, nv = runtime(), H.native_visibility
+    local state = rt and rt._h5_groups and rt._h5_groups.local_p_p
+    if not state or state.entry_panel ~= s.panel or not nv then return fn(leaf, ...) end
+    local stamp = rt:_residual_stamp()
+    local record = nv:_begin_native_color(state.owner, state.generation, leaf)
+    if not record then
+        -- An unknown armor channel has no lease at all. A held but changed
+        -- alpha, on the other hand, must not be laundered by the next colour.
+        if nv:_held_native_alpha(state.owner, state.generation, leaf) ~= nil then
+            local actual = read(leaf, "alpha")
+            rt:_local_radial_refusal(state, finite(actual) and actual ~= 0 and leaf, name)
+        end
+        return fn(leaf, ...)
+    end
+    if not base_current(s, rt, state, name, leaf, true) then record = nil end
+    return base_done(s, rt, state, name, leaf, nv, record, stamp, pcall(fn, leaf, ...))
+end
+
+local function restore_base(s, proxy, ok, ...)
+    local entry = s.entry
+    if entry._radial_health_panel == proxy then entry._radial_health_panel = s.radial end
+    -- A scheduled heal may not write a single colour until the next resume.
+    if not s.wrote and eligible(entry) then
+        local rt = runtime()
+        local state = rt._h5_groups and rt._h5_groups.local_p_p
+        if state and (not ok or not base_current(s, rt, state, s.name, read(s.radial, "child", s.name), true)) then
+            rt:_local_radial_refusal(state)
+        end
+    end
+    if s.field == "_armor_data" then
+        s.entry, s.mgr, s.unit, s.damage, s.panel, s.data, s.wrote = nil, nil, nil, nil, nil, nil, nil
+    end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local BASE_SOURCE = {}
+local_radial_call = function(native, entry, panel, key, data, ...)
+    -- Shield interpolation is synchronous. Reuse its forwarding objects only
+    -- within this group's lifetime, never a proof, a reentrant call or a heal
+    -- (the latter retains its own source until the final animation resume).
+    local health = key == "set_health"
+    local rt = not health and runtime()
+    local group = rt and rt._h5_groups and rt._h5_groups.local_p_p
+    local proxy = group and group.shield_proxy
+    local s = proxy and rawget(proxy, BASE_SOURCE)
+    if not s or s.radial ~= panel or s.entry then
+        local reusable = group and group.entry_panel == entry._panel and not (s and s.entry)
+        s = {radial = panel, field = health and "_health_data" or "_armor_data",
+            name = health and "radial_health" or "radial_shield",
+            total = health and "health_total" or "armor_total", local_writer = base_color}
+        proxy = crew_color_proxy(s, panel, CREW_COLOR_RADIAL)
+        proxy[BASE_SOURCE] = s
+        if reusable then group.shield_proxy = proxy end
+    end
+    s.entry, s.mgr, s.panel, s.data = entry, managers and managers.hud, entry._panel, data
+    s.unit = read(managers and managers.player, "player_unit")
+    s.damage = read(s.unit, "character_damage")
+    entry._radial_health_panel = proxy
+    return restore_base(s, proxy, pcall(native, entry, data, ...))
 end
 
 -- Cheap ownership first (is this leaf in the slot's binding at all?), then the
@@ -1751,7 +1853,7 @@ end
 -- update_delayed_damage reads its two leaves under their own container. Only
 -- that container is proxied; every other child keeps whatever the panel field
 -- already resolves to (the real panel, or the health/armor colour proxy).
-local function crew_deck_delayed_proxy(entry, radial, inner)
+local function delayed_proxy(entry, radial, inner, make_leaf)
     local leaves = {}
     local container_proxy, container_real
     local function leaf_child(_, leaf_name)
@@ -1759,7 +1861,7 @@ local function crew_deck_delayed_proxy(entry, radial, inner)
         if not leaf or not CREW_DECK_DELAYED[leaf_name] then return leaf end
         local cached = leaves[leaf_name]
         if not cached or cached.leaf ~= leaf then
-            cached = {leaf = leaf, proxy = crew_deck_leaf_proxy(
+            cached = {leaf = leaf, proxy = make_leaf(
                 entry, radial, container_real, leaf_name, leaf)}
             leaves[leaf_name] = cached
         end
@@ -1791,6 +1893,140 @@ local function crew_deck_delayed_proxy(entry, radial, inner)
     end})
 end
 
+-- Local update_delayed_damage writes both colours even if one of the two
+-- leaves is invisible. Intercept only those exact calls, not visible(),
+-- damage_indicator, the reserve, or arbitrary setters on the userdata.
+local function debt_color_done(rt, b, nv, record, name, ok, ...)
+    local leaf = record.object
+    if not ok or select(1, ...) == false or rt._delayed_binding ~= b or not b.leased
+        or H.native_visibility ~= nv or record.owner ~= b.owner or record.generation ~= b.lease_gen
+        or not crew_deck_leaf_current(b.entry, b.radial, b.delayed, name, leaf)
+        or not nv:_finish_native_color(record, nil, 1) then
+        if rt._delayed_binding == b then
+            local actual = read(leaf, "alpha")
+            if finite(actual) and actual ~= 0 and actual ~= 1 then b.conflict = true end
+            rt:_release_delayed_replacement(false)
+        end
+    end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function local_debt_leaf(entry, radial, panel, name, leaf)
+    local function color(_, ...)
+        local rt, nv = runtime(), H.native_visibility
+        local b = rt and rt._delayed_binding
+        if b and b.leased and not b.release_pending and b.entry == entry and b.radial == radial
+            and b.delayed == panel and (leaf == b.armor_leaf or leaf == b.health_leaf)
+            and b.root_gen == rt._generation and b.manager == rt._manager and eligible(entry)
+            and crew_deck_leaf_current(entry, radial, panel, name, leaf) then
+            local record = nv and nv:_begin_native_color(b.owner, b.lease_gen, leaf)
+            if record then
+                return debt_color_done(rt, b, nv, record, name, pcall(leaf.set_color, leaf, ...))
+            end
+            if (read(leaf, "alpha") or 0) ~= 0 then b.conflict = true end
+            rt:_release_delayed_replacement(false)
+        end
+        return leaf:set_color(...)
+    end
+    return setmetatable({set_color = color}, {__index = function(_, k)
+        local fn = leaf[k]
+        if type(fn) == "function" then return function(_, ...) return fn(leaf, ...) end end
+        return fn
+    end})
+end
+
+local function end_local_debt(rt, entry, current, proxy, gen, stamp, first, ok, ...)
+    if proxy and entry._radial_health_panel == proxy then entry._radial_health_panel = current end
+    local b = rt._delayed_binding
+    local valid = ok and gen ~= false and entry._radial_health_panel == current and eligible(entry)
+        and (not gen or (b and b.leased and b.lease_gen == gen and not b.release_pending))
+        and H.player._render_verified == true and H.player:verify_perk("vitals")
+    if valid and gen then
+        -- Re-read both records after the last setter. A held pair needs no
+        -- acquisition, but does need the same live chain/source predicates.
+        local chain = rt:_delayed_native_chain(rt._manager)
+        local nv = H.native_visibility
+        -- PlayerDamage removes the final chunk *before* damage_simple
+        -- publishes HP. Only this nested rewrite of the last known amount
+        -- can bridge to the following zero publication. Never acquire at 0.
+        local source = type(current) == "table" and rawget(current, BASE_SOURCE)
+        local finishing = source and source.entry == entry and source.radial == b.radial
+            and source.data == entry[source.field] and b.amount == entry._delayed_damage
+        valid = chain and chain.entry == entry and chain.entry_panel == b.entry_panel
+            and chain.player == b.player and chain.radial == b.radial and chain.delayed == b.delayed
+            and chain.armor_leaf == b.armor_leaf and chain.health_leaf == b.health_leaf
+            and rt:_delayed_source_state(rt._manager, chain, finishing) ~= nil
+            and nv and nv:_begin_native_color(b.owner, gen, b.armor_leaf)
+            and nv:_begin_native_color(b.owner, gen, b.health_leaf)
+        if valid then b.amount = H.player._delayed_source_receipt.delayed_amount end
+    elseif valid and first then
+        -- No lease existed when this native call began. Reject a third
+        -- alpha before acquisition can mistake it for a restore value.
+        local a, h = read(first.armor_leaf, "alpha"), read(first.health_leaf, "alpha")
+        if (a ~= first.a and a ~= 1) or (h ~= first.h and h ~= 1) then
+            valid = false
+            if not b then
+                b = rt:_new_delayed_binding(rt._manager, first)
+                rt._delayed_binding = b
+            end
+            b.conflict = true
+        end
+    end
+    if valid and not gen then
+        rt:_sync_delayed_replacement(rt._manager)
+        b = rt._delayed_binding
+        valid = b and b.leased and not b.release_pending
+    end
+    if not valid then
+        rt:_release_delayed_replacement(false)
+        if (entry._delayed_damage or 0) ~= 0 then
+            rt:_apply_native_priority(nil)
+            rt:_coordinate_h5_native_duplicates()
+        end
+    end
+    if stamp then rt:_residual_record("local_debt_write", stamp) end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+local function local_debt_call(native, entry, current, proxies, ...)
+    local rt = runtime()
+    local b = rt and rt._delayed_binding
+    if not eligible(entry) or (not (b and b.leased) and (entry._delayed_damage or 0) == 0) then
+        return native(entry, ...)
+    end
+    local stamp = rt:_residual_stamp()
+    local radial = crew_deck_real_radial(entry)
+    local outer = type(current) == "table" and rawget(current, BASE_SOURCE)
+    if not radial or (current ~= radial and not (outer and outer.entry == entry and outer.radial == radial))
+        or (b and (b.release_pending or b.conflict or b.radial ~= radial or b.entry ~= entry))
+        or not rt:_local_vitals_for_write(entry, true) then
+        rt:_release_delayed_replacement(false)
+        return end_local_debt(rt, entry, current, nil, false, stamp, nil, pcall(native, entry, ...))
+    end
+    local proxy, first
+    local gen = b and b.leased and b.lease_gen or nil
+    if gen then
+        local cached = proxies[entry]
+        if not cached or cached.radial ~= radial then
+            -- The nested writer only reads the two base colours. Reuse the
+            -- same proxy as the direct publication, never the outer closure.
+            cached = {radial = radial, proxy = delayed_proxy(entry, radial, radial, local_debt_leaf)}
+            proxies[entry] = cached
+        end
+        proxy = cached.proxy
+        entry._radial_health_panel = proxy
+    else
+        first = rt:_delayed_native_chain(rt._manager)
+        if first and first.entry == entry and first.radial == radial then
+            first.a, first.h = read(first.armor_leaf, "alpha"), read(first.health_leaf, "alpha")
+        end
+        if not first or not finite(first.a) or not finite(first.h) then gen = false end
+    end
+    return end_local_debt(rt, entry, current, proxy, gen, stamp, first, pcall(native, entry, ...))
+end
+
 local function crew_deck_restore_delayed(entry, radial, current, proxy, ok, ...)
     if entry._radial_health_panel == proxy then entry._radial_health_panel = current end
     crew_deck_after_batch(entry, radial)
@@ -1806,13 +2042,16 @@ local function install_crew_delayed(class, installed)
     local proxies = setmetatable({}, {__mode = "k"})
     local function wrapped(entry, ...)
         local current = type(entry) == "table" and entry._radial_health_panel or nil
+        if current and entry._main_player and HUDManager and entry._id == HUDManager.PLAYER_PANEL then
+            return local_debt_call(native, entry, current, proxies, ...)
+        end
         local radial = current ~= nil and crew_deck_candidate(entry)
             and crew_deck_real_radial(entry) or nil
         if not radial then return native(entry, ...) end
         local cached = proxies[entry]
         if not cached or cached.radial ~= radial or cached.inner ~= current then
             cached = {radial = radial, inner = current,
-                proxy = crew_deck_delayed_proxy(entry, radial, current)}
+                proxy = delayed_proxy(entry, radial, current, crew_deck_leaf_proxy)}
             -- Only the steady state is worth keeping; a nested colour proxy
             -- lives for one native call.
             if current == radial then proxies[entry] = cached end
