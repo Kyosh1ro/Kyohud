@@ -327,8 +327,11 @@ class CrewCardStateAboveTests(unittest.TestCase):
             _ci_bottom = _ci_y + _inst._condition_icon:h()
             _sbg_covers_st = _sbg_x_both <= _st_x and _sbg_y_both <= _st_y and
                 _sbg_right >= _st_right and _sbg_bottom >= _st_bottom
-            _sbg_covers_ci = _sbg_x_both <= _ci_x and _sbg_y_both <= _ci_y and
-                _sbg_right >= _ci_right and _sbg_bottom >= _ci_bottom
+            local body = _inst._backdrop
+            _body_covers_ci = _ci_x >= body:w() * .8 and _ci_y >= body:y() and
+                _ci_right <= body:w() and _ci_bottom <= body:y() + body:h()
+            _header_equipment = _inst._projectile_text:y() < _sbg_bottom and
+                _inst._downs_text:y() < _sbg_bottom and _st_right <= _inst._projectile_text:x()
             _ok_both = _inst:verify()
         ''')
         gb = lua.globals()
@@ -340,8 +343,8 @@ class CrewCardStateAboveTests(unittest.TestCase):
             "state_bg visible with both status and interaction")
         self.assertTrue(bool(gb._sbg_covers_st),
             "state_bg covers status text")
-        self.assertTrue(bool(gb._sbg_covers_ci),
-            "state_bg covers condition icon")
+        self.assertTrue(bool(gb._body_covers_ci), "condition icon inside right side of body")
+        self.assertTrue(bool(gb._header_equipment), "header reserves the last equipment and downs")
         self.assertTrue(bool(gb._ok_both), "verify true with both status and interaction")
 
         lua.execute('''
@@ -442,7 +445,7 @@ class CrewCardStateAboveTests(unittest.TestCase):
             "condition_icon hidden for unknown health")
 
     def test_state_above_pulse_corruption_scale_certification(self):
-        """condition_icon mugshot_downed bitmap 24e separate from downsheart.
+        """condition_icon mugshot_downed bitmap 38e separate from downsheart.
         Native bitmap texture guis/textures/hud_icons, fixture captured rect {240,464,48,48}.
         Pulse icon alpha .55-1 at t=0,.5,1,2 incl time backwards finite, VARIES.
         Subtle four red strokes alpha .15-.5, thin, covering actual mainbackdrop perimeter.
@@ -534,10 +537,10 @@ class CrewCardStateAboveTests(unittest.TestCase):
         g = lua.globals()
         self.assertEqual(g._ci_tex, "guis/textures/hud_icons",
             "condition_icon texture is guis/textures/hud_icons")
-        self.assertEqual(float(g._ci_w), 24.0,
-            "condition_icon width is 24")
-        self.assertEqual(float(g._ci_h), 24.0,
-            "condition_icon height is 24")
+        self.assertEqual(float(g._ci_w), 38.0,
+            "condition_icon width is 38")
+        self.assertEqual(float(g._ci_h), 38.0,
+            "condition_icon height is 38")
         self.assertEqual(float(g._ci_rx), 240.0,
             "condition_icon rect x is 240")
         self.assertEqual(float(g._ci_ry), 464.0,
@@ -759,6 +762,10 @@ class CrewCardStateSafetyTests(unittest.TestCase):
             icon.set_visible = function(self, value)
                 if value ~= false then visible(self, value) end
             end
+            -- A stable frame must not toggle the icon. Force a real rebind
+            -- to exercise the failed hide before set_image.
+            assert(_inst:update(actor, 1.75) and _inst:verify())
+            image(icon, "wrong/texture", 0, 0, 1, 1)
             assert(not _inst:update(actor, 2))
             assert(calls == before and not _inst.root:visible())
             icon.set_visible = visible

@@ -22,8 +22,22 @@ IDS = {'new_m4': 'wpn_fps_ass_m4', 'akm': 'wpn_fps_ass_akm', 'glock_17': 'wpn_fp
        'deagle': 'wpn_fps_pis_deagle', 'r870': 'wpn_fps_shot_r870', 'amcar': 'wpn_fps_ass_amcar'}
 
 
+# Install and count the texture DB before the first HUD frame. Otherwise the
+# crew heart's first successful lookup is deferred into the held-Tab window.
+ICON_DB = '''
+    tab.weapon_db=0
+    DB={has=function(_,kind,path)
+        tab.weapon_db=tab.weapon_db+1
+        if not tab.missing_texture then return true end
+        local id=type(path)=='string' and Idstring(path) or path
+        return id:key()~=tab.missing_texture
+    end}
+'''
+
+
 def native_chunks():
-    return [('tab/weapons-classes', 'BlackMarketManager={};PlayerInventory={};WeaponFactoryManager={};'
+    return [('tab/icon-database', ICON_DB),
+            ('tab/weapons-classes', 'BlackMarketManager={};PlayerInventory={};WeaponFactoryManager={};'
             'UpgradesManager={};NewNPCRaycastWeaponBase={};HuskPlayerMovement=HuskPlayerMovement or {};')] + \
         game_chunks({BM: 'BlackMarketManager:get_weapon_icon_path',
                      INV: 'PlayerInventory:unit_by_selection PlayerInventory:available_selections '
@@ -46,10 +60,10 @@ SETUP = '''
         tweak_data.weapon.factory[f]={};tweak_data.weapon.factory[f..'_npc']={}
         tweak_data.upgrades.definitions[id]={factory_id=f,category='weapon',weapon_id=id}
     end
-    tab.weapon_paths,tab.weapon_db,tab.weapon_factories=0,0,0
+    tab.weapon_paths,tab.weapon_factories=0,0
     local original=UpgradesManager.weapon_upgrade_by_factory_id
     function UpgradesManager:weapon_upgrade_by_factory_id(factory) tab.weapon_factories=tab.weapon_factories+1;return original(self,factory) end
-    DB={has=function(_,kind,path) tab.weapon_db=tab.weapon_db+1;return not tab.missing_texture or type(path)=='string' and tab.missing_texture~=Idstring(path):key() or type(path)~='string' and path:key()~=tab.missing_texture end}
+
     function oldbm:get_weapon_icon_path(id,skin) tab.weapon_paths=tab.weapon_paths+1;return BlackMarketManager.get_weapon_icon_path(self,id,skin) end
     function oldbm:equipped_primary() error('unsafe: may acquire/sell a crafted weapon',0) end
     function oldbm:equipped_secondary() error('unsafe: may acquire/sell a crafted weapon',0) end
@@ -196,6 +210,8 @@ class TeamTabWeaponTests(unittest.TestCase):
                 board.prepare(vm, 'french')
                 vm.globals().wfact = vm.table_from(IDS)
                 vm.execute(SETUP, name='@tab/stock-weapon-fixture')
+                self.assertTrue(vm.eval('kyohud.hud.crew._cards[2]._downs_icon:visible()'))
+                db_before_open = vm.eval('tab.weapon_db')
                 self.assertEqual(
                     vm.execute("return managers.upgrades:weapon_upgrade_by_factory_id(wfact.new_m4).weapon_id, "
                                "tab.peer_inv:equipped_selection(), tab.peer_inv:equipped_unit():base()._factory_id"),
@@ -214,6 +230,7 @@ class TeamTabWeaponTests(unittest.TestCase):
                 self.assertLess(ids(vm, 2)[0][1], ids(vm, 2)[1][1],
                                 'remote secondary must be brighter while selection 1 is equipped')
                 counters = vm.execute('return tab.weapon_paths, tab.weapon_db')
+                self.assertGreater(counters[1], db_before_open, 'initial Tab lookup must be counted')
                 self.assertGreater(counters[0], 0, 'initial icons must be resolved through the real icon path lookup')
                 vm.execute('tab.self_inv._equipped_selection=1;tab.peer_inv._equipped_selection=2;tab.frame(.26)')
                 self.assertLess(ids(vm, 4)[0][1], ids(vm, 4)[1][1], 'local bright/dim must follow the swapped selection')

@@ -124,6 +124,18 @@ function S:install(class)
     self._installed = self._installed or setmetatable({}, {__mode = "k"})
     local installed = self._installed[class] or {}
     self._installed[class] = installed
+    -- Remote cooldowns go directly from UnitNetworkHandler to HUDTeammate.
+    -- Track only the event; the game keeps its animation and heist clock.
+    if not installed.crew_recharge and type(class.set_grenade_cooldown) == "function"
+        and Hooks and type(Hooks.PostHook) == "function" then
+        Hooks:PostHook(class, "set_grenade_cooldown", "KyoHUD_CrewRecharge", function(entry, data)
+            local crew = H.crew
+            if crew and crew._mounted and crew.on_recharge and not entry._main_player then
+                crew:on_recharge(entry, data)
+            end
+        end)
+        installed.crew_recharge = true
+    end
     local info = class.set_info_meter
     if type(info) == "function" and not installed.info then
         local function wrapped(entry, ...)
@@ -1307,11 +1319,25 @@ local function crew_color_group(source)
     if live_pos ~= pos or live_token ~= source.token then return nil end
     local ok, exposed = pcall(crew_roots_exposed, card.root, C._root, rt._root_panel)
     if not ok or not exposed then return nil end
+    if source.clock then
+        local s = card._transient
+        if state.crew_clock ~= source.token or state.targets[1] ~= source.clock
+            or not s or s.kind ~= "mugshot_downed" or s.token ~= source.token
+            or not s.seconds or not s.clock_targets or s.clock_targets[1] ~= source.clock
+            or s.icon ~= entry._condition_icon then return nil end
+        local checked, displayed = pcall(card.state_displayed, card, C._root, s)
+        if not checked or not displayed then return nil end
+    end
     return state, card.root
 end
 
 local function crew_color_check_chain(source, panel, branch, name, leaf)
     local entry = source.entry
+    if source.clock then
+        return entry._panel == panel and alive(panel) and alive(leaf)
+            and panel:child(name) == leaf and leaf:parent() == panel and leaf:visible()
+            and finite(entry._timer) and entry._timer < 11
+    end
     local entry_panel, player = entry._panel, entry._player_panel
     if not entry_panel or not player or entry_panel:child("player") ~= player
         or player:parent() ~= entry_panel then return false end
@@ -1342,12 +1368,17 @@ local function crew_finish_color(source, panel, branch, name, leaf, state, root,
         if pos == source.pos and token == source.token and rt._generation == source.generation
             and crew_color_leaf_current(source, panel, branch, name, leaf)
             and not nv:_finish_native_color(record) then
-            -- Let the native card win if the exact owned-alpha readback fails.
-            read(root, "set_visible", false)
+            -- A refused clock write need not take down the rest of the card.
+            if source.clock then
+                local card = H.crew and H.crew._cards and H.crew._cards[pos]
+                if card and card.root == root then card:yield_timer(leaf, false) end
+            else
+                read(root, "set_visible", false)
+            end
             rt:_h5_release_group(source.key)
         end
     end
-    if stamp then rt:_residual_record("crew_native_color", stamp) end
+    if stamp then rt:_residual_record(source.clock and "crew_clock_flash" or "crew_native_color", stamp) end
     if not ok then error((...), 0) end
     return ...
 end
@@ -1441,12 +1472,39 @@ local function install_crew_revives_color(class, installed)
     class.set_revives_amount = wrapped
 end
 
+-- The native flash captures the timer, then writes a different Color on each
+-- resume. A PostHook runs too late. Bracket only those resumes, without
+-- swapping the panel or retaining a lease across yields. Tail calls forward
+-- nils and avoid allocating argument/result tables on each animation frame.
+local function forward_clock_flash(source, co, ok, ...)
+    if not ok then error((...), 0) end
+    if coroutine.status(co) == "dead" then return ... end
+    return forward_clock_flash(source, co, crew_call_color_writer(source, source.entry_panel,
+        nil, "condition_timer", source.clock, coroutine.resume, co, coroutine.yield(...)))
+end
+
+local function install_crew_clock(class, installed)
+    local native = class._animate_timer_flash
+    if type(native) ~= "function" or installed.crew_clock then return end
+    local function wrapped(entry, ...)
+        local source = not entry._main_player and crew_color_source(entry)
+        local clock = source and read(source.entry_panel, "child", "condition_timer")
+        if not clock then return native(entry, ...) end
+        source.clock, source.key = clock, "crew_clock_" .. source.pos
+        local co = coroutine.create(native)
+        return forward_clock_flash(source, co, coroutine.resume(co, entry, ...))
+    end
+    installed.crew_clock = wrapped
+    class._animate_timer_flash = wrapped
+end
+
 local function install_crew_color(class)
     local installed = S._installed and S._installed[class]
     if not installed then return end
     install_crew_radial_color(class, installed, "set_health")
     install_crew_radial_color(class, installed, "set_armor")
     install_crew_revives_color(class, installed)
+    install_crew_clock(class, installed)
     local ammo = class.set_ammo_amount_by_type
     if type(ammo) ~= "function" or installed.crew_ammo then return end
     local function wrapped(entry, kind, max_clip, clip, total, max, ...)

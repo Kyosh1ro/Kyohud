@@ -651,6 +651,8 @@ local function clear_slot_metrics(i, keep_vitals)
         if not keep_vitals then clear_vitals(_reg[i]) end
         _reg[i].condition_icon = nil
         _reg[i].condition_text = nil
+        _reg[i]._condition_owner = nil
+        _reg[i]._condition_leaf = nil
         _reg[i]._condition_inferred = nil
         _reg[i].interaction = nil
         _reg[i].health_effects = nil
@@ -860,6 +862,9 @@ local function on_condition(self, i, icon, text)
     end
     local entry = ensure_entry(i)
     entry._condition_inferred = nil
+    local owner = get_panel(self, i)
+    entry._condition_owner = owner
+    entry._condition_leaf = owner and owner._condition_icon
     local ti = type(icon)
     if icon == nil or ti == "string" or ti == "number" or ti == "boolean" then
         entry.condition_icon = icon
@@ -1942,11 +1947,21 @@ function ACT:write_crew_native_coverage(out, presented)
             row.armor = not src.ai and metrics and metrics.armor and metrics.armor.valid == true
                 and metrics.armor.provenance == "network_quantized" or false
             row.downs = not src.ai and metrics and finite(metrics.downs) and metrics.downs >= 0 or false
+            row.condition = metrics and metrics.condition_icon
             local w, slots = src.weapon, src.ammo_slots
             local selected = w and w.selection_index
             row.ammo1, row.ammo2 = false, false
-            -- A custody card does not draw either weapon; neither ammo channel
-            -- may certify native coverage while that condition is published.
+            -- Custody never certifies either normal weapon group. Only the two
+            -- individually matched totals may have an alternate presentation.
+            row.total1, row.total2 = nil, nil
+            if not presented and not src.ai and row.condition == "mugshot_in_custody" and slots then
+                if crew_ammo_known(slots[1]) and crew_publication_current("ammo", live, 1) then
+                    row.total1 = slots[1].total_raw
+                end
+                if crew_ammo_known(slots[2]) and crew_publication_current("ammo", live, 2) then
+                    row.total2 = slots[2].total_raw
+                end
+            end
             if not src.ai and (not metrics or metrics.condition_icon ~= "mugshot_in_custody")
                 and (selected == 1 or selected == 2) then
                 local a1, a2 = slots and slots[1], slots and slots[2]
@@ -1959,6 +1974,8 @@ function ACT:write_crew_native_coverage(out, presented)
             row.cables = ties and finite(ties.amount) and (ties.amount >= 0 or ties.amount == -1) or false
             row.projectile = proj and proj.id ~= nil and finite(proj.amount) and proj.amount >= 0
                 and (proj.kind == "throwable" or proj.kind == "ability") or false
+            row.projectile_id = proj and proj.id
+            row.projectile_amount = proj and proj.amount
             if not presented and not src.ai then
                 row.ammo1 = row.ammo1 and crew_publication_current("ammo", live, 1)
                 row.ammo2 = row.ammo2 and crew_publication_current("ammo", live, 2)

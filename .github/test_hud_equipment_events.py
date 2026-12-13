@@ -40,6 +40,8 @@ function HUDManager:set_teammate_ability_radial(i,data) end
 function HUDManager:activate_teammate_ability_radial(i,left,total) end
 function HUDManager:set_teammate_grenade_cooldown(i,data) end
 function HUDManager:set_cable_ties_amount(i,amount) end
+function HUDManager:set_deployable_equipment(i,data) end
+function HUDManager:set_teammate_deployable_equipment_amount(i,index,data) end
 function HUDManager:set_deployable_equipment_from_string(i,data) end
 function HUDManager:set_teammate_deployable_equipment_amount_from_string(i,index,data) end
 function HUDManager:set_teammate_grenades_amount(i,data) end

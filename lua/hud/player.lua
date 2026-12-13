@@ -1040,7 +1040,7 @@ function P:mount(manager)
     if status ~= CALL_OK then
         return
     end
-    local create_status, root = safe_call(parent, "panel", {name = PLAYER_ROOT_NAME})
+    local create_status, root = safe_call(parent, "panel", {name = PLAYER_ROOT_NAME, layer = 1})
     if create_status ~= CALL_OK or root == nil then return end
     self._root = root
     self._parent_panel = parent

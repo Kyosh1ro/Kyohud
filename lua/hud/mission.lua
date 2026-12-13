@@ -1529,7 +1529,8 @@ function M:mount(manager)
         return
     end
 
-    local create_status, root = safe_call(parent, "panel", {name = MISSION_ROOT_NAME})
+    -- Local -1 backgrounds now compose at 0, above the native screen flash.
+    local create_status, root = safe_call(parent, "panel", {name = MISSION_ROOT_NAME, layer = 1})
     if create_status ~= CALL_OK or root == nil then return end
     self._root_panel = root
     self._parent_panel = parent

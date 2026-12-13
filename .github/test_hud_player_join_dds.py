@@ -302,6 +302,65 @@ class EquipmentTextureTests(unittest.TestCase):
 
 
 class JoinTextureTests(unittest.TestCase):
+    def test_composed_layers_clear_screenflash_and_preserve_foreground_order(self):
+        for mode in ('idstring', 'missing'):
+            for scale in (.95, 1, 1.05):
+                with self.subTest(mode=mode, scale=scale):
+                    lua = mounted_join(mode, 'missing' if mode == 'missing' else '')
+                    lua.globals().scale = scale
+                    lua.execute(r'''
+                        kyohud.settings.hud_scale=scale
+                        RT:refresh_settings(managers.hud)
+                        RT:update(managers.hud,2,.1)
+                        local bg=RT._local_bg_panel
+                        local function layer(p)
+                            local level=0
+                            while p~=RT._root_panel do
+                                level=level+p:layer()
+                                p=p:parent()
+                            end
+                            return level
+                        end
+                        local function check()
+                            assert(RT:_verify_local_backdrop() and bg:visible())
+                            local face=layer(RT._local_bg_cut)
+                            local rim=layer(RT._local_bg_rim)
+                            assert(face > -1 and layer(RT._local_bg_gear)==face, 'screenflash covers a face')
+                            assert(layer(RT._local_bg_body)==face and rim>face, 'split footer or rim')
+                            assert(layer(P._gauge._armor_bg)>face and layer(P._downs_text)>face)
+                            assert(layer(W._cards[2]._mode_bg)>rim and layer(W._cards[2]._ammo_text)>rim)
+                            assert(layer(E._rows[1]._cell_bg)>rim and layer(E._rows[1]._value)>rim)
+                        end
+                        check()
+                        bg:set_layer(-1)
+                        assert(not RT:_verify_local_backdrop(), 'bad layer accepted')
+                        RT:update(managers.hud,2.1,.1)
+                        assert(bg==RT._local_bg_panel)
+                        check()
+                    ''')
+
+    def test_idle_backdrop_checks_each_owner_once_and_still_rejects_lost_coverage(self):
+        for mode in ('idstring', 'missing'):
+            with self.subTest(mode=mode):
+                lua = mounted_join(mode, 'missing' if mode == 'missing' else '')
+                lua.execute(r'''
+                    assert(RT:_verify_local_backdrop())
+                    local checks = {}
+                    for _,module in ipairs({P,W,E}) do
+                        local verify = module.verify
+                        module.verify = function(self,...)
+                            checks[self] = (checks[self] or 0) + 1
+                            return verify(self,...)
+                        end
+                    end
+                    assert(RT:_present_local_backdrop())
+                    assert(checks[P]==1 and checks[W]==1 and checks[E]==1, 'duplicated owner checks')
+                    E._root:set_visible(false)
+                    assert(not RT:_present_local_backdrop() and not RT._local_backdrop_verified)
+                    E._root:set_visible(true)
+                    assert(RT:_present_local_backdrop() and RT:_verify_local_backdrop())
+                ''')
+
     def test_diesel_texture_key_is_resolved_only_at_mount(self):
         lua = mounted_join('idstring')
         lua.execute(r'''
@@ -334,27 +393,43 @@ class JoinTextureTests(unittest.TestCase):
     def test_bounded_probe_distinguishes_dds_passes_and_fallback(self):
         from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
         lua = mounted_join()
+        lua.execute(r'''
+            world_reads=0
+            for i,part in ipairs({RT._local_bg_cut,RT._local_bg_gear,RT._local_bg_body,RT._local_bg_rim}) do
+                part.world_layer=function()
+                    world_reads=world_reads+1
+                    return i==4 and 11 or 10
+                end
+            end
+            RT:update(managers.hud,1.8,.1)
+            assert(world_reads==0, 'layer probe ran without opt-in')
+        ''')
         _rearm_with_sentinel(lua)
         lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
         lua.execute(r'''
             RT:update(managers.hud,2,.05)
+            assert(world_reads==0)
             RT:update(managers.hud,7.1,.05)
+            assert(world_reads==4, 'expected a direct sample of all four world layers')
             local ph=RT._residual_probe.phases
             assert(ph.backdrop_dds and ph.backdrop_dds.count==1, 'missing DDS pass counter')
+            assert(ph.backdrop_reuse and ph.backdrop_reuse.count==1, 'missing verified reuse')
             RT:update(managers.hud,7.11,.01)
             assert(ph.backdrop_dds.count==1 and ph.backdrop_throttled.count==1)
             RT._local_bg_rim.texture_height=function() return 0 end
             RT:update(managers.hud,7.2,.09)
             assert(RT:_verify_local_backdrop() and ph.backdrop_dds.count==1)
             assert(ph.backdrop_rebuild.count==1)
+            assert(ph.backdrop_reuse.count==1, 'neither throttle nor fallback is reuse')
             for t=8,28 do RT:update(managers.hud,t,.1) end
             local reports=0
             for _,msg in ipairs(log_texts) do
                 if msg:find('[KyoHUD][ResidualProbe]',1,true) and msg:find('backdrop_dds 1 ',1,true) then
+                    assert(msg:find('world_layers left=10 right=10 base=10 join=11 mission=? objective=?',1,true))
                     reports=reports+1
                 end
             end
-            assert(reports==1)
+            assert(reports==1 and world_reads==4, 'sample exactly once per capture')
         ''')
 
     def test_dds_header_colours_opening_and_filtered_edges(self):

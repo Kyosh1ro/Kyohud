@@ -12,7 +12,7 @@ Approved A contract:
 - cell body y12e h80e (root loadout 102 minus padding 12+10)
 - qty 20e unchanged
 - Both deployables values 2 and 3|2 and frag 2 retained 4 cells
-- Shared backdrop: NEW owner runtime._local_bg_panel (layer -1)
+- Shared backdrop: runtime._local_bg_panel above native screen flashes
 - Full-width footer below two upper surfaces with an open, oblique seam
 - _local_backdrop_verified flag and method _verify_local_backdrop()
 - ONLY shown when all 3 modules enabled+certified+visible
@@ -223,7 +223,7 @@ class RevisedECompositionTests(unittest.TestCase):
                         assert(math.abs(E._rows[1]._value:font_size() - 20 * e) < .1, 'RED: qty 20e')
                         local bg = RT._local_bg_panel
                         assert(bg ~= nil, 'RED: shared backdrop exists')
-                        assert(bg:layer() == -1, 'RED: backdrop layer -1')
+                        assert(bg:layer() == 0, 'backdrop above native screen flashes')
                         assert(math.abs(bg:w() - 382 * e) < .05, 'RED: backdrop w382e')
                         local body = RT._local_bg_body
                         local cut = RT._local_bg_cut

@@ -354,6 +354,7 @@ function _make_panel(name)
     function p:panel(opts)
         local ch = _make_panel(opts and opts.name)
         ch._parent = self
+        ch._layer = opts and opts.layer or 0
         if opts then
             if opts.x then ch._x = opts.x end
             if opts.y then ch._y = opts.y end
@@ -366,6 +367,7 @@ function _make_panel(name)
     function p:text(opts)
         local t = _make_panel(opts and opts.name)
         t._parent = self
+        t._layer = opts and opts.layer or 0
         t._text = opts and opts.text or ""
         t._font = opts and opts.font
         t._font_size = opts and opts.font_size or 16

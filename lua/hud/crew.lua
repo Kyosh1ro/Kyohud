@@ -327,6 +327,186 @@ function C:check_progress(t, releasing)
     if start then rt:_residual_record("crew_progress_check", start) end
 end
 
+-- Resolve exact children, not just aliases retained by HUDTeammate. Used
+-- only during a remote event or while a transient replacement is active.
+local function owned_child(parent, name)
+    if not panel_alive(parent) then return end
+    local child = parent:child(name)
+    if panel_alive(child) and child:parent() == parent then return child end
+end
+
+local function recharge_leaf(entry)
+    local player = owned_child(entry._panel, "player")
+    if not player or player ~= entry._player_panel then return end
+    local grenades = owned_child(player, "grenades_panel")
+    if not grenades or grenades ~= entry._grenades_panel then return end
+    return owned_child(grenades, "grenades_radial")
+end
+
+function C:on_recharge(entry, data)
+    local mgr, actors = self._manager, kyohud.hud.actors
+    local slot = entry._id
+    if not enabled() or not mgr or mgr ~= managers.hud or not mgr._teammate_panels
+        or not finite(slot) or mgr._teammate_panels[slot] ~= entry or entry._ai or entry._main_player
+        or not actors or not actors.crew_native_occupant then return end
+    local pos, token = actors:crew_native_occupant(slot, entry._peer_id)
+    if not pos then return end
+    local rt = kyohud.hud.runtime
+    local stamp = rt._residual_probe and rt:_residual_stamp()
+    local routes = self._recharges
+    if routes then routes[pos] = nil end
+    local actor = actors._crew_entries[pos]
+    local projectile = actor.equipment and actor.equipment.projectile
+    if projectile and projectile.id and type(data) == "table" and finite(data.end_time)
+        and finite(data.duration) and data.duration > 0 then
+        local ok, leaf = pcall(recharge_leaf, entry)
+        if ok and leaf then
+            routes = routes or {}
+            self._recharges = routes
+            routes[pos] = {entry = entry, entry_panel = entry._panel, manager = mgr, root_gen = rt._generation,
+                token = token, projectile = projectile.id, targets = {leaf}, key = "crew_recharge_" .. pos}
+        end
+    end
+    if stamp then rt:_residual_record("crew_recharge_event", stamp) end
+end
+
+-- The native animation publishes progress in red. Zero is also the initial
+-- sample, so only retire a completed run after observing positive progress.
+function C:recharge_target(pos, card, entry, current, shown, held)
+    local route = self._recharges[pos]
+    local leaf = route.targets[1]
+    if route.entry ~= entry or route.manager ~= self._manager or entry._panel ~= route.entry_panel
+        or route.root_gen ~= kyohud.hud.runtime._generation or current.occupant_token ~= route.token
+        or entry._id ~= current.slot or entry._main_player or current.ai
+        or route.projectile ~= current.projectile_id or not current.projectile
+        or leaf ~= recharge_leaf(entry) then
+        self._recharges[pos] = nil
+        return false
+    end
+    local color = leaf:color()
+    local ratio = color and color.r
+    if not finite(ratio) or ratio < 0 or ratio > 1 then return false end
+    if ratio == 0 then
+        if route.started then self._recharges[pos] = nil end
+        return false
+    end
+    route.started = true
+    if not shown.projectile or shown.projectile_id ~= route.projectile
+        or current.projectile_amount ~= shown.projectile_amount
+        or (not held and not leaf:visible()) or entry._grenades_panel:visible() ~= true then return false end
+    return card:show_recharge(self._root, leaf, ratio)
+end
+
+local function condition_leaf(entry, actor, kind)
+    local r = kyohud.hud.actors._store[actor.slot]
+    if not r or r._condition_owner ~= entry or r.condition_icon ~= kind
+        or r.peer_id ~= actor.peer_id or entry._peer_id ~= actor.peer_id or entry._id ~= actor.slot
+        or entry._main_player or entry._ai or r._condition_leaf ~= entry._condition_icon then return end
+    local icon = owned_child(entry._panel, "condition_icon")
+    if icon and icon == r._condition_leaf and icon:visible() then return icon end
+end
+
+local function timer_text(entry, clock, s)
+    -- The text may survive stop_timer(). Its visibility is also the game's
+    -- is_timer_running() flag; never change it or run a second countdown.
+    if not clock or not clock:visible() then s.clock_conflict = nil; return end
+    if s.clock_conflict == clock or not finite(entry._timer) then return end
+    local text = clock:text()
+    if type(text) == "string" and text:match("^%d%d%d?$")
+        and tonumber(text) == math.max(0, math.floor(entry._timer + 0.5)) then return text end
+end
+
+local function totals(player)
+    local weapons = owned_child(player, "weapons_panel")
+    local one = owned_child(owned_child(weapons, "secondary_weapon_panel"), "ammo_total")
+    local two = owned_child(owned_child(weapons, "primary_weapon_panel"), "ammo_total")
+    if one and two and one ~= two and one:visible() and two:visible() then
+        return one, two, one:text(), two:text()
+    end
+end
+
+local function revive(player)
+    local leaf = owned_child(owned_child(player, "revive_panel"), "revive_amount")
+    if not leaf or not leaf:visible() then return end
+    local text = leaf:text()
+    local value = type(text) == "string" and text:match("^(%d%d?)x$")
+    if value then return leaf, tonumber(value) end
+end
+
+local function read_state(self, card, actor, rt)
+    local panels = self._manager and self._manager._teammate_panels
+    local entry = panels and panels[actor.slot]
+    local icon = entry and condition_leaf(entry, actor, actor.condition_icon)
+    if not icon then return end
+    -- Private presentation data only. Do not copy native objects into the
+    -- actor registry's detached snapshots or reuse a previous occupant's data.
+    local s = card._transient or {clock_key = "crew_clock_" .. actor.position}
+    if s.token ~= actor.occupant_token then s.clock_conflict = nil end
+    s.icon, s.entry_panel, s.manager, s.root_gen = icon, entry._panel, self._manager, rt._generation
+    s.token, s.kind = actor.occupant_token, actor.condition_icon
+    s.seconds, s.revive, s.downs = nil, nil, nil
+    s.one, s.two, s.totals = nil, nil, nil
+    if s.kind == "mugshot_downed" then
+        local clock = owned_child(entry._panel, "condition_timer")
+        s.seconds = timer_text(entry, clock, s)
+        -- H5 retains its target list until restoration. Never mutate it to
+        -- point to a new child, even if a panel is reused in place.
+        if not s.clock_targets or s.clock_targets[1] ~= clock then
+            s.clock_conflict = nil
+            s.clock_targets = clock and {clock} or nil
+        end
+    else
+        s.clock_targets, s.clock_conflict = nil, nil
+    end
+    local player = owned_child(entry._panel, "player")
+    if player and player == entry._player_panel then
+        if actor.downs == nil then s.revive, s.downs = revive(player) end
+        if s.kind == "mugshot_in_custody" then
+            local one, two, a, b = totals(player)
+            local slots = actor.ammo_slots
+            if slots and slots[1] and slots[2] and type(a) == "string" and type(b) == "string"
+                and a:match("^%d%d%d%d?$") and b:match("^%d%d%d%d?$")
+                and tonumber(a) == slots[1].total_raw and tonumber(b) == slots[2].total_raw then
+                s.one, s.two = one, two
+                if a ~= s.a or b ~= s.b then s.a, s.b, s.label = a, b, a .. " / " .. b end
+                s.totals = s.label
+            end
+        end
+    end
+    return s
+end
+
+function C:state_targets(card, entry, current, shown)
+    local s = card._transient
+    if current.condition ~= s.kind or shown.condition ~= s.kind or s.token ~= current.occupant_token
+        or s.manager ~= self._manager or s.root_gen ~= kyohud.hud.runtime._generation
+        or s.entry_panel ~= entry._panel or condition_leaf(entry, current, s.kind) ~= s.icon
+        or not card:state_displayed(self._root, s) then return end
+    local clock = s.clock_targets and s.clock_targets[1]
+    if clock then
+        if owned_child(s.entry_panel, "condition_timer") ~= clock then clock = nil end
+        local seconds = timer_text(entry, clock, s)
+        if seconds ~= s.seconds and not card:sync_timer(s, seconds) then return end
+        if not seconds then clock = nil end
+    end
+    local one, two, amount
+    if s.one or s.revive then
+        local player = owned_child(s.entry_panel, "player")
+        if player and player == entry._player_panel then
+            if s.one and current.total1 == tonumber(s.a) and current.total2 == tonumber(s.b)
+                and card:totals_displayed(s) then
+                local first, second, a, b = totals(player)
+                if first == s.one and second == s.two and a == s.a and b == s.b then one, two = first, second end
+            end
+            if s.revive and not current.downs and not shown.downs and card:revive_displayed(s) then
+                local leaf, count = revive(player)
+                if leaf == s.revive and count == s.downs then amount = leaf end
+            end
+        end
+    end
+    return s.icon, clock, one, two, amount
+end
+
 function C:_present_cards(snap, t)
     if not self._root or not panel_alive(self._root) then return end
     if not self._layout_cache then
@@ -380,6 +560,14 @@ function C:_present_cards(snap, t)
                     local slot = panels and panels[actor.slot]
                     if slot and slot._interact then actor.interaction = nil end
                 end
+                local state
+                if not actor.ai and (actor.condition_icon == "mugshot_downed" or actor.condition_icon == "mugshot_in_custody") then
+                    local start = probe and rt:_residual_stamp()
+                    local read, value = pcall(read_state, self, card, actor, rt)
+                    if read then state = value end
+                    if start then rt:_residual_record("crew_state_read", start) end
+                end
+                card._transient = state
                 local ok = card:update(actor, t)
                 if ok then
                     local measured, height = pcall(function() return card._backdrop:h() end)
@@ -479,6 +667,19 @@ function C:_occupied_top_offset()
     return top or 0
 end
 
+-- Translation from the crew layout space to the combat panel. The shared
+-- HUD script need not expose the coordinates of its own workspace parent.
+local function sibling_delta(root, panel, rt)
+    if not rt or root ~= rt._root_panel or panel ~= kyohud._panel then return end
+    local parent = rt._parent_panel
+    if panel_alive(parent) and root:parent() == parent and panel:parent() == parent then
+        if parent:child("kyohud_root_panel") ~= root or parent:child("kyohud_buff_panel") ~= panel then
+            return nil, nil, true
+        end
+        return root:x() - panel:x(), root:y() - panel:y()
+    end
+end
+
 function C:_combat_conflict()
     local panel, lc = kyohud._panel, self._layout_cache
     if not lc or not panel_alive(panel) then return false end
@@ -490,19 +691,29 @@ function C:_combat_conflict()
         end
         if not finite(panel_alpha) then return true end
         if panel_alpha <= 0 then return false end
-        local state_h = lc.state_h or 0
         local effective_y = self._clearance_y or lc.y
         local occupied_top = self:_occupied_top_offset()
         if occupied_top == nil then return true end
         local root_top = effective_y + occupied_top
         local root_bottom = effective_y + lc.card_h
+        local checked, dx, dy, world_x, world_y
         local function overlaps(p)
             if not panel_alive(p) or not p:visible() then return false end
             if type(p.alpha) == "function" and p:alpha() <= 0 then return false end
-            local x, y = panel:x() + p:x(), panel:y() + p:y()
-            if type(p.world_x) == "function" and type(self._parent_panel.world_x) == "function" then
-                x = p:world_x() - self._parent_panel:world_x()
-                y = p:world_y() - self._parent_panel:world_y()
+            if not checked then
+                -- Empty panels do not obstruct anything. For an unrecognized
+                -- panel, retain the original independent obstacle checks.
+                dx, dy = sibling_delta(self._parent_panel, panel, kyohud.hud.runtime)
+                checked = true
+            end
+            local x, y
+            if dx then
+                x, y = p:x() - dx, p:y() - dy
+            elseif type(p.world_x) == "function" and type(self._parent_panel.world_x) == "function" then
+                if not world_x then world_x, world_y = self._parent_panel:world_x(), self._parent_panel:world_y() end
+                x, y = p:world_x() - world_x, p:world_y() - world_y
+            else
+                x, y = panel:x() + p:x(), panel:y() + p:y()
             end
             if not finite(x) or not finite(y) then return true end
             local pw, ph = p:w(), p:h()
@@ -533,27 +744,38 @@ function C:_settle_combat_layout()
     return drawn
 end
 
+local function origin(p)
+    local x, y = 0, 0
+    for _ = 1, 8 do
+        if not panel_alive(p) then return nil end
+        local px, py = p:x(), p:y()
+        if not finite(px) or not finite(py) then return nil end
+        x, y = x + px, y + py
+        local parent = p:parent()
+        if not parent then return x, y, p end
+        p = parent
+    end
+end
+
+local function buff_delta(root, panel, rt)
+    local dx, dy, invalid = sibling_delta(root, panel, rt)
+    if dx or invalid then return dx, dy end
+    local px, py, pr = origin(root)
+    local bx, by, br = origin(panel)
+    if px and bx and pr == br then return px - bx, py - by end
+end
+
 -- Nominal occupied rectangles, independent of buff-induced visibility fallback.
 -- Only three owned cards are considered; never inspect a native subtree.
 function C:get_buff_exclusions(panel)
     if not enabled() or not self._mounted or not self._layout_cache
         or not panel_alive(self._root) or not panel_alive(panel) then return nil end
+    local rt = kyohud.hud.runtime
+    local stamp = rt and rt._residual_probe and type(rt._residual_stamp) == "function"
+        and type(rt._residual_record) == "function" and rt:_residual_stamp()
     local ok, result = pcall(function()
-        local function origin(p)
-            local x, y = 0, 0
-            for _ = 1, 8 do
-                if not panel_alive(p) then return nil end
-                local px, py = p:x(), p:y()
-                if not finite(px) or not finite(py) then return nil end
-                x, y = x + px, y + py
-                local parent = p:parent()
-                if not parent then return x, y, p end
-                p = parent
-            end
-        end
-        local px, py, pr = origin(self._parent_panel)
-        local bx, by, br = origin(panel)
-        if not px or not bx or pr ~= br then return nil end
+        local dx, dy = buff_delta(self._parent_panel, panel, rt)
+        if not finite(dx) or not finite(dy) then return nil end
         local lc = self._layout_cache
         local rows = self._buff_exclusions or {}
         self._buff_exclusions = rows
@@ -570,8 +792,8 @@ function C:get_buff_exclusions(panel)
                 local offset = card._bottom_offset or 0
                 local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
                 header = header + (card._carry_h or 0) + (card._pickup_h or 0)
-                row.x = px - bx + lc.x + (i - 1) * (lc.card_w + lc.gap)
-                row.y = py - by + lc.y + offset - header
+                row.x = dx + lc.x + (i - 1) * (lc.card_w + lc.gap)
+                row.y = dy + lc.y + offset - header
                 row.w, row.h = lc.card_w, lc.card_h - offset + header
                 row.gap = 12 * lc.card_h / 120
                 row.valid = finite(row.x) and finite(row.y) and finite(row.w)
@@ -584,15 +806,16 @@ function C:get_buff_exclusions(panel)
         -- Mirror the full-width union band used by _combat_conflict so the
         -- buff row yields above the actual scanned area, not per-card rows.
         if band_top ~= nil then
-            band.x = px - bx + lc.x
+            band.x = dx + lc.x
             band.w = lc.total_w
             band.y = band_top
-            band.h = (py - by + lc.y + lc.card_h) - band_top
+            band.h = (dy + lc.y + lc.card_h) - band_top
             band.gap = 12 * lc.card_h / 120
             band.valid = band.w > 0 and band.h > 0
         end
         return rows
     end)
+    if stamp then rt:_residual_record("crew_buff_clearance", stamp) end
     return ok and result or nil
 end
 
@@ -669,6 +892,7 @@ function C:unmount(manager, rebuilding)
     self._layout_cache = nil
     self._pixel_mapping = nil
     self._native_coverage = nil
+    self._recharges = nil
     self._buff_exclusions = nil
     self._expected_positions = nil
     self._render_verified = false
@@ -710,6 +934,7 @@ end
 
 function C:on_heist_start(manager)
     self._progress_routes = nil
+    self._recharges = nil
     self._manager = manager or self._manager
     self._last_poll_time = nil
     self._last_present_time = nil

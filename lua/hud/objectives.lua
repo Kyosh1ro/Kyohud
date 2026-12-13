@@ -1919,7 +1919,7 @@ function O:_sync_decorations()
                     if not mount_panel_alive(slot[key]) then
                         local status, p = mount_safe_call(self._root_panel,"rect",{
                             name="objective_"..i.."_"..key,x=x,y=y,w=w,h=h,
-                            color=color,alpha=a,visible=visible,layer=-1})
+                            color=color,alpha=a,visible=visible,layer=key == "bg" and -1 or 0})
                         if status == MOUNT_CALL_OK then slot[key] = p end
                     end
                     local p = slot[key]
@@ -3141,7 +3141,8 @@ function O:mount(manager)
     end
     if status ~= MOUNT_CALL_OK then return end
 
-    local cs, root = mount_safe_call(parent, "panel", {name = OBJECTIVES_ROOT_NAME})
+    -- Screen flash -1, composed background 0, marker 1, text 2.
+    local cs, root = mount_safe_call(parent, "panel", {name = OBJECTIVES_ROOT_NAME, layer = 1})
     if cs ~= MOUNT_CALL_OK or root == nil then return end
 
     self._root_panel = root

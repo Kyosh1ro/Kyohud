@@ -231,9 +231,18 @@ local function residual_count_kingpin_reject(reason)
     if phase then phase.count = phase.count + 1 end
 end
 
+local function has_known_stock(quantities)
+    for _, q in ipairs(quantities) do
+        if q.known then return true end
+    end
+    return false
+end
+
 function M:refresh(manager)
     self._invalidated = true
     self._snapshot = nil
+    self._depleted_record = nil
+    self._depleted_first, self._depleted_second = nil, nil
     self._detached_cache = nil
 
     if type(managers) ~= "table" or manager == nil or manager ~= managers.hud then
@@ -394,9 +403,7 @@ function M:refresh(manager)
             }
             local text = self._amount_text and self._amount_text[i]
             if text and text.record == sel then
-                local any_known = false
-                for _, q in ipairs(quantities) do any_known = any_known or q.known end
-                if not any_known then deployables[eq_id].amount_text = text.value
+                if not has_known_stock(quantities) then deployables[eq_id].amount_text = text.value
                 else self._amount_text[i] = nil end
             end
         end
@@ -407,22 +414,23 @@ function M:refresh(manager)
 
     if is_finite_positive_integer(selected_index, #selections) then
         local ok_native, native_sel = safe_call(pm, "selected_equipment")
-        if ok_native and native_sel then
-            local sel_record = selections[selected_index]
-            if sel_record and native_sel == sel_record then
-                local entry = deployables[sel_record.equipment]
-                local has_usable = false
-                if entry then
-                    for _, q in ipairs(entry.quantities) do
-                        if q.known and is_valid_positive_quantity(q.raw) then
-                            has_usable = true
-                            break
-                        end
-                    end
-                end
-                if has_usable then
+        local sel_record = selections[selected_index]
+        local entry = sel_record and deployables[sel_record.equipment]
+        if ok_native and entry and native_sel == sel_record then
+            for _, q in ipairs(entry.quantities) do
+                if q.known and is_valid_positive_quantity(q.raw) then
                     selected_effective = native_sel.equipment
+                    break
                 end
+            end
+        elseif ok_native and native_sel == nil and entry and entry.selection_index == selected_index then
+            -- The game keeps the slot but no longer selects an empty item.
+            -- Only the two stock formats with entirely known zeroes qualify.
+            local q = entry.quantities
+            if (#q == 1 or #q == 2) and q[1].known and q[1].raw == 0
+                and (#q == 1 or (q[2].known and q[2].raw == 0)) then
+                self._depleted_record = sel_record
+                self._depleted_first, self._depleted_second = sel_record.amount[1], sel_record.amount[2]
             end
         end
     else
@@ -738,6 +746,9 @@ end
 
 function M:invalidate()
     self._snapshot = nil
+    self._presented_depleted = nil
+    self._depleted_record = nil
+    self._depleted_first, self._depleted_second = nil, nil
     self._detached_cache = nil
     self._invalidated = true
     self._activity = nil
@@ -1096,6 +1107,7 @@ function M:unmount()
     end
     self._root=nil;self._rows=nil;self._parent=nil;self._mounted=false;self._layout=nil;self._temporal_height=nil
     self._last_ui=nil;self._last_poll=nil
+    self._presented_depleted=nil
     self._icon_cache=nil
     self._required_width=nil;self._required_scale=nil;self._width_generation=nil
     self._kingpin_present_cache=nil
@@ -2897,8 +2909,54 @@ function M:_present()
     if not self:verify() then
         safe_call(self._root,"set_visible",false)
     else
+        self._presented_depleted = self._depleted_record
         self:_record_kingpin_present_cache(snap, cooldown)
     end
+end
+
+-- Recheck the actual content, not the decorative cell mesh or font metrics,
+-- between full presentations. Neither a cached string nor the root suffices.
+local function depleted_cell_visible(parent, row, text)
+    local root, value = row._root, row._value
+    local icon, identity = row._icon_descriptor, row._label
+    if icon then identity = row._icon end
+    if not (live(root) and root:parent() == parent and root:visible() and root:alpha() > 0
+        and live(value) and value:parent() == root and value:visible() and value:alpha() > 0
+        and value:text() == text and live(identity) and identity:parent() == root
+        and identity:visible() and identity:alpha() > 0) then return false end
+    if not icon then
+        local label = row._expected_label and row._expected_label.text
+        return label and label ~= "" and identity:text() == label
+    end
+    local name = identity:texture_name()
+    if type(name) == "string" then return name == icon.texture end
+    -- Cache only the expected key, never the live bitmap's identity.
+    if not icon.texture_key then icon.texture_key = Idstring(icon.texture):key() end
+    return icon.texture_key ~= nil and name:key() == icon.texture_key
+end
+
+-- Called only for an exhausted selection during local H5 coordination. Compare
+-- the captured tokens, not a second inventory poll/digest on every HUD frame.
+function M:depleted_deployable_text()
+    local snap, record = self._snapshot, self._depleted_record
+    local pm = managers and managers.player
+    local equipment = pm and pm._equipment
+    if not record or not snap or self._invalidated or snap.source_generation ~= self._source_generation
+        or self._presented_depleted ~= record or not managers or self._hud_manager ~= managers.hud
+        or pm ~= self._player_manager or not equipment or equipment ~= self._equipment_table
+        or equipment.selections ~= self._selections_table or equipment.selected_index ~= snap.selected_index
+        or equipment.selections[snap.selected_index] ~= record then return nil end
+    local amounts, entry = record.amount, snap.deployables[record.equipment]
+    if not entry or entry.selection_index ~= snap.selected_index or type(amounts) ~= "table"
+        or amounts[1] ~= self._depleted_first or amounts[2] ~= self._depleted_second
+        or #amounts ~= #entry.quantities then return nil end
+    local row = self._rows and self._rows[snap.selected_index]
+    local text = #amounts == 1 and "0" or "0|0"
+    if not row or not self._visible_rows or not self._visible_rows[snap.selected_index]
+        or row._width_id ~= entry.equipment_id or row._selected or not row._verified
+        or not row._expected_value or row._expected_value.source ~= text then return nil end
+    local ok, visible = pcall(depleted_cell_visible, self._root, row, text)
+    if ok and visible then return text end
 end
 
 function M:verify(optional_receipt_request)
@@ -3140,7 +3198,10 @@ function M:update(manager,t,dt)
         self._last_mount=t;self:mount(manager)
     end
     if not live(self._root) then return end
-    if self._last_ui and t>=self._last_ui and t-self._last_ui<.05 then
+    -- A newly empty/restocked selection changes native coverage. Publish it on
+    -- the first tick, never every tick of an unchanged empty inventory.
+    local handoff = self._dirty and self._presented_depleted ~= self._depleted_record
+    if not handoff and self._last_ui and t>=self._last_ui and t-self._last_ui<.05 then
         if residual_rt and residual_start ~= nil
             and type(residual_rt._residual_record) == "function" then
             residual_rt:_residual_record("equipment_throttled", residual_start)
@@ -3527,25 +3588,75 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         end
         notify()
     end)
-    for _, method in ipairs({"set_cable_tie", "set_cable_ties_amount", "set_deployable_equipment",
-        "set_teammate_deployable_equipment_amount", "set_teammate_grenades",
+    for _, method in ipairs({"set_cable_tie", "set_cable_ties_amount", "set_teammate_grenades",
         "set_teammate_grenades_amount"}) do
         install(HUDManager, method, function(self, i)
             if local_panel(self, i) then notify() end
         end)
     end
     local function capture_text(self, i, index, data)
-        if not local_panel(self, i) then return end
         notify()
         local selections = M._selections_table
         local record = type(selections) == "table" and selections[index]
         if M._invalidated or not record or type(data) ~= "table" or type(data.amount_str) ~= "string" then return end
+        -- The relay already refreshed all sources. Only an opaque fallback
+        -- can add information, and only to this just-captured record.
+        local entry = M._snapshot and M._snapshot.deployables[record.equipment]
+        if not entry or entry.selection_index ~= index or has_known_stock(entry.quantities) then return end
         M._amount_text = M._amount_text or {}
         M._amount_text[index] = {record = record, value = data.amount_str}
-        notify()
+        entry.amount_text = data.amount_str
+        M._detached_cache = nil
     end
-    install(HUDManager, "set_teammate_deployable_equipment_amount_from_string", capture_text)
-    install(HUDManager, "set_deployable_equipment_from_string", function(self, i, data)
+    -- HUDTeammate recolours the icon, and also the amount for multi-stock
+    -- items. Keep the writer's actual alpha for restoration. Never acquire a
+    -- new mask here: only an unchanged local H5 lease can span the call.
+    local function deployable_panel(manager, slot)
+        local rt, nv = kyohud.hud.runtime, kyohud.hud.native_visibility
+        local state = rt and rt._h5_groups and rt._h5_groups.local_p_e
+        if not state or state._release_pending or state.manager ~= manager
+            or state.root_gen ~= rt._generation or not nv then return end
+        local entry = manager._teammate_panels and manager._teammate_panels[slot]
+        if not entry or entry._panel ~= state.entry_panel then return end
+        local player = flash_child(entry._panel, "player")
+        return flash_child(player, "deployable_equipment_panel"), state, nv
+    end
+    local function install_deployable(method, multiple, capture)
+        local held, icon, amount, stamp
+        install(HUDManager, method, function(self, i)
+            if not local_panel(self, i) then return end
+            held, icon, amount, stamp = nil, nil, nil, nil
+            local panel, state, nv = deployable_panel(self, i)
+            if not panel or type(nv._begin_native_color) ~= "function"
+                or type(nv._finish_native_color) ~= "function" then return end
+            held = state
+            local rt = residual_context()
+            stamp = rt and rt:_residual_stamp()
+            icon = nv:_begin_native_color(state.owner, state.generation, flash_child(panel, "equipment"))
+            if multiple then
+                amount = nv:_begin_native_color(state.owner, state.generation, flash_child(panel, "amount"))
+            end
+        end, "pre")
+        install(HUDManager, method, function(self, i, ...)
+            if not local_panel(self, i) then return end
+            local previous, a, b, start = held, icon, amount, stamp
+            held, icon, amount, stamp = nil, nil, nil, nil
+            if a or b then
+                local panel, state, nv = deployable_panel(self, i)
+                if state == previous then
+                    local icon_ok = not a or (a.object == flash_child(panel, "equipment") and nv:_finish_native_color(a))
+                    local amount_ok = not b or (b.object == flash_child(panel, "amount") and nv:_finish_native_color(b))
+                    if not icon_ok or not amount_ok then kyohud.hud.runtime:_h5_release_group("local_p_e") end
+                end
+                if start then kyohud.hud.runtime:_residual_record("deployable_color", start) end
+            end
+            if capture then capture(self, i, ...) else notify() end
+        end)
+    end
+    install_deployable("set_deployable_equipment", false)
+    install_deployable("set_teammate_deployable_equipment_amount", false)
+    install_deployable("set_teammate_deployable_equipment_amount_from_string", true, capture_text)
+    install_deployable("set_deployable_equipment_from_string", true, function(self, i, data)
         local pm = managers and managers.player
         local index = pm and pm._equipment and pm._equipment.selected_index
         if index then capture_text(self, i, index, data) end

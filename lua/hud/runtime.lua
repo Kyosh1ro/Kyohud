@@ -44,6 +44,9 @@ local RECOVERY_INTERVAL = 0.5
 local REQUIRED_CONTEXT = "lib/managers/hudmanagerpd2"
 
 local BG_ROOT_NAME = "kyohud_shared_bg_panel"
+-- Native screen flashes use -1. Keep the faces at 0, the rim at 1 and
+-- the local cards above them without moving the shared HUD or native GUI.
+local BG_LAYER = 0
 local BG_THROTTLE = 0.05
 local STOIC_TRACE_LIMIT = 40
 local PRIORITY_TRACE_LIMIT = 16
@@ -188,6 +191,13 @@ function RT:_residual_load()
             crew_pickup_layout = {count = 0, sum = 0, max = 0},
             crew_progress_event = {count = 0, sum = 0, max = 0},
             crew_progress_check = {count = 0, sum = 0, max = 0},
+            crew_buff_clearance = {count = 0, sum = 0, max = 0},
+            crew_recharge_event = {count = 0, sum = 0, max = 0},
+            crew_state_read = {count = 0, sum = 0, max = 0},
+            crew_clock_flash = {count = 0, sum = 0, max = 0},
+            crew_transient_present = {count = 0, sum = 0, max = 0},
+            crew_transient_throttled = {count = 0, sum = 0, max = 0},
+            crew_transient_release = {count = 0, sum = 0, max = 0},
             crew_roster = {count = 0, sum = 0, max = 0},
             crew_snapshot = {count = 0, sum = 0, max = 0},
             carry_local_event = {count = 0, sum = 0, max = 0},
@@ -249,6 +259,10 @@ function RT:_residual_load()
             backdrop_event = {count = 0, sum = 0, max = 0},
             backdrop_rebuild = {count = 0, sum = 0, max = 0},
             backdrop_dds = {count = 0, sum = 0, max = 0},
+            backdrop_reuse = {count = 0, sum = 0, max = 0},
+            deployable_zero_present = {count = 0, sum = 0, max = 0},
+            deployable_zero_throttled = {count = 0, sum = 0, max = 0},
+            deployable_color = {count = 0, sum = 0, max = 0},
             -- Nested render samples, not additional time on top of the owners.
             gauge_dds = {count = 0, sum = 0, max = 0},
             gauge_rects = {count = 0, sum = 0, max = 0},
@@ -1117,12 +1131,15 @@ function RT:_residual_finish()
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
         for _, name in ipairs({"weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
-            "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds",
+            "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds", "backdrop_reuse",
             "gauge_dds", "gauge_rects", "gear_dds", "gear_mesh", "counter_layout",
+            "deployable_zero_present", "deployable_zero_throttled", "deployable_color",
             "carry_local_event", "carry_peer_event", "carry_local_layout", "carry_pickup_open", "carry_pickup_land",
             "interaction_open", "interaction_validity", "interaction_width", "interaction_release", "interaction_handoff",
             "mission_pickup_layout", "mission_pickup_event", "crew_vital_owner", "crew_pickup_event", "crew_pickup_layout",
             "crew_progress_event", "crew_progress_check", "crew_roster", "crew_snapshot",
+            "crew_buff_clearance", "crew_recharge_event", "crew_state_read", "crew_clock_flash",
+            "crew_transient_present", "crew_transient_throttled", "crew_transient_release",
             "suspicion_banner_layout", "challenge_popup_event", "challenge_popup_layout",
             "subtitle_event", "subtitle_layout", "subtitle_place", "team_tab_open", "team_tab_close",
             "team_tab_event", "team_tab_refresh", "team_tab_throttled", "team_tab_roster", "team_tab_loot", "team_tab_xp",
@@ -1136,6 +1153,7 @@ function RT:_residual_finish()
         local u, n = ph.buff_provider_update, ph.buff_notify
         message = message .. string.format("; buff_provider_update %d %.3f %.3f; buff_notify %d %.3f %.3f (all publications; may nest in update)",
             u.count, u.sum * 1000, u.max * 1000, n.count, n.sum * 1000, n.max * 1000)
+        if p.world_layers then message = message .. p.world_layers end
         pcall(log, message)
     end
     self:_kingpin_interval_report("finish")
@@ -2255,16 +2273,14 @@ local function owned(parent, name, p)
     return ps == CALL_OK and owner == parent and cs == CALL_OK and child == p
 end
 
-function RT:_verify_local_backdrop(certifications)
-    self._local_backdrop_verified = false
-    if not _backdrop_coverage(certifications) then return false end
+local function verify_parts(self)
     local bg = self._local_bg_panel
     if not bg or not panel_alive(bg) then return false end
     local root = self._root_panel
     if not root or not panel_alive(root) then return false end
     if not owned(root, BG_ROOT_NAME, bg) then return false end
     local ls, layer = safe_call(bg, "layer")
-    if ls ~= CALL_OK or not finite(layer) or math.abs(layer - (-1)) > 0.01 then return false end
+    if ls ~= CALL_OK or not finite(layer) or math.abs(layer - BG_LAYER) > 0.01 then return false end
     local vs, vis = safe_call(bg, "visible")
     if vs ~= CALL_OK or vis ~= true then return false end
     local als, alpha = safe_call(bg, "alpha")
@@ -2313,6 +2329,12 @@ function RT:_verify_local_backdrop(certifications)
             if as ~= CALL_OK or not finite(a) or math.abs(a - style.alpha) >= .005 then return false end
         end
     end
+    return true
+end
+
+function RT:_verify_local_backdrop(certifications)
+    self._local_backdrop_verified = false
+    if not _backdrop_coverage(certifications) or not verify_parts(self) then return false end
     self._local_backdrop_verified = true
     return true
 end
@@ -2384,19 +2406,26 @@ local function present_parts(self, bg, g, certifications)
     return self:_verify_local_backdrop(certifications)
 end
 
-function RT:_present_local_backdrop(certifications)
+function RT:_present_local_backdrop(certifications, probe_start)
+    local previously_verified = self._local_backdrop_verified
+    self._local_backdrop_verified = false
     if not _backdrop_coverage(certifications) then return false end
+    -- Coverage is fresh for this read-only pass. After any writes present_parts
+    -- must still recheck both the three owners and the live backdrop.
+    if previously_verified and verify_parts(self) then
+        self._local_backdrop_verified = true
+        if probe_start then self:_residual_record("backdrop_reuse", probe_start) end
+        return true
+    end
     local root = self._root_panel
     if not panel_alive(root) then return false end
     local bg = self._local_bg_panel
-    -- Skip unchanged writes only on fresh readback, never on a layout hit.
-    if self._local_backdrop_verified and self:_verify_local_backdrop(certifications) then return true end
     local g = self:_local_backdrop_geometry()
     if not g then return false end
     if not panel_alive(bg) then
         local cs, existing = safe_call(root, "child", BG_ROOT_NAME)
         if cs ~= CALL_OK or panel_alive(existing) then return false end
-        local ps, panel = safe_call(root, "panel", {name = BG_ROOT_NAME, layer = -1,
+        local ps, panel = safe_call(root, "panel", {name = BG_ROOT_NAME, layer = BG_LAYER,
             x = g.x, y = g.y, w = g.w, h = g.h, visible = false})
         if ps ~= CALL_OK or not panel_alive(panel) then return false end
         bg = panel
@@ -2407,7 +2436,7 @@ function RT:_present_local_backdrop(certifications)
     end
     if not owned(root, BG_ROOT_NAME, bg) then return false end
     if safe_call(bg, "set_shape", g.x, g.y, g.w, g.h) ~= CALL_OK
-        or safe_call(bg, "set_layer", -1) ~= CALL_OK or safe_call(bg, "set_alpha", 1) ~= CALL_OK then return false end
+        or safe_call(bg, "set_layer", BG_LAYER) ~= CALL_OK or safe_call(bg, "set_alpha", 1) ~= CALL_OK then return false end
     if present_parts(self, bg, g, certifications) then return true end
     if not self._local_bg_dds then return false end
     -- Never leave an incomplete strip or retry a bad bitmap on every frame.
@@ -3220,6 +3249,7 @@ local H5_VISIBLE_GROUPS = {
     local_p_damage = true,
     local_p_grenade_flash = true,
     local_p_hacker_active = true,
+    crew_recharge_1 = true, crew_recharge_2 = true, crew_recharge_3 = true,
 }
 local DAMAGE_FEEDBACK_ROOT_NAME = "kyohud_damage_feedback"
 local DAMAGE_FEEDBACK_EDGE_NAMES = {
@@ -3256,7 +3286,8 @@ local function h5_child_verified(parent, name)
     -- equality before returning the child, so no second read is needed here.
     if parent_checked then return child end
     local status, immediate = safe_call(child, "parent")
-    if status ~= CALL_OK or immediate ~= parent then return nil end
+    -- Distinguish an absent optional leaf from a conflicting live binding.
+    if status ~= CALL_OK or immediate ~= parent then return nil, "parent" end
     return child
 end
 
@@ -3458,13 +3489,14 @@ end
 local function h5_collect_equipment_targets(entry_panel, E)
     local targets = {}
     if not entry_panel or not panel_alive(entry_panel) then return targets end
-    local player = h5_child(entry_panel, "player")
+    local player = h5_child_verified(entry_panel, "player")
     if not player then return targets end
     local snap = E and E._snapshot
     local snap_valid = snap and snap.source_known == true and not snap.unsupported
-    local deploy = h5_child(player, "deployable_equipment_panel")
+    local deploy = h5_child_verified(player, "deployable_equipment_panel")
     if deploy then
         local deploy_ok = false
+        local amount
         if snap_valid and snap.selected_effective then
             local sel_entry = snap.deployables and snap.deployables[snap.selected_effective]
             if sel_entry then
@@ -3477,10 +3509,25 @@ local function h5_collect_equipment_targets(entry_panel, E)
                     deploy_ok = true
                 end
             end
+        elseif snap_valid and E._depleted_record then
+            local text = E:depleted_deployable_text()
+            if text then
+                amount = h5_child_verified(deploy, "amount")
+                local status, native = safe_call(amount, "text")
+                deploy_ok = status == CALL_OK and (native == text or (text == "0" and native == "00"))
+            end
         end
         if deploy_ok then
+            -- An amount-only layout is valid, but conflicting ancestry on
+            -- any live leaf disqualifies the whole deployable, not ties/charges.
             for _, name in ipairs(H5_EQUIP_DEPLOY_LEAVES) do
-                local leaf = h5_child(deploy, name)
+                local leaf, conflict
+                if name == "amount" and amount then leaf = amount
+                else leaf, conflict = h5_child_verified(deploy, name) end
+                if conflict then
+                    for j = #targets, 1, -1 do targets[j] = nil end
+                    break
+                end
                 if leaf then targets[#targets + 1] = leaf end
             end
         end
@@ -4057,6 +4104,10 @@ end
 function RT:_h5_release_group(group_key)
     local state = self._h5_groups and self._h5_groups[group_key]
     if not state then return true end
+    local stamp = (state.recharge_card or state.crew_clock) and self._residual_probe and self:_residual_stamp()
+    if state.recharge_card then
+        pcall(state.recharge_card.hide_recharge, state.recharge_card)
+    end
     -- Any real release (or failed acquisition, which funnels here) invalidates
     -- the coordination memo so the next pass re-collects fresh targets instead
     -- of reusing a cached leaf set that may contain a dead primitive.
@@ -4068,6 +4119,7 @@ function RT:_h5_release_group(group_key)
     end
     if h5_group_pending(nv, state.owner, state.generation) then
         state._release_pending = true
+        if stamp then self:_residual_record("crew_transient_release", stamp) end
         return false
     end
     local added = state.added
@@ -4089,6 +4141,7 @@ function RT:_h5_release_group(group_key)
         end
     end
     self._h5_groups[group_key] = nil
+    if stamp then self:_residual_record("crew_transient_release", stamp) end
     if group_key == H5_HACKER_ACTIVE_GROUP then
         self._hacker_active_binding = nil
     end
@@ -4651,7 +4704,7 @@ function RT:_h5_crew_coverage_signature()
                 push(r.armor and r.armor.valid == true)
                 push(r.armor and r.armor.provenance)
                 push(r.downs)
-                push(r.condition_icon == "mugshot_in_custody")
+                push(r.condition_icon)
             else
                 for _ = 1, 9 do push(false) end
             end
@@ -4694,6 +4747,71 @@ function RT:_h5_crew_coverage_signature()
     local tail = #sig
     for i = n + 1, tail do sig[i] = nil end
     return sig
+end
+
+-- Called only inside the position/occupant/slot and rendered-card gate.
+-- Never drive a cooldown from the active perk meter or from another slot.
+function RT:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled)
+    local route = C._recharges and C._recharges[pos]
+    if not route and not card._transient then return end
+    local stamp = self._residual_probe and self:_residual_stamp()
+    if route then
+        local key = route.key
+        local held = self._h5_groups and self._h5_groups[key]
+        -- Release the previous binding before painting its successor: a
+        -- release also hides the bar, which may be the very same primitive.
+        if held and (held.targets[1] ~= route.targets[1] or held.recharge_card ~= card
+            or held.entry_panel ~= native._panel or held.root_gen ~= self._generation
+            or held.manager ~= self._manager or held.recharge_token ~= route.token) then
+            self:_h5_release_group(key)
+            held = nil
+        end
+        local ok, ready = pcall(C.recharge_target, C, pos, card, native, current, shown,
+            held and held.targets[1] == route.targets[1] and not held._release_pending)
+        if ok and ready then
+            self:_h5_acquire_group(key, route.targets, route, "visible")
+            held = self._h5_groups and self._h5_groups[key]
+            if held and not held._release_pending and held.targets[1] == route.targets[1] then
+                handled[key] = true
+                held.recharge_card = card
+                held.recharge_token = route.token
+            end
+        end
+        if not handled[key] then pcall(card.hide_recharge, card) end
+    end
+    local state = card._transient
+    if state then
+        local ok, icon, clock, one, two, revive = pcall(C.state_targets, C, card, native, current, shown)
+        if ok and icon then
+            targets[#targets + 1] = icon
+            if revive then targets[#targets + 1] = revive end
+            if one and two then
+                targets[#targets + 1] = one
+                targets[#targets + 1] = two
+            end
+            if clock then
+                local key = state.clock_key
+                local old = self._h5_groups and self._h5_groups[key]
+                -- A reused slot may retain the same native text. Never carry
+                -- its restoration value or flash authority to another peer.
+                if old and old.crew_clock ~= state.token then
+                    self:_h5_release_group(key)
+                end
+                self:_h5_acquire_group(key, state.clock_targets, state)
+                local held = self._h5_groups and self._h5_groups[key]
+                if held and not held._release_pending and held.targets[1] == clock then
+                    held.crew_clock = state.token
+                    handled[key] = true
+                else
+                    card:yield_timer(clock, old and old.crew_clock == state.token
+                        and old.targets[1] == clock and not old._release_pending)
+                end
+            end
+        end
+    end
+    if stamp then
+        self:_residual_record(C._update_ran_now and "crew_transient_present" or "crew_transient_throttled", stamp)
+    end
 end
 
 function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
@@ -4946,6 +5064,9 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                     local s0 = sub and self:_residual_stamp() or nil
                     local e_targets = h5_collect_equipment_targets(entry_panel, E)
                     if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
+                    if s0 and E._depleted_record then
+                        self:_residual_record(E._update_ran_now and "deployable_zero_present" or "deployable_zero_throttled", s0)
+                    end
                     if #e_targets > 0 then
                         self:_h5_acquire_group(key .. "_e", e_targets, {
                             entry_panel = entry_panel,
@@ -5173,6 +5294,9 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                     if s0 then self:_residual_record("harmony_duplicates_validate", s0) end
                                     local s0 = sub and self:_residual_stamp() or nil
                                     local targets = h5_collect_crew_targets(entry_panel, current, shown)
+                                    if not current.ai and (card._transient or (C._recharges and C._recharges[pos])) then
+                                        self:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled_keys)
+                                    end
                                     if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
                                     if #targets > 0 then
                                         self:_h5_acquire_group(key, targets, {
@@ -9042,7 +9166,7 @@ function RT:_sync_local_backdrop(t, crew_receipt)
         self._last_backdrop_sync = t
     end
     local old_mesh = timed and self._local_bg_verts_cache
-    if not self:_present_local_backdrop(certifications) then
+    if not self:_present_local_backdrop(certifications, backdrop_start) then
         self._local_backdrop_verified = false
         if panel_alive(self._local_bg_panel) then safe_call(self._local_bg_panel, "set_visible", false) end
     end
@@ -9053,6 +9177,21 @@ function RT:_sync_local_backdrop(t, crew_receipt)
         end
         if self._local_bg_verts_cache and old_mesh ~= self._local_bg_verts_cache then
             self:_residual_record("backdrop_rebuild", backdrop_start)
+        end
+        -- One observation per opt-in capture, after the timed backdrop work.
+        -- Relative layer() alone cannot report Diesel's inherited offsets.
+        if not probe.world_layers and self._local_backdrop_verified then
+            local function world(part)
+                if not panel_alive(part) then return "?" end
+                local status, layer = safe_call(part, "world_layer")
+                if status == CALL_OK and finite(layer) then return tostring(layer) end
+                return "?"
+            end
+            local mission, objectives = kyohud.hud.mission, kyohud.hud.objectives
+            local slot = objectives and objectives._slot_prims and objectives._slot_prims[1]
+            probe.world_layers = string.format("; world_layers left=%s right=%s base=%s join=%s mission=%s objective=%s",
+                world(self._local_bg_cut), world(self._local_bg_gear), world(self._local_bg_body), world(self._local_bg_rim),
+                world(mission and mission._backgrounds and mission._backgrounds.timer), world(slot and slot.bg))
         end
     end
 end

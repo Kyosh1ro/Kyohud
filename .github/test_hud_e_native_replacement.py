@@ -777,6 +777,245 @@ class NativeIdentityTests(unittest.TestCase):
         self.assertAlmostEqual(float(g._native_name_alpha), .7, places=2, msg="native name must be unmasked")
 
 
+class DepletedDeployableTests(unittest.TestCase):
+    def setUp(self):
+        self.lua = _radial_runtime()
+        self.lua.execute(r'''
+            pm, E = managers.player, kyohud.hud.equipment
+            local player = m._teammate_panels[HUDManager.PLAYER_PANEL]._panel:child('player')
+            deploy = player:panel({name='deployable_equipment_panel'})
+            bg = deploy:bitmap({name='bg'})
+            icon = deploy:bitmap({name='equipment'})
+            amount = deploy:text({name='amount',text='01'})
+            foreign = deploy:text({name='extra',text='mod'})
+            for _,p in ipairs({bg,icon,amount,foreign}) do p:set_shape(0,0,40,20) end
+            bg:set_alpha(.6); icon:set_alpha(1); amount:set_alpha(.8); foreign:set_alpha(.9)
+            function publish(id,n,slot)
+                pm:set_equipment_amount(id,n,slot)
+                dispatch(PlayerManager,'set_equipment_amount',pm,id,n,slot)
+                assert(E._dirty and E:get_snapshot().deployables[id].quantities[slot].raw==n)
+            end
+            function masked(expected)
+                assert(deploy:visible() and deploy:alpha()==1 and foreign:alpha()==.9)
+                assert(bg:alpha()==0 and amount:alpha()==0 and icon:alpha()==0, 'native duplicate: '..amount:text())
+                assert(E._root:visible() and E:verify())
+                local row = E._rows[pm._equipment.selected_index]
+                assert(row._root:visible() and row._value:visible() and row._value:text()==expected)
+            end
+            function restored(a)
+                assert(bg:alpha()==.6 and amount:alpha()==.8 and icon:alpha()==(a or 1))
+                assert(deploy:visible() and deploy:alpha()==1 and foreign:alpha()==.9)
+            end
+            R:update(m,2,.1)
+            masked('1')
+        ''')
+
+    def test_known_zero_remains_unselected_without_a_native_duplicate(self):
+        self.lua.execute(r'''
+            publish('doctor_bag',0,1); amount:set_text('00')
+            R:update(m,2.1,.1)
+            local snap = E:get_snapshot()
+            assert(snap.selected_index==1 and snap.selected_effective==nil and not E._rows[1]._selected)
+            masked('0')
+            local leases = R._h5_groups.local_p_e
+            local writes = 0
+            for _,leaf in ipairs({bg,icon,amount}) do
+                local set = leaf.set_alpha
+                leaf.set_alpha=function(...) writes=writes+1; return set(...) end
+            end
+            R:update(m,2.11,.01); masked('0')
+            R:update(m,2.7,.1); masked('0')
+            assert(R._h5_groups.local_p_e==leases and writes==0, 'stable lease churn')
+            publish('doctor_bag',1,1); amount:set_text('01')
+            R:update(m,2.8,.1); masked('1')
+            assert(E:get_snapshot().selected_effective=='doctor_bag')
+            kyohud.settings.enable_equipment=false; R:refresh_settings(m); restored()
+        ''')
+
+    def test_native_colour_writes_and_zero_transitions_inside_ui_throttle(self):
+        self.lua.execute(r'''
+            -- Unlike the general crew double, expose the RGBA set by set_color.
+            function icon:alpha() return self:color().a end
+            amount.alpha=icon.alpha
+            local slot = HUDManager.PLAYER_PANEL
+            local function relay(method,n,dual)
+                local data = {amount=dual and {n,n} or n}
+                local function fire(kind)
+                    for _,h in ipairs(Hooks._all) do
+                        if h.class==HUDManager and h.method==method and h.kind==kind then
+                            if method:find('teammate') then h.fn(m,slot,1,data) else h.fn(m,slot,data) end
+                        end
+                    end
+                end
+                fire('pre')
+                local c = Color(n==0 and .5 or 1,1,1,1)
+                icon:set_color(c)
+                if dual then amount:set_color(c) end
+                amount:set_text(dual and (n..'|'..n) or ('0'..n))
+                assert(icon:alpha()==(n==0 and .5 or 1), 'fixture must model native set_color')
+                fire('post')
+                assert(icon:alpha()==0 and amount:alpha()==0, 'colour escaped a held lease')
+            end
+            local lease = R._h5_groups.local_p_e
+            publish('doctor_bag',0,1)
+            relay('set_teammate_deployable_equipment_amount',0,false)
+            R:update(m,2.01,.01); masked('0')
+            assert(E._update_ran_now and R._h5_groups.local_p_e==lease)
+            R:update(m,2.02,.01); masked('0'); assert(not E._update_ran_now)
+            publish('doctor_bag',1,1)
+            relay('set_deployable_equipment',1,false)
+            R:update(m,2.03,.01); masked('1')
+            pm:_native_remove_equipment('doctor_bag');pm:_native_set_equipment('trip_mine',{1,1})
+            relay('set_deployable_equipment_from_string',1,true)
+            R:update(m,2.2,.1); masked('1|1')
+            publish('trip_mine',0,1);publish('trip_mine',0,2)
+            relay('set_teammate_deployable_equipment_amount_from_string',0,true)
+            R:update(m,2.21,.01); masked('0|0')
+            kyohud.settings.enable_equipment=false; R:refresh_settings(m)
+            assert(icon:alpha()==.5 and amount:alpha()==.5 and bg:alpha()==.6)
+        ''')
+
+    def test_throttled_zero_checks_visible_content_without_remeasuring(self):
+        self.lua.execute(r'''
+            publish('doctor_bag',0,1); amount:set_text('00')
+            R:update(m,2.1,.1); masked('0')
+            local row, measures = E._rows[1], 0
+            local measure = row._value.text_rect
+            row._value.text_rect = function(...) measures=measures+1;return measure(...) end
+            R:update(m,2.11,.01)
+            assert(measures==0 and amount:alpha()==0, 'extra text measurements')
+            row._root:set_alpha(0); R:update(m,2.12,.01); restored()
+            row._root:set_alpha(1); R:update(m,2.13,.01); masked('0')
+            row._label:set_text(''); R:update(m,2.135,.005); restored()
+            row._label:set_text(row._expected_label.text); R:update(m,2.137,.002); masked('0')
+            pm:set_equipment_amount('doctor_bag',1,1)
+            R:update(m,2.14,.01); restored()
+        ''')
+
+    def test_depleted_icon_must_still_identify_the_equipment_between_presentations(self):
+        self.lua.execute(r'''
+            DB={has=function() return true end}
+            tweak_data.equipments={doctor_bag={icon='bag'}}
+            tweak_data.hud_icons={get_icon_data=function(_,id) return id,{0,0,48,48} end}
+            publish('doctor_bag',0,1); amount:set_text('00')
+            R:update(m,2.1,.1); masked('0')
+            local row=E._rows[1]
+            assert(row._icon and row._icon:visible() and not row._label:visible())
+            local get=row._icon.texture_name
+            row._icon.texture_name=function() return 'wrong' end
+            R:update(m,2.11,.01); restored()
+            row._icon.texture_name=get
+            R:update(m,2.12,.01); masked('0')
+            row._icon:set_visible(false); R:update(m,2.13,.01); restored()
+        ''')
+
+    def test_numeric_dual_relay_refreshes_once_and_does_not_store_opaque_text(self):
+        self.lua.execute(r'''
+            local refresh, calls = E.refresh, 0
+            E.refresh=function(...) calls=calls+1;return refresh(...) end
+            pm:_native_set_equipment('doctor_bag',{0,0}); amount:set_text('0|0')
+            dispatch(HUDManager,'set_teammate_deployable_equipment_amount_from_string',m,
+                HUDManager.PLAYER_PANEL,1,{amount={0,0},amount_str='0|0'})
+            assert(calls==1, 'duplicated inventory refresh: '..calls)
+            assert(not (E._amount_text and E._amount_text[1]))
+            R:update(m,2.01,.01); masked('0|0')
+        ''')
+
+    def test_failed_native_colour_repair_releases_group_without_masking_a_peer(self):
+        self.lua.execute(r'''
+            local slot = HUDManager.PLAYER_PANEL
+            local function fire(kind,i)
+                for _,h in ipairs(Hooks._all) do
+                    if h.class==HUDManager and h.method=='set_teammate_deployable_equipment_amount'
+                        and h.kind==kind then h.fn(m,i,1,{amount=0}) end
+                end
+            end
+            fire('pre',slot+1); icon:set_alpha(.7); fire('post',slot+1)
+            assert(icon:alpha()==.7, 'remote relay touched local alpha')
+            icon:set_alpha(0)
+            fire('pre',slot); icon:set_alpha(.5)
+            local set=icon.set_alpha
+            icon.set_alpha=function() return false end
+            fire('post',slot)
+            assert(not R._h5_groups.local_p_e, 'partial lease retained')
+            restored(.5)
+            icon.set_alpha=set
+            R:update(m,2.1,.1); masked('1')
+        ''')
+
+    def test_depleted_probe_reports_both_cadences_once(self):
+        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
+        _rearm_with_sentinel(self.lua)
+        self.lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
+        self.lua.execute(r'''
+            publish('doctor_bag',0,1); amount:set_text('00')
+            R:update(m,2.1,.1); R:update(m,7.2,.1); masked('0')
+            for _,kind in ipairs({'pre','post'}) do
+                for _,h in ipairs(Hooks._all) do
+                    if h.class==HUDManager and h.method=='set_teammate_deployable_equipment_amount'
+                        and h.kind==kind then h.fn(m,HUDManager.PLAYER_PANEL,1,{amount=0}) end
+                end
+            end
+            R:update(m,7.21,.01); masked('0')
+            local ph=R._residual_probe.phases
+            assert(ph.deployable_color.count==1)
+            assert(ph.deployable_zero_present.count==1 and ph.deployable_zero_throttled.count==1)
+            for t=8,28 do R:update(m,t,.1) end
+            assert(R._residual_probe.done and #log_texts==1)
+            assert(log_texts[1]:find('deployable_zero_throttled 1 ',1,true))
+        ''')
+
+    def test_second_selection_with_two_stocks_and_unknown_channel(self):
+        self.lua.execute(r'''
+            pm:_native_set_equipment('trip_mine',{0,1}); pm._equipment.selected_index=2
+            amount:set_text('0|1'); R:update(m,2.6,.1); masked('0|1')
+            publish('trip_mine',0,2); amount:set_text('0|0')
+            R:update(m,2.7,.1); masked('0|0')
+            assert(E._rows[1]._value:text()=='1' and E:get_snapshot().selected_effective==nil)
+            pm:_native_set_equipment('trip_mine',{0,'unknown'})
+            R:update(m,3.3,.1); restored()
+            pm:_native_set_equipment('trip_mine',{0,0})
+            R:update(m,3.9,.1); masked('0|0')
+            amount:set_text('01'); R:update(m,3.91,.01); restored()
+        ''')
+
+    def test_zero_lease_fails_closed_on_stale_source_or_missing_display(self):
+        self.lua.execute(r'''
+            publish('doctor_bag',0,1); amount:set_text('0')
+            R:update(m,2.1,.1); masked('0')
+            E._rows[1]._value:set_text('1')
+            R:update(m,2.11,.01); restored()
+            R:update(m,2.2,.09); masked('0')
+            E._rows[1]._root:set_visible(false)
+            R:update(m,2.21,.01); restored()
+            R:update(m,2.3,.09); masked('0')
+            pm:_native_set_equipment('doctor_bag',{0})
+            R:update(m,2.31,.01); restored()
+            R:update(m,2.9,.1); masked('0')
+            pm.selected_equipment=function() error('unreadable') end
+            R:update(m,3.5,.1); restored()
+            pm.selected_equipment=nil; pm._equipment.selected_index=nil
+            R:update(m,4.1,.1); restored()
+        ''')
+
+    def test_native_deployable_requires_intact_ancestry_at_both_stock_levels(self):
+        self.lua.execute(r'''
+            local function check(t, stock)
+                for i,p in ipairs({deploy, bg, icon, amount}) do
+                    local read=p.parent
+                    p.parent=function() return panel_double end
+                    R:update(m,t+i*.01,.005); restored()
+                    p.parent=read
+                    R:update(m,t+i*.01+.005,.005); masked(stock)
+                end
+            end
+            check(2,'1')
+            publish('doctor_bag',0,1); amount:set_text('00')
+            R:update(m,2.1,.05); masked('0')
+            check(2.1,'0')
+        ''')
+
+
 class NativeUnknownSourceTests(unittest.TestCase):
     def test_partial_deployable_quantities_preserve_native(self):
         lua = _radial_runtime()

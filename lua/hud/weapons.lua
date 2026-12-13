@@ -496,7 +496,7 @@ function weapons:mount(manager)
     end
     local wc = kyohud.hud.weapon_component
     if type(wc) ~= "table" or type(wc.new) ~= "function" then self._cards = nil; return end
-    local rs, root = pcall(function() return parent:panel({name=WROOT}) end)
+    local rs, root = pcall(function() return parent:panel({name=WROOT,layer=1}) end)
     if not rs or not root then return end
     self._root = root; self._parent = parent; self._mounted = true
     local sep_ok, separator=pcall(function() return root:rect({name="separator",layer=2,color=Color(1,1,1)}) end)

@@ -80,6 +80,7 @@ function _make_panel(name)
     end
     function p:text(opts)
         local t = _make_panel(opts and opts.name)
+        t._layer = opts and opts.layer or 0
         if opts then
             if opts.x then t._x = opts.x end
             if opts.y then t._y = opts.y end
@@ -250,6 +251,10 @@ class MissionMountPresentationTests(unittest.TestCase):
             _bags_bg_b = _bags_bg_color and _bags_bg_color.b or -1
 
             _timer_prim = kyohud.hud.mission._timer_prim
+            for _,bg in ipairs({_timer_bg,_title_bg,_bags_bg}) do
+                assert((_root._layer or 0)+bg._layer > -1, 'mission behind screenflash')
+                assert(bg._layer < _timer_prim._layer, 'mission obscures text')
+            end
             _timer_color = _timer_prim and _timer_prim:color() or nil
             _timer_r = _timer_color and _timer_color.r or -1
             _timer_g = _timer_color and _timer_color.g or -1
@@ -402,6 +407,10 @@ class ObjectivesEPresentationTests(unittest.TestCase):
             assert(math.abs(g.root_x-40)<0.5 and math.abs(g.root_y-36)<0.5, "E objective-only anchor")
             local slot = O._slot_prims[1]
             assert(slot.bg and slot.marker, "owned objective decorations")
+            local base=O._root_panel._layer
+            assert(base+slot.bg._layer > -1, 'objective behind screenflash')
+            assert(slot.bg._layer < slot.marker._layer, 'marker hidden by background')
+            assert(slot.marker._layer < O._content_panel._layer+slot.text._layer, 'text order')
             assert(math.abs(slot.bg:h()-38)<0.5, "E cell height")
             assert(slot.bg:w() < 400, "short objective uses an intrinsic cell width")
             assert(math.abs(slot.marker:w()-6)<0.5 and math.abs(slot.marker:h()-6)<0.5, "small yellow marker")
