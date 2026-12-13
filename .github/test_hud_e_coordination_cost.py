@@ -86,52 +86,30 @@ class CoordinationCostTests(unittest.TestCase):
         self.assertEqual(lua.globals().cached_alias_keys, 1,
                          "the index must not accumulate fresh wrappers for one native object")
 
-    def test_identity_updates_and_corruption_still_repair_the_same_label(self):
+    def test_unreadable_local_name_does_not_prevent_health_replacement(self):
         lua = _radial_runtime()
-        lua.execute('''
-            saved_identity = kyohud.hud.player._h5_id_label
-            n:set_text("Changed peer name")
-            n:set_color(Color(1, .25, .5, .75))
-            n:set_alpha(0)
+        lua.execute(r'''
+            local original = n.text
+            n.text = function() error('unreadable') end
             R:_coordinate_h5_native_duplicates()
-        ''')
-        self.assertEqual(lua.eval("saved_identity:text()"), "Changed peer name")
-        lua.execute('''
-            saved_identity:set_shape(-100, -100, 1, 1)
-            saved_identity:set_color(Color(1, .1, .1, .1))
-            saved_identity:set_alpha(.2)
-            saved_identity:set_visible(false)
+            assert(n:alpha()==.7 and h:alpha()==0)
+            n.text = original
             R:_coordinate_h5_native_duplicates()
+            assert(n:alpha()==0 and h:alpha()==0)
+            assert(not kyohud.hud.player._root:child('kyohud_local_id_text'))
         ''')
-        self.assertTrue(lua.eval("kyohud.hud.player._h5_id_label == saved_identity"))
-        self.assertTrue(lua.eval("saved_identity:visible()"))
-        self.assertEqual(lua.eval("saved_identity:alpha()"), 1)
-        self.assertAlmostEqual(lua.eval("saved_identity:color().r"), .25)
-        self.assertAlmostEqual(lua.eval("saved_identity:color().g"), .5)
-        self.assertAlmostEqual(lua.eval("saved_identity:color().b"), .75)
-        self.assertTrue(lua.eval("math.abs(saved_identity:x() - 14 * kyohud.hud.player._root:w() / 380) < .01"))
-        self.assertEqual(lua.eval("h:alpha()"), 0)
 
-    def test_failed_identity_repair_restores_native_name_then_recovers(self):
+    def test_wrong_name_parent_releases_and_recovers(self):
         lua = _radial_runtime()
-        lua.execute('''
-            saved_identity = kyohud.hud.player._h5_id_label
-            saved_identity:set_shape(-100, -100, 1, 1)
-            saved_identity_shape = saved_identity.set_shape
-            saved_identity.set_shape = function() end
+        lua.execute(r'''
+            local parent=n.parent
+            n.parent=function() return rad end
             R:_coordinate_h5_native_duplicates()
-        ''')
-        self.assertEqual(lua.eval("n:alpha()"), .7)
-        self.assertEqual(lua.eval("h:alpha()"), 0,
-                         "a name failure must not discard the still-certified gauge")
-        self.assertFalse(lua.eval("saved_identity:visible()"))
-        lua.execute('''
-            saved_identity.set_shape = saved_identity_shape
+            assert(n:alpha()==.7 and h:alpha()==0, 'foreign ancestry must not be masked')
+            n.parent=parent
             R:_coordinate_h5_native_duplicates()
+            assert(n:alpha()==0 and h:alpha()==0)
         ''')
-        self.assertEqual(lua.eval("h:alpha()"), 0)
-        self.assertTrue(lua.eval("saved_identity:visible()"))
-        self.assertTrue(lua.eval("kyohud.hud.player._h5_id_label == saved_identity"))
 
     def test_indexed_batch_preserves_duplicates_both_properties_and_generation_restore(self):
         lua, loaded = _lua_with(None)
@@ -156,144 +134,20 @@ class CoordinationCostTests(unittest.TestCase):
             assert(svc._entry_index == nil and svc._indexed_entries == nil)
         ''')
 
-    def test_stable_local_identity_does_not_dirty_its_primitives_each_frame(self):
+    def test_repeated_local_identity_checks_do_not_allocate_or_fit_text(self):
         lua = _radial_runtime()
-        lua.execute('''
-            identity_writes = {}
-            identity_label = kyohud.hud.player._h5_id_label
-            for _, name in ipairs({"set_visible", "set_alpha", "set_color", "set_shape"}) do
-                local method = identity_label[name]
-                identity_label[name] = function(self, ...)
-                    identity_writes[name] = (identity_writes[name] or 0) + 1
-                    return method(self, ...)
-                end
-            end
-            for i = 1, 5 do R:_coordinate_h5_native_duplicates() end
+        lua.execute(r'''
+            local root=kyohud.hud.player._root
+            local reads, writes, measures, creates = 0, 0, 0, 0
+            local text, alpha, ink, make = n.text, n.set_alpha, n.text_rect, root.text
+            n.text=function(...) reads=reads+1;return text(...) end
+            n.set_alpha=function(...) writes=writes+1;return alpha(...) end
+            n.text_rect=function(...) measures=measures+1;return ink(...) end
+            root.text=function(...) creates=creates+1;return make(...) end
+            for i=1,5 do R:_coordinate_h5_native_duplicates() end
+            assert(reads==5 and measures==0 and writes==0 and creates==0)
+            assert(not root:child('kyohud_local_id_text') and n:alpha()==0 and h:alpha()==0)
         ''')
-        self.assertEqual(dict(lua.globals().identity_writes.items()), {},
-                         "an unchanged identity needs no visibility/style/shape setters")
-        self.assertEqual(lua.eval("h:alpha()"), 0)
-        self.assertTrue(lua.eval("kyohud.hud.player._h5_id_label == identity_label"))
-
-    def test_stable_identity_reads_ink_and_geometry_exactly_once_per_pass(self):
-        lua = _radial_runtime()
-        lua.execute('''
-            local P = kyohud.hud.player
-            identity_label = P._h5_id_label
-            assert(identity_label and P._h5_identity_verified == true,
-                "fixture must start from a warmed certified identity")
-            reads = {}
-            for _, name in ipairs({"text_rect", "x", "y", "w", "h"}) do
-                local method = identity_label[name]
-                reads[name] = 0
-                identity_label[name] = function(self, ...)
-                    reads[name] = reads[name] + 1
-                    return method(self, ...)
-                end
-            end
-            identity_writes = {}
-            for _, name in ipairs({"set_visible", "set_alpha", "set_color",
-                "set_shape", "set_text", "set_font_size"}) do
-                local method = identity_label[name]
-                identity_label[name] = function(self, ...)
-                    identity_writes[name] = (identity_writes[name] or 0) + 1
-                    return method(self, ...)
-                end
-            end
-            R:_coordinate_h5_native_duplicates()
-            first_ink_reads = reads.text_rect
-            first_x_reads, first_y_reads = reads.x, reads.y
-            first_w_reads, first_h_reads = reads.w, reads.h
-            R:_coordinate_h5_native_duplicates()
-            second_ink_reads = reads.text_rect - first_ink_reads
-            second_x_reads = reads.x - first_x_reads
-            second_y_reads = reads.y - first_y_reads
-            second_w_reads = reads.w - first_w_reads
-            second_h_reads = reads.h - first_h_reads
-            stable_verified = (P._h5_identity_verified == true)
-            retained_identity = (P._h5_id_label == identity_label)
-            stable_n_alpha = n:alpha()
-            stable_h_alpha = h:alpha()
-        ''')
-        g = lua.globals()
-        self.assertEqual(g.first_ink_reads, 1,
-                         "a warmed stable pass must measure label ink exactly once")
-        self.assertEqual(g.first_x_reads, 1,
-                         "a warmed stable pass must read label x() exactly once")
-        self.assertEqual(g.first_y_reads, 1,
-                         "a warmed stable pass must read label y() exactly once")
-        self.assertEqual(g.first_w_reads, 1,
-                         "a warmed stable pass must read label w() exactly once")
-        self.assertEqual(g.first_h_reads, 1,
-                         "a warmed stable pass must read label h() exactly once")
-        self.assertGreaterEqual(g.second_ink_reads, 1,
-                                "an independent pass must freshly re-measure ink")
-        self.assertGreaterEqual(g.second_x_reads, 1,
-                                "an independent pass must freshly re-read x()")
-        self.assertGreaterEqual(g.second_y_reads, 1,
-                                "an independent pass must freshly re-read y()")
-        self.assertGreaterEqual(g.second_w_reads, 1,
-                                "an independent pass must freshly re-read w()")
-        self.assertGreaterEqual(g.second_h_reads, 1,
-                                "an independent pass must freshly re-read h()")
-        self.assertTrue(g.stable_verified,
-                        "a bounded read budget must not break certification")
-        self.assertTrue(g.retained_identity,
-                        "the identity label must be retained, not rebuilt")
-        self.assertEqual(g.stable_n_alpha, 0)
-        self.assertEqual(g.stable_h_alpha, 0)
-        self.assertEqual(dict(g.identity_writes.items()), {},
-                         "an unchanged identity needs no label setters")
-
-    def test_identity_boundary_ink_fits_target_width_but_exceeds_actual_width(self):
-        lua = _radial_runtime()
-        lua.execute('''
-            local P = kyohud.hud.player
-            local label = P._h5_id_label
-            assert(label and P._h5_identity_verified == true,
-                "boundary must start from a positive certified retained label")
-            local root_w = P._root:w()
-            local e = root_w / 380
-            local target_x, target_y, target_w, target_h = 14 * e, 170 * e, 352 * e, 20 * e
-            label:set_shape(target_x, target_y, target_w - 0.005, target_h)
-            local real_text_rect = label.text_rect
-            local _, _, real_ink_w, real_ink_h = label:text_rect()
-            assert(real_ink_w <= target_w - 0.005,
-                "real ink must already fit the shrunken actual width")
-            label.text_rect = function(self)
-                return 0, 0, target_w - 0.002, real_ink_h
-            end
-            R:_coordinate_h5_native_duplicates()
-            boundary_identity = P._h5_identity_verified
-            boundary_n_alpha = n:alpha()
-            boundary_label_visible = label:visible()
-            boundary_h_alpha = h:alpha()
-            label.text_rect = real_text_rect
-            label:set_shape(target_x, target_y, target_w, target_h)
-            R:_coordinate_h5_native_duplicates()
-            recovered_identity = (P._h5_identity_verified == true)
-            same_label = (P._h5_id_label == label)
-            recovered_label_visible = label:visible()
-            recovered_n_alpha = n:alpha()
-            recovered_h_alpha = h:alpha()
-        ''')
-        g = lua.globals()
-        self.assertIs(g.boundary_identity, False,
-                      "ink wider than the actual leaf must fail identity certification")
-        self.assertEqual(g.boundary_n_alpha, .7,
-                         "a failed identity must restore the native name leaf")
-        self.assertFalse(g.boundary_label_visible,
-                         "the uncertified identity label must be hidden")
-        self.assertEqual(g.boundary_h_alpha, 0,
-                         "the still-certified health mask must survive the identity failure")
-        self.assertTrue(g.recovered_identity,
-                        "restoring real ink and shape must recover certification")
-        self.assertTrue(g.same_label,
-                        "recovery must reuse the same retained label")
-        self.assertTrue(g.recovered_label_visible)
-        self.assertEqual(g.recovered_n_alpha, 0,
-                         "recovery must re-mask the native name leaf")
-        self.assertEqual(g.recovered_h_alpha, 0)
 
     def test_reaffirming_a_batch_does_not_rescan_the_registry_per_leaf(self):
         lua, loaded = _lua_with(None)

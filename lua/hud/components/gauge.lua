@@ -163,8 +163,46 @@ local G = {}
 G.__index = G
 
 local M = {}
+local VALUE_CROP = {0, 0, 64, 32}
 
-function M.new(parent, name)
+local function value_bitmaps_valid(self)
+    local surface, root = self._value_surface, self.root
+    local hp, ar = self._health_value_bg, self._armor_value_bg
+    return hp and ar and alive(hp) and alive(ar) and hp:parent() == root and ar:parent() == root
+        and root:child(self._hp_bg_name) == hp and root:child(self._ar_bg_name) == ar
+        and surface:matches(hp, VALUE_CROP) and surface:matches(ar, VALUE_CROP)
+end
+
+local function create_value_bitmaps(self)
+    local root, texture = self.root, self._value_surface.texture
+    self._health_value_bg = root:bitmap({name = self._hp_bg_name, texture = texture, texture_rect = VALUE_CROP, layer = 4, visible = false})
+    self._armor_value_bg = root:bitmap({name = self._ar_bg_name, texture = texture, texture_rect = VALUE_CROP, layer = 4, visible = false})
+    return value_bitmaps_valid(self)
+end
+
+local function create_frame(root, prefix)
+    local frame = {}
+    for i = 1, 4 do frame[i] = root:rect({name = prefix .. i, layer = 5}) end
+    return frame
+end
+
+-- Switch both cells together, never mixing an old bitmap with a new frame.
+local function use_value_rects(self)
+    local root, name = self.root, self._name
+    if self._value_surface then
+        local retire = self._value_surface.retire
+        if not retire(root, self._hp_bg_name, self._health_value_bg)
+            or not retire(root, self._ar_bg_name, self._armor_value_bg) then return false end
+    end
+    self._health_value_bg = root:rect({name = self._hp_bg_name, layer = 4})
+    self._armor_value_bg = root:rect({name = self._ar_bg_name, layer = 4})
+    self._health_value_frame = create_frame(root, name .. "_hvfr")
+    self._armor_value_frame = create_frame(root, name .. "_avfr")
+    self._value_surface = nil
+    return true
+end
+
+function M.new(parent, name, value_surface)
     if not parent or not name then return nil end
 
     local existing = nil
@@ -303,26 +341,12 @@ function M.new(parent, name)
         self.armor_text:set_visible(true)
         pcall(function() self.armor_text:set_font_size(14) end)
 
-        self._health_value_bg = self.root:rect({ name = name .. "_hvbg", layer = 4 })
-        self._health_value_bg:set_visible(true)
-        pcall(function() self._health_value_bg:set_color(Color(1, .03, .035, .043)) end)
-
-        self._armor_value_bg = self.root:rect({ name = name .. "_avbg", layer = 4 })
-        self._armor_value_bg:set_visible(true)
-        pcall(function() self._armor_value_bg:set_color(Color(1, .03, .035, .043)) end)
-
-        self._health_value_frame = {}
-        for i = 1, 4 do
-            self._health_value_frame[i] = self.root:rect({ name = name .. "_hvfr" .. i, layer = 5 })
-            self._health_value_frame[i]:set_visible(true)
-            pcall(function() self._health_value_frame[i]:set_color(Color(1, 0.35, 0.38, 0.42)) end)
-        end
-
-        self._armor_value_frame = {}
-        for i = 1, 4 do
-            self._armor_value_frame[i] = self.root:rect({ name = name .. "_avfr" .. i, layer = 5 })
-            self._armor_value_frame[i]:set_visible(true)
-            pcall(function() self._armor_value_frame[i]:set_color(Color(1, 0.35, 0.38, 0.42)) end)
+        self._hp_bg_name, self._ar_bg_name = name .. "_hvbg", name .. "_avbg"
+        self._value_surface = value_surface
+        local created, valid
+        if self._value_surface then created, valid = pcall(create_value_bitmaps, self) end
+        if not created or not valid then
+            if not use_value_rects(self) then error("value cell creation failed") end
         end
 
         -- Ex-President stored-health reserve. Kept below the numeric layers.
@@ -387,19 +411,73 @@ function G:_layout()
     self:render(self._health, self._armor, self._mode, self._multiplier, self._peer_color, self._health_effects)
 end
 
-local function apply_primitive(p, x, y, w, h, wanted_visible, color, wanted_alpha, text, fs, layer)
-    p:set_shape(x, y, w, h)
-    p:set_visible(wanted_visible)
-    if color then
-        p:set_color(color)
+local function apply_primitive(p, prior, x, y, w, h, visible, color, alpha, layer)
+    if not prior or prior.x ~= x or prior.y ~= y or prior.w ~= w or prior.h ~= h then
+        p:set_shape(x, y, w, h)
     end
-    p:set_alpha(wanted_alpha)
-    if text then p:set_text(text); p:set_font_size(fs) end
-    if layer then p:set_layer(layer) end
+    if not prior or prior.visible ~= visible then p:set_visible(visible) end
+    local recolor = color and (not prior or prior.color ~= color)
+    if recolor then p:set_color(color) end
+    -- Diesel may reset alpha when the tint changes.
+    if recolor or not prior or prior.alpha ~= alpha then p:set_alpha(alpha) end
+    if layer and (not prior or prior.layer ~= layer) then p:set_layer(layer) end
 end
 
-function G:render(health, armor, mode, multiplier, peer_color, health_effects)
+local function read_rgb(c) return c.r, c.g, c.b end
+
+local function place_value_cell(place, surface, bg, frame, x, w, e)
+    local h = 32 * e
+    if surface then
+        -- Both frame and translucent fill are baked in; tint at full white.
+        place(bg, x, 0, w, h, INK_ARMOR, nil, nil, 4)
+        return
+    end
+    place(bg, x, 0, w, h, INK_NUMERIC_BG, nil, nil, 4, .86)
+    place(frame[1], x, 0, w, e, INK_NUMERIC_FRAME, nil, nil, 5)
+    place(frame[2], x + w - e, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5)
+    place(frame[3], x, h - e, w, e, INK_NUMERIC_FRAME, nil, nil, 5)
+    place(frame[4], x, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5)
+end
+
+-- Measure the alternate value first, leaving the requested text on screen.
+-- Keep just the last pair per cell. Live text, font and ink bounds are still
+-- checked in both full verification passes, even on a measurement hit.
+local function measure_pair(p, text, other, fs, set_font)
+    if set_font then p:set_font_size(fs) end
+    local alternate = 0
+    if other ~= text then
+        p:set_text(other)
+        local _, _, w = p:text_rect()
+        if not isfinite(w) or w < 0 then return nil end
+        alternate = w
+    end
+    p:set_text(text)
+    local _, _, w = p:text_rect()
+    if not isfinite(w) or w < 0 then return nil end
+    return math.max(w, alternate)
+end
+
+local function number_width(self, cache, p, text, other, e, delta)
+    if not p or not alive(p) then
+        self._primitive_lost, self._render_ok = true, false
+        return 40 * e
+    end
+    local fs = 24 * e
+    local same_font = delta and cache.p == p and cache.fs == fs
+    if same_font and cache.text == text and cache.other == other then return cache.width end
+    local ok, w = pcall(measure_pair, p, text, other, fs, not same_font)
+    if not ok or not w then
+        self._render_ok, cache.p = false, nil
+        return 40 * e
+    end
+    cache.p, cache.fs, cache.text, cache.other = p, fs, text, other
+    cache.width = math.max(40 * e, math.ceil(w) + 2 * e)
+    return cache.width
+end
+
+function G:render(health, armor, mode, multiplier, peer_color, health_effects, checked_gauge)
     if not self.root then return end
+    local delta = checked_gauge == self and self.verify == G.verify and self._render_ok == true
     self._health, self._armor = health, armor
     self._mode, self._multiplier = mode, multiplier
     self._peer_color = peer_color
@@ -417,59 +495,39 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     local hp_ink = INK_HEALTH
     local pc = peer_color
     if pc ~= nil then
-        local pr = safe_get(function() return pc.r end)
-        local pg = safe_get(function() return pc.g end)
-        local pb = safe_get(function() return pc.b end)
-        if isfinite(pr) and isfinite(pg) and isfinite(pb)
+        local ok, pr, pg, pb = pcall(read_rgb, pc)
+        if ok and isfinite(pr) and isfinite(pg) and isfinite(pb)
             and pr >= 0 and pr <= 1 and pg >= 0 and pg <= 1 and pb >= 0 and pb <= 1 then
-            hp_ink = Color(pr, pg, pb)
+            if self._ink_r ~= pr or self._ink_g ~= pg or self._ink_b ~= pb then
+                self._peer_ink = Color(pr, pg, pb)
+                self._ink_r, self._ink_g, self._ink_b = pr, pg, pb
+            end
+            hp_ink = self._peer_ink
         end
     end
     local expected, expected_index = self._expected, 0
+    local reindex = self._perk_expected_source ~= expected or not self._perk_expected_index
     local function place(p, x, y, w, h, color, text, fs, layer, alpha, visible)
         expected_index = expected_index + 1
         local d = expected[expected_index] or {}
+        if d.p ~= p then reindex = true end
+        local prior = delta and d.p == p and d
+        if alpha == nil then alpha = color and color.a or 1 end
+        if visible == nil then visible = true end
+        if not p or not alive(p) then
+            self._primitive_lost, self._render_ok = true, false
+        else
+            if prior and d.x == x and d.y == y and d.w == w and d.h == h
+                and d.visible == visible and d.color == color and d.alpha == alpha
+                and d.layer == layer and d.text == text and d.fs == fs then return end
+            if not pcall(apply_primitive, p, prior, x, y, w, h, visible, color, alpha, layer) then
+                self._render_ok = false
+            end
+        end
         d.p, d.x, d.y, d.w, d.h = p, x, y, w, h
         d.color, d.text, d.fs = color, text, fs
-        local wanted_alpha = alpha ~= nil and alpha or (color and color.a or 1)
-        d.alpha = wanted_alpha
-        local wanted_visible = visible
-        if wanted_visible == nil then wanted_visible = true end
-        d.visible = wanted_visible
-        if layer then
-            d.layer = layer
-        else
-            d.layer = nil
-        end
+        d.alpha, d.visible, d.layer = alpha, visible, layer
         expected[expected_index] = d
-        if not p or not alive(p) then
-            self._primitive_lost = true
-            self._render_ok = false
-            return
-        end
-        local ok = pcall(apply_primitive, p, x, y, w, h, wanted_visible, color, wanted_alpha, text, fs, layer)
-        if not ok then self._render_ok = false end
-    end
-    -- Measurement changes only the numeric budgets, never the ratios or units.
-    local function number_width(p, text, fs, nominal)
-        if not p or not alive(p) then
-            self._primitive_lost = true
-            self._render_ok = false
-            return nominal
-        end
-        if type(p.text_rect) ~= "function" then
-            self._render_ok = false
-            return nominal
-        end
-        local ok, tw = pcall(function()
-            p:set_text(text); p:set_font_size(fs)
-            local _, _, measured = p:text_rect()
-            return measured
-        end)
-        if ok and isfinite(tw) and tw >= 0 then return math.max(nominal, math.ceil(tw) + 2 * e) end
-        self._render_ok = false
-        -- Do not certify a guessed numeric fit if the native measure failed.
-        return math.max(nominal, #text * fs * 0.6)
     end
     -- Shared four-sided absorption contour. The prefix box is LEFT-anchored;
     -- the four strokes stay INSIDE it at min(2*e, width, height) and are
@@ -502,10 +560,12 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
         return stroke
     end
     local hfs, afs = 24 * e, 24 * e
-    local hw = number_width(self.health_text, ht, hfs, 40 * e)
-    local aw = number_width(self.armor_text, at, afs, 40 * e)
-    hw = math.max(hw, number_width(self.health_text, mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), hfs, 40 * e))
-    aw = math.max(aw, number_width(self.armor_text, mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), afs, 40 * e))
+    self._hp_measure = self._hp_measure or {}
+    self._ar_measure = self._ar_measure or {}
+    local hw = number_width(self, self._hp_measure, self.health_text, ht,
+        mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), e, delta)
+    local aw = number_width(self, self._ar_measure, self.armor_text, at,
+        mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), e, delta)
     local bx, by = 14 * e + hw + 12 * e, 3 * e
     local bw = self._w - 28 * e - hw - aw - 24 * e
     if bw <= 16 * e then self._render_ok = false; return end
@@ -797,47 +857,23 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     local atx = bx + bw + 12 * e
     place(self.health_text, htx, 4 * e, hw, 24 * e, hp_ink, ht, hfs, 6)
     place(self.armor_text, atx, 4 * e, aw, 24 * e, INK_ARMOR, at, afs, 6)
-    local hbg_x = htx - 4 * e
-    local hbg_w = hw + 8 * e
-    local abg_x = atx - 4 * e
-    local abg_w = aw + 8 * e
-    local nbg_h = 32 * e
-    place(self._health_value_bg, hbg_x, 0, hbg_w, nbg_h, INK_NUMERIC_BG, nil, nil, 4, 0.86)
-    place(self._armor_value_bg, abg_x, 0, abg_w, nbg_h, INK_NUMERIC_BG, nil, nil, 4, 0.86)
-    if not self._health_value_frame or not self._armor_value_frame then
+    if self._value_surface and not delta then
+        local ok, valid = pcall(value_bitmaps_valid, self)
+        if not ok or not valid then
+            local switched, ready = pcall(use_value_rects, self)
+            if not switched or not ready then self._render_ok = false; return end
+        end
+    end
+    if not self._value_surface and (not self._health_value_frame or not self._armor_value_frame) then
         self._render_ok = false
         return
     end
-    for i = 1, 4 do
-        local hf = self._health_value_frame[i]
-        local af = self._armor_value_frame[i]
-        if not hf or not af then
-            self._render_ok = false
-            return
-        end
-        local fx, fy, fw, fh
-        if i == 1 then
-            fx, fy, fw, fh = hbg_x, 0, hbg_w, e
-        elseif i == 2 then
-            fx, fy, fw, fh = hbg_x + hbg_w - e, 0, e, nbg_h
-        elseif i == 3 then
-            fx, fy, fw, fh = hbg_x, nbg_h - e, hbg_w, e
-        else
-            fx, fy, fw, fh = hbg_x, 0, e, nbg_h
-        end
-        place(hf, fx, fy, fw, fh, INK_NUMERIC_FRAME, nil, nil, 5)
-        if i == 1 then
-            fx, fy, fw, fh = abg_x, 0, abg_w, e
-        elseif i == 2 then
-            fx, fy, fw, fh = abg_x + abg_w - e, 0, e, nbg_h
-        elseif i == 3 then
-            fx, fy, fw, fh = abg_x, nbg_h - e, abg_w, e
-        else
-            fx, fy, fw, fh = abg_x, 0, e, nbg_h
-        end
-        place(af, fx, fy, fw, fh, INK_NUMERIC_FRAME, nil, nil, 5)
-    end
+    place_value_cell(place, self._value_surface, self._health_value_bg, self._health_value_frame,
+        htx - 4 * e, hw + 8 * e, e)
+    place_value_cell(place, self._value_surface, self._armor_value_bg, self._armor_value_frame,
+        atx - 4 * e, aw + 8 * e, e)
     local expected_len = #expected
+    if not reindex and expected_len == expected_index then return end
     if expected_len > expected_index then
         for i = expected_len, expected_index + 1, -1 do
             expected[i] = nil
@@ -852,6 +888,10 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects)
     end
     self._perk_expected_index = index
     self._perk_expected_source = expected
+end
+
+local function hide_if_visible(p)
+    if p:visible() ~= false then p:set_visible(false) end
 end
 
 -- Runtime-driven dodge bar. The local dodge sync reads the native radial_custom
@@ -878,10 +918,8 @@ function G:apply_dodge(ratio, fresh_authoritative)
     self._dodge_hidden = (wanted == nil)
     if same then
         if wanted == nil then
-            pcall(function()
-                bg:set_visible(false)
-                fill:set_visible(false)
-            end)
+            if not pcall(hide_if_visible, bg) then pcall(function() bg:set_visible(false) end) end
+            if not pcall(hide_if_visible, fill) then pcall(function() fill:set_visible(false) end) end
         end
         return true, false
     end
@@ -902,6 +940,7 @@ function G:apply_dodge(ratio, fresh_authoritative)
 end
 
 local function verify_expected(self)
+    if self._value_surface and not value_bitmaps_valid(self) then return false end
     for diag_index, d in ipairs(self._expected) do
         local p = d.p
         if not p or not alive(p) then self._primitive_lost = true; maniac_diag("full", "primitive_alive", "alive", true, false, diag_index); return false end
@@ -1225,6 +1264,7 @@ function G:destroy()
     self.health_fill = nil
     self.health_segments = nil
     self._expected = nil
+    self._hp_measure, self._ar_measure = nil, nil
     self._perk_expected_index = nil
     self._perk_expected_source = nil
     self._absorb_pulse_armor = nil
@@ -1239,6 +1279,7 @@ function G:destroy()
     self._armor_value_bg = nil
     self._health_value_frame = nil
     self._armor_value_frame = nil
+    self._value_surface = nil
     self._stored_health_bg = nil
     self._stored_health_fill = nil
     self._info_meter_bg = nil

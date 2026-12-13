@@ -282,7 +282,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         lua = _local_runtime()
         lua.execute(r'''
             _positive_group = R._h5_groups and R._h5_groups["local_p_p"] ~= nil
-            _positive_label = P._h5_id_label ~= nil and P._h5_identity_verified == true
+            _name_omitted = not P._root:child('kyohud_local_id_text') and _LOCAL_NAME:alpha() == 0
             _positive_p = P:verify()
             _positive_c = C:_verify_render()
             _positive_w = W:verify()
@@ -306,7 +306,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                 and _LOCAL_RADIAL_HEALTH:alpha() == .7
                 and _LOCAL_RADIAL_SHIELD:alpha() == .7
             _revive_restored = _LOCAL_REVIVE_BG:alpha() == .7
-            _label_before = P._h5_id_label
+            _player_before = P._root
             _writes_active = _parent_writes
 
             _DELAYED_ARMOR:set_visible(false)
@@ -326,8 +326,8 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                 and (_LOCAL_RADIAL_HEALTH == _saved_rh)
                 and (_LOCAL_RADIAL_SHIELD == _saved_rs)
                 and (_LOCAL_REVIVE_BG == _saved_rev)
-            _same_label = (P._h5_id_label == _label_before)
-            _requalified = P._h5_identity_verified == true
+            _same_player = (P._root == _player_before)
+            _requalified = _LOCAL_NAME:alpha() == 0
             _masked = _LOCAL_NAME:alpha() == 0
                 and _LOCAL_RADIAL_BG:alpha() == 0
                 and _LOCAL_RADIAL_HEALTH:alpha() == 0
@@ -337,7 +337,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         ''')
         g = lua.globals()
         self.assertTrue(bool(g._positive_group), "local_p_p must start acquired")
-        self.assertTrue(bool(g._positive_label), "identity must start qualified")
+        self.assertTrue(bool(g._name_omitted), "identity must start qualified")
         self.assertTrue(bool(g._positive_p), "player verifier must start positive")
         self.assertTrue(bool(g._positive_c), "crew verifier must start positive")
         self.assertTrue(bool(g._positive_w), "weapons verifier must start positive")
@@ -356,7 +356,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         self.assertTrue(bool(g._w_verify), "weapons verifier must stay positive")
         self.assertTrue(bool(g._group_back), "H5 must re-acquire local_p_p")
         self.assertTrue(bool(g._same_leaves), "recovery must reuse the same native leaves")
-        self.assertTrue(bool(g._same_label), "recovery must reuse the same identity label")
+        self.assertTrue(bool(g._same_player), "recovery must reuse the same player root")
         self.assertTrue(bool(g._requalified), "identity must re-qualify")
         self.assertTrue(bool(g._masked), "covered leaves must return to alpha 0")
         self.assertEqual(float(g._writes_recovery), 0.0,
@@ -370,16 +370,16 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         fail, hides the owned root and releases local_p_p, restoring native
         alpha. Restoring the setter lets the real player update repair the
         geometry; the next update re-acquires the same native leaves and the
-        same identity label at alpha 0.
+        same player root without a second name.
         """
         lua = _local_runtime()
         lua.execute(r'''
             _positive_group = R._h5_groups and R._h5_groups["local_p_p"] ~= nil
-            _positive_label = P._h5_id_label ~= nil and P._h5_identity_verified == true
+            _name_omitted = not P._root:child('kyohud_local_id_text') and _LOCAL_NAME:alpha() == 0
             _saved_name, _saved_rbg = _LOCAL_NAME, _LOCAL_RADIAL_BG
             _saved_rh, _saved_rs = _LOCAL_RADIAL_HEALTH, _LOCAL_RADIAL_SHIELD
             _saved_rev = _LOCAL_REVIVE_BG
-            _label_before = P._h5_id_label
+            _player_before = P._root
 
             local root = P._root
             local original_set_shape = root.set_shape
@@ -414,8 +414,8 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                 and (_LOCAL_RADIAL_HEALTH == _saved_rh)
                 and (_LOCAL_RADIAL_SHIELD == _saved_rs)
                 and (_LOCAL_REVIVE_BG == _saved_rev)
-            _same_label = (P._h5_id_label == _label_before)
-            _requalified = P._h5_identity_verified == true
+            _same_player = (P._root == _player_before)
+            _requalified = _LOCAL_NAME:alpha() == 0
             _masked = _LOCAL_NAME:alpha() == 0
                 and _LOCAL_RADIAL_BG:alpha() == 0
                 and _LOCAL_RADIAL_HEALTH:alpha() == 0
@@ -425,7 +425,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         ''')
         g = lua.globals()
         self.assertTrue(bool(g._positive_group), "local_p_p must start acquired")
-        self.assertTrue(bool(g._positive_label), "identity must start qualified")
+        self.assertTrue(bool(g._name_omitted), "identity must start qualified")
 
         self.assertTrue(bool(g._hidden), "failed player verifier must hide the root")
         self.assertTrue(bool(g._p_verify_failed), "player verifier must report failure")
@@ -442,7 +442,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         self.assertTrue(bool(g._w_verify), "weapons verifier must stay positive")
         self.assertTrue(bool(g._group_back), "H5 must re-acquire local_p_p")
         self.assertTrue(bool(g._same_leaves), "recovery must reuse the same native leaves")
-        self.assertTrue(bool(g._same_label), "recovery must reuse the same identity label")
+        self.assertTrue(bool(g._same_player), "recovery must reuse the same player root")
         self.assertTrue(bool(g._requalified), "identity must re-qualify")
         self.assertTrue(bool(g._masked), "covered leaves must return to alpha 0")
         self.assertEqual(float(g._writes_recovery), 0.0,
@@ -462,7 +462,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         lua = _local_runtime()
         lua.execute(r'''
             _positive_group = R._h5_groups and R._h5_groups["local_p_p"] ~= nil
-            _positive_label = P._h5_id_label ~= nil and P._h5_identity_verified == true
+            _name_omitted = not P._root:child('kyohud_local_id_text') and _LOCAL_NAME:alpha() == 0
             _saved_rbg, _saved_rh = _LOCAL_RADIAL_BG, _LOCAL_RADIAL_HEALTH
             _saved_rs = _LOCAL_RADIAL_SHIELD
             _saved_rev_bg, _saved_rev_amt = _LOCAL_REVIVE_BG, _LOCAL_REVIVE_AMOUNT
@@ -522,13 +522,13 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
             _c_verify = C:_verify_render()
             _w_verify = W:verify()
             _group_back = R._h5_groups and R._h5_groups["local_p_p"] ~= nil
-            _identity_same = P._h5_id_label ~= nil
-                and P._h5_identity_verified == true
+            _identity_same = not P._root:child('kyohud_local_id_text')
+                and _LOCAL_NAME:alpha() == 0
             _writes_final = _parent_writes
         ''')
         g = lua.globals()
         self.assertTrue(bool(g._positive_group), "local_p_p must start acquired")
-        self.assertTrue(bool(g._positive_label), "identity must start qualified")
+        self.assertTrue(bool(g._name_omitted), "identity must start qualified")
 
         self.assertTrue(bool(g._radial_released),
                         "invalid health/armor must release radial natives")
@@ -554,7 +554,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         self.assertTrue(bool(g._c_verify), "crew verifier must stay positive")
         self.assertTrue(bool(g._w_verify), "weapons verifier must stay positive")
         self.assertTrue(bool(g._group_back), "local_p_p must remain acquired")
-        self.assertTrue(bool(g._identity_same), "identity must keep the same certified label")
+        self.assertTrue(bool(g._identity_same), "the native name stays suppressed without a copy")
         self.assertEqual(float(g._writes_final), 0.0,
                          "revive recovery must not write parent setters")
 
@@ -709,7 +709,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
             _crew_root_before = C._root
             _local_p_state = R._h5_groups and R._h5_groups["local_p_p"] or nil
             _local_w_state = R._h5_groups and R._h5_groups["local_p_w"] or nil
-            _local_label_before = P._h5_id_label
+            _local_player_before = P._root
             _saved_crew_name, _saved_crew_amount = _CREW_NAME, _CREW_REVIVE_AMOUNT
             _saved_crew_arrow, _saved_crew_bg = _CREW_REVIVE_ARROW, _CREW_REVIVE_BG
             _saved_local_name = _LOCAL_NAME
@@ -857,8 +857,8 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
             _player_verify = P:verify()
             _crew_verify_after = C:_verify_render()
             _weapons_verify = W:verify()
-            _identity_same = P._h5_id_label == _local_label_before
-                and P._h5_identity_verified == true
+            _identity_same = P._root == _local_player_before
+                and _LOCAL_NAME:alpha() == 0
             _same_local_leaves = (_LOCAL_NAME == _saved_local_name)
                 and (_LOCAL_RADIAL_BG == _saved_local_rbg)
                 and (_LOCAL_RADIAL_HEALTH == _saved_local_rh)
@@ -988,7 +988,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         self.assertTrue(bool(g._weapons_verify),
                         "weapons verifier must stay positive after recovery")
         self.assertTrue(bool(g._identity_same),
-                        "owned local identity must stay certified")
+                        "player root and native name suppression must be preserved")
         self.assertTrue(bool(g._same_local_leaves),
                         "local recovery must reuse the same native leaves")
         self.assertTrue(bool(g._local_masked),
@@ -1010,19 +1010,19 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         local roots stay visible. Declaring the unit back before the next state
         and running bounded updates must re-acquire the exact same radial
         primitives at alpha 0, keep the owned roots visible and recertify the
-        same identity label. No parent setters and no crew deep copies.
+        same player root. No parent setters and no crew deep copies.
         """
         lua = _local_runtime()
         lua.execute(r'''
             _positive_group = R._h5_groups and R._h5_groups["local_p_p"] ~= nil
-            _positive_label = P._h5_id_label ~= nil
-                and P._h5_identity_verified == true
+            _name_omitted = not P._root:child('kyohud_local_id_text')
+                and _LOCAL_NAME:alpha() == 0
             _positive_p = P:verify()
             _positive_c = C:_verify_render()
             _positive_w = W:verify()
 
             _root_before, _w_root_before, _c_root_before = P._root, W._root, C._root
-            _label_before = P._h5_id_label
+            _player_before = P._root
             _saved_rbg, _saved_rh = _LOCAL_RADIAL_BG, _LOCAL_RADIAL_HEALTH
             _saved_rs = _LOCAL_RADIAL_SHIELD
             _saved_rev_bg = _LOCAL_REVIVE_BG
@@ -1045,8 +1045,8 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                 and _LOCAL_RADIAL_SHIELD:alpha() == .7
             _group_still = R._h5_groups
                 and R._h5_groups["local_p_p"] ~= nil
-            _identity_during = P._h5_id_label == _label_before
-                and P._h5_identity_verified == true
+            _identity_during = P._root == _player_before
+                and _LOCAL_NAME:alpha() == 0
             _local_root_visible_custody = P._root:visible()
             _weapons_root_visible_custody = W._root:visible()
             _crew_root_visible_custody = C._root:visible()
@@ -1076,8 +1076,8 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
             _player_verify = P:verify()
             _weapons_verify = W:verify()
             _crew_verify = C:_verify_render()
-            _same_label = P._h5_id_label == _label_before
-            _identity_recert = P._h5_identity_verified == true
+            _same_player = P._root == _player_before
+            _identity_recert = _LOCAL_NAME:alpha() == 0
             _same_revive = (_LOCAL_REVIVE_BG == _saved_rev_bg)
                 and (_LOCAL_REVIVE_AMOUNT == _saved_rev_amt)
                 and (_LOCAL_REVIVE_ARROW == _saved_rev_arrow)
@@ -1095,7 +1095,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         ''')
         g = lua.globals()
         self.assertTrue(bool(g._positive_group), "local_p_p must start acquired")
-        self.assertTrue(bool(g._positive_label), "identity must start qualified")
+        self.assertTrue(bool(g._name_omitted), "identity must start qualified")
         self.assertTrue(bool(g._positive_p), "player verifier must start positive")
         self.assertTrue(bool(g._positive_c), "crew verifier must start positive")
         self.assertTrue(bool(g._positive_w), "weapons verifier must start positive")
@@ -1107,7 +1107,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
         self.assertTrue(bool(g._group_still),
                         "the certified local identity group must survive custody")
         self.assertTrue(bool(g._identity_during),
-                        "the owned identity must stay certified during custody")
+                        "the same player root must retain native name suppression during custody")
         self.assertTrue(bool(g._local_root_visible_custody),
                         "local player root must stay visible during custody")
         self.assertTrue(bool(g._weapons_root_visible_custody),
@@ -1143,10 +1143,10 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
                         "weapons verifier must recover after reconciliation")
         self.assertTrue(bool(g._crew_verify),
                         "crew verifier must recover after reconciliation")
-        self.assertTrue(bool(g._same_label),
-                        "reconciliation must reuse the same identity label")
+        self.assertTrue(bool(g._same_player),
+                        "reconciliation must reuse the same player root")
         self.assertTrue(bool(g._identity_recert),
-                        "the owned identity must be certified again")
+                        "the native name must be suppressed again")
         self.assertTrue(bool(g._same_revive),
                         "revive primitives must keep their identity")
         self.assertEqual(float(g._writes_recovery), 0.0,

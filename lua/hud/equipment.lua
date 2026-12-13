@@ -1045,12 +1045,12 @@ function M:_geometry()
     local weapons=kyohud.hud.weapons
     local used=0
     if kyohud.settings.enable_weapons and weapons and weapons._mounted and weapons._layout_cache then
-        used=(weapons._used_width or 0)+4*g.e
+        used=(weapons._used_width or 0)+weapons._layout_cache.gutter
     end
-    local width=used>0 and g.w-used-14*g.e or (self._required_width or g.w-28*g.e)
+    local width=used>0 and g.w-used-g.trailing or (self._required_width or g.w-2*g.trailing)
     if width<=0 or width+.5<(self._required_width or 0) then return nil end
     local th=self._temporal_height or 0
-    return {x=g.x+g.w-14*g.e-width,y=g.y-th,w=width,h=g.h+th,e=g.e}
+    return {x=g.x+g.w-g.trailing-width,y=g.y-th,w=width,h=g.h+th,e=g.e}
 end
 
 function M:mount(manager)
@@ -1068,8 +1068,9 @@ function M:mount(manager)
     if not made or not root then return end
     self._root=root;self._parent=parent;self._manager=manager;self._rows={}
 
+    local cells=rt._player_dds and rt:_player_dds("cells")
     for i=1,6 do
-        local row=component.new(root,"equipment_row"..i)
+        local row=component.new(root,"equipment_row"..i,i<=4 and cells or nil)
         if not row then self:unmount();return end
         self._rows[i]=row
     end
@@ -1096,7 +1097,7 @@ function M:unmount()
     self._root=nil;self._rows=nil;self._parent=nil;self._mounted=false;self._layout=nil;self._temporal_height=nil
     self._last_ui=nil;self._last_poll=nil
     self._icon_cache=nil
-    self._required_width=nil;self._required_scale=nil
+    self._required_width=nil;self._required_scale=nil;self._width_generation=nil
     self._kingpin_present_cache=nil
     self._kingpin_source_cache=nil
     self._grenade_flash_ok=false
@@ -2764,6 +2765,16 @@ function M:_present_kingpin_activity_event(source)
     return false, "render"
 end
 
+local function ensure_visible(panel, wanted)
+    local ok, shown = safe_call(panel, "visible")
+    if not ok or shown ~= wanted then safe_call(panel, "set_visible", wanted) end
+end
+
+local function layout_matches(panel, g)
+    return math.abs(panel:x()-g.x)<.01 and math.abs(panel:y()-g.y)<.01
+        and math.abs(panel:w()-g.w)<.01 and math.abs(panel:h()-g.h)<.01
+end
+
 function M:_present()
     self._kingpin_present_cache = nil
     if not live(self._root) or not self._rows then return end
@@ -2775,23 +2786,23 @@ function M:_present()
         safe_call(self._root,"set_visible",false);return
     end
     local texts=self._texts
+    local previous=self._visible_rows
     self._visible_rows={}
     local cells={}
     local by_index={}
     for _,entry in pairs(snap.deployables) do by_index[entry.selection_index]=entry end
     for i=1,2 do
         local entry=by_index[i]
-        local label,value="",""
         if entry then
             local td=tweak_data and tweak_data.equipments and tweak_data.equipments[entry.equipment_id]
-            label=self:_name(entry.equipment_id,td and td.text_id,texts.deployable.." "..i)
-            local counts={}
-            for _,q in ipairs(entry.quantities) do counts[#counts+1]=count_text(q,texts.unlimited) end
-            value=entry.amount_text or (#counts>0 and table.concat(counts,"|") or "--")
-        end
-        if entry then
-            local td=tweak_data and tweak_data.equipments and tweak_data.equipments[entry.equipment_id]
-            cells[#cells+1]={i=i,label=label,value=value,selected=snap.selected_effective==entry.equipment_id,icon=self:_icon(td and td.icon)}
+            local label=self:_name(entry.equipment_id,td and td.text_id,texts.deployable.." "..i)
+            local value=entry.amount_text
+            if not value then
+                local counts={}
+                for _,q in ipairs(entry.quantities) do counts[#counts+1]=count_text(q,texts.unlimited) end
+                value=#counts>0 and table.concat(counts,"|") or "--"
+            end
+            cells[#cells+1]={i=i,id=entry.equipment_id,label=label,value=value,selected=snap.selected_effective==entry.equipment_id,icon=self:_icon(td and td.icon)}
         end
     end
     cells[#cells+1]={i=3,label=texts.cables,value=count_text(snap.cables,texts.unlimited),icon=self:_icon("equipment_cable_ties")}
@@ -2801,7 +2812,8 @@ function M:_present()
     local td=tweak_data and tweak_data.blackmarket and tweak_data.blackmarket.projectiles and tweak_data.blackmarket.projectiles[projectile.projectile_id]
     local cooldown=snap.cooldown
     local integrated=cooldown and cooldown.integrated==true and cooldown.active==true
-    local grenade_value=count_text(projectile.charges)
+    local charge_text=count_text(projectile.charges)
+    local grenade_value=charge_text
     local grenade_progress
     if integrated then
         local recharge_text=self:integrated_recharge_text(cooldown,projectile.charges)
@@ -2813,18 +2825,27 @@ function M:_present()
             integrated=false
         end
     end
-    cells[#cells+1]={i=4,label=label,value=grenade_value,width_value=count_text(projectile.charges),progress=grenade_progress,icon=self:_icon(td and td.icon,PROJECTILE_ICON_DEFAULT)}
+    cells[#cells+1]={i=4,id=projectile.projectile_id,label=label,value=grenade_value,width_value=charge_text,progress=grenade_progress,icon=self:_icon(td and td.icon,PROJECTILE_ICON_DEFAULT)}
+    local weapons=kyohud.hud.weapons
+    local retain=kyohud.settings.enable_weapons and weapons and weapons._layout_cache and weapons._layout_cache.joined
+        and self._required_scale==base.e and self._width_generation==self._source_generation
     local required=math.max(0,#cells-1)*2*base.e
     for position,cell in ipairs(cells) do
         cell.both=true
-        cell.w=self._rows[cell.i]:cell_width(cell.width_value or cell.value,base.e,cell.both)
+        local row=self._rows[cell.i]
+        cell.w=row:cell_width(cell.width_value or cell.value,base.e,cell.both)
         if not cell.w then safe_call(self._root,"set_visible",false);return end
+        -- A consumed charge should not shift the join. Keep only the space
+        -- this same occupant already used; remeasure on reset or failed fit.
+        if retain and previous and previous[cell.i] and row._width_id==cell.id and row._geometry then
+            cell.w=math.max(cell.w,row._geometry.w)
+        end
         required=required+cell.w
     end
     local changed=self._required_width~=required or self._required_scale~=base.e
     self._required_width=required
     self._required_scale=base.e
-    local weapons=kyohud.hud.weapons
+    self._width_generation=self._source_generation
     if changed and kyohud.settings.enable_weapons and weapons and weapons._mounted then
         weapons:_apply();weapons:_render()
     end
@@ -2838,17 +2859,22 @@ function M:_present()
     local geom=self:_geometry()
     self._layout=geom
     if not geom then safe_call(self._root,"set_visible",false);return end
-    safe_call(self._root,"set_shape",geom.x,geom.y,geom.w,geom.h)
+    local ok, same=pcall(layout_matches,self._root,geom)
+    if not ok or not same then safe_call(self._root,"set_shape",geom.x,geom.y,geom.w,geom.h) end
 
+    local probe_rt=residual_context()
     local x=0
     for _,cell in ipairs(cells) do
         local row=self._rows[cell.i]
+        local start=probe_rt and probe_rt:_residual_stamp()
+        row._width_id=cell.id
         row:cell_layout(x,self._temporal_height+12*base.e,cell.w,base.h-22*base.e,geom.e,cell.both)
         row:render(cell.label,cell.value,cell.progress,cell.selected,cell.icon)
+        if start then probe_rt:_residual_record(row._cell_surface and "gear_dds" or "gear_mesh",start) end
         self._visible_rows[cell.i]=true
         x=x+cell.w+2*geom.e
     end
-    for i=1,4 do if not self._visible_rows[i] then safe_call(self._rows[i]._root,"set_visible",false) end end
+    for i=1,4 do if not self._visible_rows[i] then ensure_visible(self._rows[i]._root,false) end end
     local temporal_y=0
     for i,channel in ipairs({snap.cooldown,snap.activity}) do
         local text="--"
@@ -2864,9 +2890,9 @@ function M:_present()
             self._rows[4+i]:layout(0,temporal_y,geom.w,18*geom.e)
             self._rows[4+i]:render(i==1 and texts.cooldown or texts.active,text,progress)
             temporal_y=temporal_y+18*geom.e
-        else safe_call(self._rows[4+i]._root,"set_visible",false) end
+        else ensure_visible(self._rows[4+i]._root,false) end
     end
-    safe_call(self._root,"set_visible",true)
+    ensure_visible(self._root,true)
     self:_sync_grenade_flash(snap)
     if not self:verify() then
         safe_call(self._root,"set_visible",false)

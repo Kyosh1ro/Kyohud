@@ -21,8 +21,8 @@ class SlotLabelsDownsBoxTests(unittest.TestCase):
                 assert(W._cards[2]._root==card2_prim,'RED: card2 primitive identity')
                 assert(math.abs(E._root:x()-eq_x)<.05,'RED: equipment x stable')
                 assert(math.abs(E._root:w()-eq_w)<.05,'RED: equipment w stable')
-                assert(math.abs(c2:x()-40*e)<.05,'RED: left start 40e')
-                assert(math.abs(W._root:x()+c1:x()+c1:w()+4*e-E._root:x())<.05,'RED: weapon right/equipment gap 4e')
+                assert(math.abs(c2:x()-8*e)<.05,'counter inset')
+                assert(math.abs(W._root:x()+c1:x()+c1:w()+36*e-E._root:x())<.05,'oblique seam reservation')
                 assert(W:verify() and E:verify())
             end
             local P=kyohud.hud.player

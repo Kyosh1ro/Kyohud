@@ -10,6 +10,8 @@ local FONT = "fonts/font_medium_mf"
 local INK = Color(1, 1, 1)
 local DIM = Color(.43, .47, .51)
 local SECONDARY = Color(.73, .75, .78)
+local MODE_INK = Color(.04, .04, .04)
+local MODE_BG = Color(.91, .93, .94)
 
 local function style(p, color, alpha)
     local c = p:color()
@@ -41,6 +43,21 @@ local function shape(p, x, y, w, h)
 end
 
 local ALLOWED_MODES = {single = true, auto = true, burst = true, volley = true}
+
+local function mode_label(slot, texts)
+    local key = slot.fire_mode
+    local label = ALLOWED_MODES[key] and texts[key] or "--"
+    if slot.alt_fire then return label .. " " .. (texts.alt or "ALT") end
+    return label
+end
+
+local function show(p, visible, ink, alpha)
+    if visible and not style(p, ink, alpha) then
+        p:set_color(ink)
+        p:set_alpha(alpha)
+    end
+    if p:visible() ~= visible then p:set_visible(visible) end
+end
 
 local function safe_remove_owned(parent, root)
     if not parent or not root then return end
@@ -88,9 +105,9 @@ function M.new(parent, name)
         self._root = parent:panel({ name = name, layer = 1 })
         self._root:set_visible(true)
         self._background = self._root:rect({name="background",layer=0,color=Color(.03,.035,.043)})
-        self._mode_bg = self._root:rect({name="mode_bg",layer=0,color=Color(.91,.93,.94)})
+        self._mode_bg = self._root:rect({name="mode_bg",layer=0,color=MODE_BG})
 
-        self._name_text = self._root:text({ name = name .. "_name", font = FONT, layer = 1 })
+        self._name_text = self._root:text({ name = name .. "_name", font = FONT, layer = 1, color = INK })
         self._name_text:set_visible(true)
         pcall(function() self._name_text:set_font_size(16) end)
 
@@ -100,7 +117,7 @@ function M.new(parent, name)
         self._ammo_text:set_visible(true)
         pcall(function() self._ammo_text:set_font_size(14) end)
 
-        self._mode_text = self._root:text({ name = name .. "_mode", font = FONT, layer = 1 })
+        self._mode_text = self._root:text({ name = name .. "_mode", font = FONT, layer = 1, color = MODE_INK })
         self._mode_text:set_visible(true)
         pcall(function() self._mode_text:set_font_size(14) end)
     end)
@@ -255,17 +272,7 @@ function W:render(slot, selected, texts)
 
     local ammo_str = clip ~= nil and tostring(clip) or "--"
     local reserve_str = res ~= nil and tostring(res) or "--"
-    local mode_key = slot.fire_mode
-    local mode_str = ""
-    if mode_key and ALLOWED_MODES[mode_key] and texts[mode_key] then
-        mode_str = texts[mode_key]
-    else
-        mode_str = "--"
-    end
-
-    if slot.alt_fire then
-        mode_str = mode_str .. " " .. (texts.alt or "ALT")
-    end
+    local mode_str = mode_label(slot, texts)
 
     pcall(function()
         self._compact_selected = selected == true
@@ -278,8 +285,8 @@ function W:render(slot, selected, texts)
         if self._compact then
             self._last_name = ""
             self._name_size = 16 * scale
-            self._name_text:set_text("")
-            self._name_text:set_font_size(self._name_size)
+            if self._name_text:text() ~= "" then self._name_text:set_text("") end
+            if not near(self._name_text:font_size(), self._name_size) then self._name_text:set_font_size(self._name_size) end
         else
             self._last_name, self._name_size = self:_fit_text(self._name_text, "name", name_str, math.max(6, self._compact_header_font or 16 * scale))
         end
@@ -304,61 +311,44 @@ function W:render(slot, selected, texts)
         end
 
         if self._compact then
-            self._reserve_text:set_color(INK)
-            self._reserve_text:set_alpha(selected and 1 or .7)
-        else
-            self._reserve_text:set_color(DIM)
-            self._reserve_text:set_alpha(1)
+            local active = selected == true
+            shape(self._background, 0, 12*scale, self._w, 80*scale)
+            if active then
+                local r = self:_compact_shapes()._mode_text
+                shape(self._mode_bg, r[1]-4*scale, r[2], r[3]+8*scale, r[4])
+            end
+            show(self._background, false)
+            show(self._name_text, false)
+            show(self._mode_bg, active, MODE_BG, 1)
+            show(self._mode_text, active, MODE_INK, 1)
+            show(self._ammo_text, true, INK, active and 1 or .7)
+            show(self._reserve_text, true, INK, active and 1 or .7)
+            self._selected = active
+            return
         end
 
-        if self._compact then
-            local e=self._compact
-            shape(self._background, 0, 12*e, self._w, 80*e)
-            self._background:set_visible(false)
-        else
-            shape(self._background, 0, 0, self._w, self._h)
-            self._background:set_color(Color(.03,.035,.043))
-            self._background:set_alpha(.86)
-            self._background:set_visible(true)
-        end
-
-        if not self._compact then
-            shape(self._mode_bg, self._w*.65, 0, self._w*.35, self._h*.25)
-            self._mode_bg:set_color(Color(.91,.93,.94))
-            self._mode_bg:set_alpha(1)
-            self._mode_bg:set_visible(true)
-        elseif selected then
-            local r = self:_compact_shapes()._mode_text
-            shape(self._mode_bg, r[1]-4*scale, r[2], r[3]+8*scale, r[4])
-            self._mode_bg:set_color(Color(.91,.93,.94))
-            self._mode_bg:set_alpha(1)
-            self._mode_bg:set_visible(true)
-        else
-            self._mode_bg:set_visible(false)
-        end
-
-        self._mode_text:set_color(Color(.04,.04,.04))
+        self._reserve_text:set_color(DIM)
+        self._reserve_text:set_alpha(1)
+        shape(self._background, 0, 0, self._w, self._h)
+        self._background:set_color(Color(.03,.035,.043))
+        self._background:set_alpha(.86)
+        self._background:set_visible(true)
+        shape(self._mode_bg, self._w*.65, 0, self._w*.35, self._h*.25)
+        self._mode_bg:set_color(MODE_BG)
+        self._mode_bg:set_alpha(1)
+        self._mode_bg:set_visible(true)
+        self._mode_text:set_color(MODE_INK)
         self._mode_text:set_alpha(1)
-        self._name_text:set_color((self._compact or selected) and INK or SECONDARY)
+        self._name_text:set_color(selected and INK or SECONDARY)
         self._name_text:set_alpha(1)
-        if self._compact then
-            self._ammo_text:set_color(INK)
-            self._ammo_text:set_alpha(selected and 1 or .7)
-        else
-            self._ammo_text:set_color(selected and INK or SECONDARY)
-            self._ammo_text:set_alpha(1)
-        end
+        self._ammo_text:set_color(selected and INK or SECONDARY)
+        self._ammo_text:set_alpha(1)
         self._selected = selected == true
 
         self._ammo_text:set_visible(true)
         self._reserve_text:set_visible(true)
-        if self._compact then
-            self._name_text:set_visible(false)
-            self._mode_text:set_visible(selected == true)
-        else
-            self._name_text:set_visible(true)
-            self._mode_text:set_visible(true)
-        end
+        self._name_text:set_visible(true)
+        self._mode_text:set_visible(true)
     end)
 end
 
@@ -483,60 +473,70 @@ function W:verify()
     return result
 end
 
--- Measure native text once per changed snapshot/layout. Maxima reserve enough
--- space for ordinary shots without making columns breathe on every digit.
+local function measure_width(p, value, size, e)
+    local text=tostring(value or "--")
+    if p:font_size()~=size then p:set_font_size(size) end
+    if p:text()~=text then p:set_text(text) end
+    local w,h=measured(p)
+    assert(isfinite(w) and isfinite(h),"missing compact weapon measurement")
+    return math.ceil(w)+e
+end
+
+-- Keep capacity and current readings separate. On a miss measure the maximum
+-- first so the last write always leaves the desired counter on screen.
+local function measure_card(self,slot,selected,mode,e,old)
+    local cf,rf=(selected and 60 or 24)*e,(selected and 22 or 15)*e
+    local clip_max=old and old.maximum==slot.max_clip and old.clip_max
+        or measure_width(self._clip_text,slot.max_clip,cf,e)
+    local clip=old and old.current==slot.current_clip and old.clip_now
+        or measure_width(self._clip_text,slot.current_clip,cf,e)
+    local res_max=old and old.total==slot.max_total and old.res_max
+        or measure_width(self._reserve_text,slot.max_total,rf,e)
+    local reserve=old and old.remaining==slot.reserve and old.res_now
+        or measure_width(self._reserve_text,slot.reserve,rf,e)
+    local badge=old and old.label==mode and old.mode or measure_width(self._mode_text,mode,16*e,e)
+    local cw,rw=math.max(clip,clip_max),math.max(reserve,res_max)
+    local width=selected and math.max(badge+8*e,cw+5*e+rw) or math.max(cw,rw)
+    return {e=e,label=mode,current=slot.current_clip,maximum=slot.max_clip,remaining=slot.reserve,total=slot.max_total,
+        clip_max=clip_max,clip_now=clip,res_max=res_max,res_now=reserve,
+        width=width+12*e,clip=cw,reserve=rw,mode=badge}
+end
+
 function W:preferred_width(slot,selected,texts,e)
     if not live(self._clip_text) or not live(self._reserve_text) or not live(self._name_text) or not live(self._mode_text) then return nil end
     self._compact=e
-    local key=table.concat({tostring(e),tostring(selected),tostring(slot.current_clip),tostring(slot.max_clip),
-        tostring(slot.reserve),tostring(slot.max_total),tostring(slot.fire_mode),tostring(slot.alt_fire),
-        tostring(texts.name),tostring(texts[slot.fire_mode]),tostring(texts.alt)},"\31")
-    local cached=self._width_cache and self._width_cache[selected and 2 or 1]
-    if cached and cached.key==key then
-        self._compact_clip_w=cached.clip;self._compact_reserve_w=cached.reserve;self._compact_mode_w=cached.mode
-        self._compact_name_w=cached.name
-        return cached.width
+    local mode=mode_label(slot,texts)
+    local index=selected and 2 or 1
+    self._width_cache=self._width_cache or {}
+    local cached=self._width_cache[index]
+    if cached and cached.e~=e then cached=nil end
+    if not cached or cached.label~=mode or cached.current~=slot.current_clip or cached.maximum~=slot.max_clip
+        or cached.remaining~=slot.reserve or cached.total~=slot.max_total then
+        local ok,result=pcall(measure_card,self,slot,selected,mode,e,cached)
+        if not ok then return nil end
+        cached=result
+        self._width_cache[index]=cached
     end
-    local function width(p,text,size)
-        p:set_text(tostring(text));p:set_font_size(size)
-        local w,h=measured(p)
-        assert(isfinite(w) and isfinite(h),"missing compact weapon measurement")
-        return math.ceil(w)+e
-    end
-    local ok,result=pcall(function()
-        local clip_fs=(selected and 60 or 24)*e
-        local res_fs=(selected and 22 or 15)*e
-        self._compact_clip_w=math.max(width(self._clip_text,slot.current_clip or "--",clip_fs),width(self._clip_text,slot.max_clip or "--",clip_fs))
-        self._compact_reserve_w=math.max(width(self._reserve_text,slot.reserve or "--",res_fs),width(self._reserve_text,slot.max_total or "--",res_fs))
-        local mode=texts[slot.fire_mode] or "--"
-        if slot.alt_fire then mode=mode.." "..(texts.alt or "ALT") end
-        self._compact_mode_w=width(self._mode_text,mode,16*e)
-        self._compact_name_w=0
-        if selected then
-            local header=self._compact_mode_w+8*e
-            return math.max(header,self._compact_clip_w+5*e+self._compact_reserve_w)+12*e
-        else
-            return math.max(self._compact_clip_w,self._compact_reserve_w)+12*e
-        end
-    end)
-    if ok then
-        self._width_cache=self._width_cache or {}
-        self._width_cache[selected and 2 or 1]={key=key,width=result,clip=self._compact_clip_w,reserve=self._compact_reserve_w,mode=self._compact_mode_w,name=0}
-    end
-    return ok and result or nil
+    self._compact_clip_w,self._compact_reserve_w,self._compact_mode_w=cached.clip,cached.reserve,cached.mode
+    return cached.width
 end
 
 function W:_compact_shapes()
     local e=self._compact
     local mode_w=self._compact_mode_w or 0
+    local cached=self._shapes_cache
+    if cached and cached.e==e and cached.w==self._w and cached.h==self._h and cached.mode==mode_w
+        and cached.selected==self._compact_selected and cached.clip==self._compact_clip_w
+        and cached.reserve==self._compact_reserve_w then return cached.shapes end
     self._compact_header_font=16*e
     local mode_h=self._compact_header_font
     local mode_rect={self._w-mode_w-4*e,0,mode_w,mode_h}
     local clip_fs=(self._compact_selected and 60 or 24)*e
     local res_fs=(self._compact_selected and 22 or 15)*e
+    local shapes
     if self._compact_selected then
         local bottom=self._h-2*e
-        return {
+        shapes={
             _name_text={0,0,0,0},
             _mode_text=mode_rect,
             _ammo_text={0,18*e,self._compact_clip_w,clip_fs},
@@ -550,45 +550,52 @@ function W:_compact_shapes()
         local reserve_y=bottom-res_fs
         local clip_x=(self._w-clip_w)/2
         local clip_y=reserve_y-3*e-clip_fs
-        return {
+        shapes={
             _name_text={0,0,0,0},
             _mode_text=mode_rect,
             _ammo_text={clip_x,clip_y,clip_w,clip_fs},
             _reserve_text={reserve_x,reserve_y,res_w,res_fs},
         }
     end
+    self._shapes_cache={e=e,w=self._w,h=self._h,selected=self._compact_selected,mode=mode_w,
+        clip=self._compact_clip_w,reserve=self._compact_reserve_w,shapes=shapes}
+    return shapes
+end
+
+local function matches_bound(value,wanted)
+    return isfinite(value) and math.abs(value-wanted)<.5
+end
+
+local function rect(p,x,y,w,h)
+    return live(p) and p:visible() and matches_bound(p:x(),x) and matches_bound(p:y(),y)
+        and matches_bound(p:w(),w) and matches_bound(p:h(),h)
 end
 
 function W:_verify_compact()
     local ok,result=pcall(function()
-        local function rect(p,r)
-            return live(p) and p:visible() and isfinite(p:x()) and isfinite(p:y())
-                and isfinite(p:w()) and isfinite(p:h()) and math.abs(p:x()-r[1])<.5
-                and math.abs(p:y()-r[2])<.5 and math.abs(p:w()-r[3])<.5 and math.abs(p:h()-r[4])<.5
-        end
-        if not rect(self._root,{self._x,self._y,self._w,self._h}) then return false end
+        if not rect(self._root,self._x,self._y,self._w,self._h) then return false end
         if not live(self._name_text) then return false end
         if self._name_text:visible() then return false end
         local shapes=self:_compact_shapes()
         local ammo_p=self._ammo_text
-        if not rect(ammo_p,shapes._ammo_text) or ammo_p:text()~=self._last_ammo or not isfinite(self._ammo_size)
+        if not rect(ammo_p,unpack(shapes._ammo_text)) or ammo_p:text()~=self._last_ammo or not isfinite(self._ammo_size)
             or math.abs(ammo_p:font_size()-self._ammo_size)>.05 or not style(ammo_p,INK,self._selected and 1 or .7) then return false end
         local aw,ah=measured(ammo_p)
         if not aw or aw>ammo_p:w()+.5 or ah>ammo_p:h()+.5 then return false end
         local res_p=self._reserve_text
-        if not rect(res_p,shapes._reserve_text) or res_p:text()~=self._last_reserve or not isfinite(self._reserve_size)
+        if not rect(res_p,unpack(shapes._reserve_text)) or res_p:text()~=self._last_reserve or not isfinite(self._reserve_size)
             or math.abs(res_p:font_size()-self._reserve_size)>.05 or not style(res_p,INK,self._selected and 1 or .7) then return false end
         local rw,rh=measured(res_p)
         if not rw or rw>res_p:w()+.5 or rh>res_p:h()+.5 then return false end
         if self._selected then
             local mode_p=self._mode_text
-            if not rect(mode_p,shapes._mode_text) or mode_p:text()~=self._last_mode or not isfinite(self._mode_size)
-                or math.abs(mode_p:font_size()-self._mode_size)>.05 or not style(mode_p,Color(.04,.04,.04),1) then return false end
+            if not rect(mode_p,unpack(shapes._mode_text)) or mode_p:text()~=self._last_mode or not isfinite(self._mode_size)
+                or math.abs(mode_p:font_size()-self._mode_size)>.05 or not style(mode_p,MODE_INK,1) then return false end
             local mw,mh=measured(mode_p)
             if not mw or mw>mode_p:w()+.5 or mh>mode_p:h()+.5 then return false end
             local r=shapes._mode_text
-            if not rect(self._mode_bg,{r[1]-4*self._compact,r[2],r[3]+8*self._compact,r[4]})
-                or not style(self._mode_bg,Color(.91,.93,.94),1) then return false end
+            if not rect(self._mode_bg,r[1]-4*self._compact,r[2],r[3]+8*self._compact,r[4])
+                or not style(self._mode_bg,MODE_BG,1) then return false end
         else
             if not live(self._mode_text) then return false end
             if self._mode_text:visible() then return false end

@@ -224,7 +224,9 @@ function P:_create_primitives()
     if not self._layout_cache then return end
     local gauge_mod = kyohud.hud.gauge
     if gauge_mod and type(gauge_mod.new) == "function" and not self._gauge then
-        self._gauge = gauge_mod.new(self._root, GAUGE_NAME)
+        local rt = kyohud.hud.runtime
+        local cells = rt and rt._player_dds and rt:_player_dds("cells")
+        self._gauge = gauge_mod.new(self._root, GAUGE_NAME, cells)
     end
 
     self._exp_downs_label_text = loc_text("ky_hud_player_downs") or "DOWNS"
@@ -480,7 +482,7 @@ function P:_fit_downs_text()
     self._downs_measure_valid=true
 end
 
-function P:render(snapshot, multiplier)
+function P:render(snapshot, multiplier, checked_gauge)
     if not self._root or not panel_alive(self._root) then return end
     local mode_num = kyohud.settings.player_value_mode or 1
     local mode = (mode_num == 2) and "real" or "percentage"
@@ -494,16 +496,22 @@ function P:render(snapshot, multiplier)
         peer_color = actors:get_local_peer_color()
     end
     if self._gauge then
-        self._gauge:render(health, armor, mode, multiplier, peer_color, snapshot and snapshot.health_effects or nil)
+        local rt = kyohud.hud.runtime
+        local start = rt and rt._residual_probe and rt._residual_stamp and rt:_residual_stamp()
+        self._gauge:render(health, armor, mode, multiplier, peer_color, snapshot and snapshot.health_effects or nil, checked_gauge)
+        if start and rt._residual_record then
+            rt:_residual_record(self._gauge._value_surface and "gauge_dds" or "gauge_rects", start)
+        end
     end
-    if self._downs_text and panel_alive(self._downs_text) then
-        local downs_str = self:_resolve_downs_str(snapshot)
+    local checked = checked_gauge and checked_gauge == self._gauge
+    local downs_str = self:_resolve_downs_str(snapshot)
+    if (not checked or downs_str ~= self._exp_downs_text) and panel_alive(self._downs_text) then
         safe_call(self._downs_text, "set_text", downs_str)
         self._exp_downs_text = downs_str
         self:_fit_downs_text()
     end
-    if self._condition_text and panel_alive(self._condition_text) then
-        local cond_str = self:_resolve_condition_str(snapshot)
+    local cond_str = self:_resolve_condition_str(snapshot)
+    if (not checked or cond_str ~= self._exp_condition_text) and panel_alive(self._condition_text) then
         safe_call(self._condition_text, "set_text", cond_str)
         self._exp_condition_text = cond_str
     end
@@ -870,7 +878,7 @@ function P:verify_perk(kind)
     return true
 end
 
-function P:_capture_and_render(mgr)
+function P:_capture_and_render(mgr, checked_gauge)
     local actors = kyohud.hud.actors
     if not actors or type(actors.refresh) ~= "function" then return end
     if type(actors.get_actor) ~= "function" then return end
@@ -892,7 +900,7 @@ function P:_capture_and_render(mgr)
             end
         end
     end
-    self:render(snapshot, mult)
+    self:render(snapshot, mult, checked_gauge)
     local rt = kyohud.hud.runtime
     local unit = nil
     local damage = nil
@@ -1139,6 +1147,7 @@ function P:on_heist_start(manager)
     end
 end
 
+local full_player_verify
 function P:update(manager, t, dt)
     -- quality split approved 2026-11-10
     self._update_ran_now = false
@@ -1204,7 +1213,11 @@ function P:update(manager, t, dt)
         end
         return
     end
-    self:_capture_and_render(manager or self._manager)
+    -- Only this path just read back the gauge in full. Direct renders,
+    -- repairs and layout changes must still write the entire presentation.
+    -- _capture_and_render independently verifies the result before handoff.
+    local checked = self.verify == full_player_verify and self._gauge
+    self:_capture_and_render(manager or self._manager, checked)
 end
 
 function P:destroy(manager)
@@ -1259,3 +1272,4 @@ end
 install_residual_phase(P, "_capture_and_render", "player_capture", false)
 install_residual_phase(P, "render", "player_render", false)
 install_residual_phase(P, "verify", "player_verify", true)
+full_player_verify = P.verify

@@ -44,13 +44,6 @@ local RECOVERY_INTERVAL = 0.5
 local REQUIRED_CONTEXT = "lib/managers/hudmanagerpd2"
 
 local BG_ROOT_NAME = "kyohud_shared_bg_panel"
-local BG_BODY_NAME = "kyohud_shared_bg_body"
-local BG_CUT_NAME = "kyohud_shared_bg_cut"
-local BG_RADIUS = 6
-local BG_R = 8 / 255
-local BG_G = 9 / 255
-local BG_B = 11 / 255
-local BG_A = 0.86
 local BG_THROTTLE = 0.05
 local STOIC_TRACE_LIMIT = 40
 local PRIORITY_TRACE_LIMIT = 16
@@ -59,7 +52,6 @@ local H5_LOCAL_MANIAC_GROUP = "local_p_maniac"
 local H5_LOCAL_DODGE_GROUP = "local_p_dodge"
 local KINGPIN_LOCAL_SOURCE = "chico_injector_local"
 local KINGPIN_TERMINAL_SOURCE = "chico_injector_terminal"
-local BG_TINT
 
 local CALL_OK = "ok"
 local CALL_MISSING = "missing"
@@ -252,6 +244,17 @@ function RT:_residual_load()
             harmony_duplicates_sig = {count = 0, sum = 0, max = 0},
             harmony_duplicates_collect = {count = 0, sum = 0, max = 0},
             harmony_duplicates_validate = {count = 0, sum = 0, max = 0},
+            backdrop_present = {count = 0, sum = 0, max = 0},
+            backdrop_throttled = {count = 0, sum = 0, max = 0},
+            backdrop_event = {count = 0, sum = 0, max = 0},
+            backdrop_rebuild = {count = 0, sum = 0, max = 0},
+            backdrop_dds = {count = 0, sum = 0, max = 0},
+            -- Nested render samples, not additional time on top of the owners.
+            gauge_dds = {count = 0, sum = 0, max = 0},
+            gauge_rects = {count = 0, sum = 0, max = 0},
+            gear_dds = {count = 0, sum = 0, max = 0},
+            gear_mesh = {count = 0, sum = 0, max = 0},
+            counter_layout = {count = 0, sum = 0, max = 0},
             combat_draw = {count = 0, sum = 0, max = 0},
             suspicion_banner_layout = {count = 0, sum = 0, max = 0},
             challenge_popup_event = {count = 0, sum = 0, max = 0},
@@ -945,7 +948,8 @@ function RT:_residual_finish()
     p.active = false
     local ph = p.phases
     local label = "HUD intervals, not GPU; os.clock quantized; runtime inclusive; nested under assault; mission_feed outside runtime; mission_sync/layout/verify inclusive all callers incl recovery; mission_title_sync inclusive title sync/fitting nested under mission_sync for all callers and mission_labels_verify is inclusive on all _verify_labels callers; since the layout optimization the _update_layout branch runs only when the state is not verified (_render_verified ~= true), so on stable certified feeds only the _verify_render call counts, neither pure text_rect nor translation time; do not add nested mission totals to module totals; objectives_anim runtime inclusive; objectives_anim_idle/active split eligible animate only (early returns unclassified) and the finishing frame counts active; objectives_callback nested/overlapping, no sum totals"
-        .. "; harmony_delayed_sync/priority/delayed_post/duplicates nested under harmony but all callers count (overlaps possible); reserve aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; copr aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; hacker_active is nested-inclusive around the hacker-active event plus its pre-priority sync and post-priority checks for all callers and stays distinct from the separate harmony_priority checks; kingpin_active is nested-inclusive around the Kingpin activity event plus its pre-priority sync, post-priority checks and terminal/invalid branch for all callers, overlaps generic equipment phases, and is never summed with them; backdrop work unclassified residue; combat_draw outside runtime"
+        .. "; harmony_delayed_sync/priority/delayed_post/duplicates nested under harmony but all callers count (overlaps possible); reserve aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; copr aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; hacker_active is nested-inclusive around the hacker-active event plus its pre-priority sync and post-priority checks for all callers and stays distinct from the separate harmony_priority checks; kingpin_active is nested-inclusive around the Kingpin activity event plus its pre-priority sync, post-priority checks and terminal/invalid branch for all callers, overlaps generic equipment phases, and is never summed with them; combat_draw outside runtime"
+        .. "; backdrop_present/throttled/event start after H5; throttled is the gate only; rebuild and dds overlap whole passes rebuilding polygons or presenting a verified texture"
         .. "; equipment_collect/equipment_snapshot/equipment_present/equipment_verify are nested-inclusive overlapping equipment phases (snapshot and verify inside present, H5 certification verify, HUD transition callers included) and equipment_throttled counts equipment update throttle early returns; they overlap each other and the overall equipment bucket, so never sum them"
         .. "; player_capture/player_render/player_verify are nested inclusive overlapping player phases (render and verify nest under capture through the real player path) and player_native_acquire/crew_native_acquire time only the real _h5_acquire_group native acquisition for local_ prefixed and crew_ groups respectively, excluding coordination and target collection; never sum them"
         .. "; crew_deck_present/throttled/event measure the synchronous crew deck render and fresh proof per card, excluding collection and lease acquisition; crew_deck_collect_present/throttled/event measure the eligible card's native leaf collection before rendering, excluding identity resolution, render, proof and lease acquisition; event is a nil-time native batch, and present/throttled describe crew presentation, not GPU frames"
@@ -1113,6 +1117,8 @@ function RT:_residual_finish()
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
         for _, name in ipairs({"weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
+            "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds",
+            "gauge_dds", "gauge_rects", "gear_dds", "gear_mesh", "counter_layout",
             "carry_local_event", "carry_peer_event", "carry_local_layout", "carry_pickup_open", "carry_pickup_land",
             "interaction_open", "interaction_validity", "interaction_width", "interaction_release", "interaction_handoff",
             "mission_pickup_layout", "mission_pickup_event", "crew_vital_owner", "crew_pickup_event", "crew_pickup_layout",
@@ -2057,58 +2063,148 @@ local function _backdrop_coverage(certifications)
     return true
 end
 
+do
+-- Capture the hook's path now: ModPath is not stable during HUD updates.
+local asset_root = type(ModPath) == "string" and ModPath ~= "" and ModPath .. "assets/"
+local player_surfaces = {
+    join = {texture = "guis/textures/kyohud/player_join"},
+    cells = {texture = "guis/textures/kyohud/player_cells"},
+}
+
+local function read_player_header(file)
+    return file:read(128), file:seek("end")
+end
+
+local function valid_player_file(filename)
+    -- SuperBLT's XML loader raises on missing files. Keep this trial optional
+    -- and accept only the single BGRA8 level emitted by generate_player_join.py.
+    local file = io.open(filename, "rb")
+    if not file then return false end
+    local ok, header, size = pcall(read_player_header, file)
+    file:close()
+    if not ok or size ~= 128 + 64 * 128 * 4 or not header or #header ~= 128 then return false end
+    -- Header size/flags, dimensions, pitch, depth and mip count, then
+    -- DDPIXELFORMAT (RGB + alpha, no FourCC, 32 bpp) and channel masks.
+    return header:sub(1, 32) == "DDS " .. string.char(124,0,0,0, 15,16,0,0, 128,0,0,0, 64,0,0,0,
+            0,1,0,0, 0,0,0,0, 1,0,0,0)
+        and header:sub(77, 108) == string.char(32,0,0,0, 65,0,0,0, 0,0,0,0, 32,0,0,0,
+            0,0,255,0, 0,255,0,0, 255,0,0,0, 0,0,0,255)
+        and header:sub(109) == string.char(0,16,0,0) .. string.rep("\0", 16) -- plain 2D texture
+end
+
+local function register_surface(surface)
+    local path, kind = Idstring(surface.texture), Idstring("texture")
+    if not DB:has(kind, path) then
+        local filename = asset_root .. surface.texture .. ".dds"
+        if not valid_player_file(filename) then return nil end
+        blt.ignoretweak(path, kind)
+        BLT.AssetManager:CreateEntry(path, kind, filename)
+        if not DB:has(kind, path) then return nil end
+    end
+    return type(path) == "string" and path or path:key()
+end
+
+local function matches_surface(surface, p, crop)
+    local name = p:texture_name()
+    if name ~= surface.texture and (not name or type(name) == "string" or name:key() ~= surface.key) then return false end
+    if p:texture_width() ~= 64 or p:texture_height() ~= 128 then return false end
+    -- Native Bitmap binds the crop at creation but has no rectangle getter.
+    if crop and type(p.texture_rect) == "function" then
+        local x,y,w,h = p:texture_rect()
+        return x == crop[1] and y == crop[2] and w == crop[3] and h == crop[4]
+    end
+    return true
+end
+
+local function retire_bitmap(root, name, p)
+    if not alive(root) then return false end
+    if p and alive(p) then
+        if root:child(name) ~= p or p:parent() ~= root then return false end
+        root:remove(p)
+    end
+    return not root:child(name)
+end
+
+-- Resolve once per HUD generation, including a failed optional registration.
+-- The caller checks live texture identity and dimensions under its verifier.
+function RT:_player_dds(id)
+    local surface = player_surfaces[id]
+    if not surface or not asset_root or not BLT or not BLT.AssetManager or not DB or not blt then return nil end
+    if surface.generation ~= self._generation then
+        surface.generation, surface.resolved = self._generation, nil
+        local ok, key = pcall(register_surface, surface)
+        if ok and key then
+            surface.resolved = {texture = surface.texture, key = key, matches = matches_surface, retire = retire_bitmap}
+        end
+    end
+    return surface.resolved
+end
+
+local parts = {
+    {key = "_local_bg_body", name = "kyohud_shared_bg_body", r = 8, g = 9, b = 11, alpha = .86},
+    {key = "_local_bg_cut", name = "kyohud_shared_bg_cut", mesh = "left", r = 18, g = 26, b = 34, alpha = .91},
+    {key = "_local_bg_gear", name = "kyohud_shared_bg_gear", mesh = "right", r = 6, g = 10, b = 14, alpha = .88},
+    {key = "_local_bg_rim", name = "kyohud_shared_bg_rim", mesh = "rim", layer = 1, r = 200, g = 218, b = 230, alpha = .32},
+    {key = "_local_bg_timers", name = "kyohud_shared_bg_timers", timers = true, r = 6, g = 10, b = 14, alpha = .88},
+}
+local join_tint = {r = 255, g = 255, b = 255, alpha = 1}
+
 function RT:_clear_local_backdrop()
     self._local_bg_panel = nil
-    self._local_bg_body = nil
-    self._local_bg_cut = nil
-    self._local_bg_layout = nil
+    self._local_bg_dds = nil
+    for _, part in ipairs(parts) do self[part.key] = nil end
     self._local_backdrop_verified = false
     self._local_bg_verts_cache = nil
     self._last_backdrop_sync = nil
 end
 
-function RT:_backdrop_cut_verts(geom)
-    local w = geom.w
-    local h = geom.h
-    local r = geom.radius
-    local cache = self._local_bg_verts_cache
-    if cache and cache.key_w == w and cache.key_h == h and cache.key_r == r then
-        return cache.verts
-    end
-    local verts = {}
-    local n = 6
-    local pi = math.pi
-    local half_pi = pi / 2
-    local step = half_pi / n
-    local cos = math.cos
-    local sin = math.sin
-    local function fan(cx, cy, a0)
-        for i = 0, n - 1 do
-            local ai = a0 + i * step
-            local aj = a0 + (i + 1) * step
-            verts[#verts + 1] = Vector3(cx, cy, 0)
-            verts[#verts + 1] = Vector3(cx + r * cos(ai), cy + r * sin(ai), 0)
-            verts[#verts + 1] = Vector3(cx + r * cos(aj), cy + r * sin(aj), 0)
+-- Local coordinates only: moving the panel or extending the timer strip
+-- doesn't invalidate the meshes. No trig (Diesel and LuaJIT differ on units).
+local function same_mesh(cache, g)
+    local old = cache and cache.geometry
+    return old and old.w == g.w and old.upper == g.upper and old.axis == g.axis
+        and old.slope == g.slope and old.gap == g.gap and old.radius == g.radius and old.stroke == g.stroke
+end
+
+local function join_mesh(g)
+    local mesh = {geometry = g, left = {}, right = {}, rim = {}}
+    local r, h, m = g.radius, g.upper, g.slope
+    local length = math.sqrt(1 + m*m)
+    local function face(vertices, side, outer)
+        local anchor = Vector3(outer, 0, 0)
+        local previous, inset
+        local function triangle(list, a, b, c)
+            if side < 0 then b,c = c,b end
+            local n = #list
+            list[n+1],list[n+2],list[n+3] = a,b,c
         end
+        -- Centres are one radius inside the common sloping line. Interpolate
+        -- unit normals to meet both horizontal tangents without a sharp tip.
+        local function arc(cy, vertical)
+            local cx = g.axis + (h/2-cy)*m - side*(g.gap/2 + r*length)
+            for i = 0, 6 do
+                local t = vertical < 0 and i/6 or 1-i/6
+                local nx = side*t/length
+                local ny = nx*m + vertical*(1-t)
+                local norm = math.sqrt(nx*nx + ny*ny)
+                nx,ny = nx/norm,ny/norm
+                local p = Vector3(cx+r*nx, cy+r*ny, 0)
+                local q = Vector3(cx+(r-g.stroke)*nx, cy+(r-g.stroke)*ny, 0)
+                if previous then
+                    triangle(vertices, anchor, previous, p)
+                    triangle(mesh.rim, previous, p, q)
+                    triangle(mesh.rim, previous, q, inset)
+                end
+                previous,inset = p,q
+            end
+        end
+        arc(r, -1)
+        arc(h-r, 1)
+        triangle(vertices, anchor, previous, Vector3(outer, h, 0))
     end
-    fan(r, r, pi)
-    fan(r, h - r, half_pi)
-    fan(w - r, r, pi + half_pi)
-    fan(w - r, h - r, 0)
-    verts[#verts + 1] = Vector3(0, r, 0)
-    verts[#verts + 1] = Vector3(r, r, 0)
-    verts[#verts + 1] = Vector3(r, h - r, 0)
-    verts[#verts + 1] = Vector3(0, r, 0)
-    verts[#verts + 1] = Vector3(r, h - r, 0)
-    verts[#verts + 1] = Vector3(0, h - r, 0)
-    verts[#verts + 1] = Vector3(w - r, r, 0)
-    verts[#verts + 1] = Vector3(w, r, 0)
-    verts[#verts + 1] = Vector3(w, h - r, 0)
-    verts[#verts + 1] = Vector3(w - r, r, 0)
-    verts[#verts + 1] = Vector3(w, h - r, 0)
-    verts[#verts + 1] = Vector3(w - r, h - r, 0)
-    self._local_bg_verts_cache = {key_w = w, key_h = h, key_r = r, verts = verts}
-    return verts
+    face(mesh.left, 1, 0)
+    face(mesh.right, -1, g.w)
+    return mesh
 end
 
 function RT:_local_backdrop_geometry()
@@ -2123,9 +2219,9 @@ function RT:_local_backdrop_geometry()
     if pw_s ~= CALL_OK or ph_s ~= CALL_OK then return nil end
     if type(pw) ~= "number" or type(ph) ~= "number" or pw <= 0 or ph <= 0 then return nil end
     local layout = kyohud.hud.layout
-    if not layout or type(layout.local_loadout) ~= "function" then return nil end
+    if not layout or type(layout.local_loadout) ~= "function" or type(layout.local_backdrop) ~= "function" then return nil end
     local scale = kyohud.settings.hud_scale or 1
-    local g = layout.local_loadout(pw, ph, scale)
+    local g = layout.local_loadout(pw, ph, scale, true)
     if not g then return nil end
     local bottom_ok, bottom = pcall(function()
         if not P._layout_cache then return nil end
@@ -2134,24 +2230,29 @@ function RT:_local_backdrop_geometry()
         return P._layout_cache.y + dl.gauge.y + 32 * dl.gauge_scale + 14 * g.e
     end)
     if not bottom_ok or type(bottom) ~= "number" then return nil end
-    local e_root_y = g.y
-    if E and E._mounted and E._root and panel_alive(E._root) then
-        local ey_s, ey = safe_call(E._root, "y")
-        if ey_s == CALL_OK and finite(ey) then
-            e_root_y = math.min(g.y, ey)
-        end
+    if not E._layout or not panel_alive(E._root) then return nil end
+    local ys, y = safe_call(E._root, "y")
+    if ys ~= CALL_OK or not finite(y) or math.abs(y - E._layout.y) > .05 then return nil end
+    return layout.local_backdrop(g, W._used_width, E._layout, bottom)
+end
+
+local function bounds(part, g, dds)
+    if dds and part.mesh then
+        local half = 24 * g.e
+        if part.mesh == "left" then return 0, g.extra, g.axis-half, g.upper end
+        if part.mesh == "right" then return g.axis+half, g.extra, g.w-g.axis-half, g.upper end
+        return g.axis-half, g.extra, 2*half, g.upper
     end
-    local hg = bottom - e_root_y
-    if type(hg) ~= "number" or hg ~= hg or hg <= 0 then return nil end
-    local radius = BG_RADIUS * g.e
-    local background_w = g.w + 2 * g.e
-    local body_w = background_w - 2 * radius
-    if body_w <= 0 then return nil end
-    if hg < 2 * radius then return nil end
-    return {
-        x = g.x, y = e_root_y, w = background_w, h = hg,
-        e = g.e, radius = radius, cut_w = background_w, body_x = radius, body_w = body_w,
-    }
+    if part.mesh then return 0, g.extra, g.w, g.upper end
+    if part.timers then return g.timer_x, 0, g.w-g.timer_x, g.extra end
+    return 0, g.footer, g.w, g.h-g.footer
+end
+
+local function owned(parent, name, p)
+    if not panel_alive(p) then return false end
+    local ps, owner = safe_call(p, "parent")
+    local cs, child = safe_call(parent, "child", name)
+    return ps == CALL_OK and owner == parent and cs == CALL_OK and child == p
 end
 
 function RT:_verify_local_backdrop(certifications)
@@ -2161,10 +2262,7 @@ function RT:_verify_local_backdrop(certifications)
     if not bg or not panel_alive(bg) then return false end
     local root = self._root_panel
     if not root or not panel_alive(root) then return false end
-    local bp_s, bp = safe_call(bg, "parent")
-    if bp_s ~= CALL_OK or bp ~= root then return false end
-    local cs, child = safe_call(root, "child", BG_ROOT_NAME)
-    if cs ~= CALL_OK or child ~= bg then return false end
+    if not owned(root, BG_ROOT_NAME, bg) then return false end
     local ls, layer = safe_call(bg, "layer")
     if ls ~= CALL_OK or not finite(layer) or math.abs(layer - (-1)) > 0.01 then return false end
     local vs, vis = safe_call(bg, "visible")
@@ -2172,7 +2270,8 @@ function RT:_verify_local_backdrop(certifications)
     local als, alpha = safe_call(bg, "alpha")
     if als ~= CALL_OK or not finite(alpha) or math.abs(alpha - 1) > 0.01 then return false end
     local geom = self:_local_backdrop_geometry()
-    if not geom then return false end
+    local dds = self._local_bg_dds
+    if not geom or (not dds and not same_mesh(self._local_bg_verts_cache, geom)) then return false end
     local function chk_geom(prim, dx, dy, dw, dh)
         local sx, ax = safe_call(prim, "x")
         local sy, ay = safe_call(prim, "y")
@@ -2188,44 +2287,134 @@ function RT:_verify_local_backdrop(certifications)
         return true
     end
     if not chk_geom(bg, geom.x, geom.y, geom.w, geom.h) then return false end
-    local body = self._local_bg_body
-    if not body or not panel_alive(body) then return false end
-    local bdp_s, bdp = safe_call(body, "parent")
-    if bdp_s ~= CALL_OK or bdp ~= bg then return false end
-    local bs, bchild = safe_call(bg, "child", BG_BODY_NAME)
-    if bs ~= CALL_OK or bchild ~= body then return false end
-    local bvs, bvis = safe_call(body, "visible")
-    if bvs ~= CALL_OK or bvis ~= true then return false end
-    local bls, blayer = safe_call(body, "layer")
-    if bls ~= CALL_OK or not finite(blayer) or math.abs(blayer) > 0.01 then return false end
-    if not chk_geom(body, geom.body_x, 0, geom.body_w, geom.h) then return false end
-    local bc_ok, bc = pcall(function() return body:color() end)
-    if not bc_ok or not bc then return false end
-    if not finite(bc.r) or math.abs(bc.r - BG_R) >= 0.005 then return false end
-    if not finite(bc.g) or math.abs(bc.g - BG_G) >= 0.005 then return false end
-    if not finite(bc.b) or math.abs(bc.b - BG_B) >= 0.005 then return false end
-    local ba_ok, ba = pcall(function() return body:alpha() end)
-    if not ba_ok or not finite(ba) or math.abs(ba - BG_A) >= 0.005 then return false end
-    local cut = self._local_bg_cut
-    if not cut or not panel_alive(cut) then return false end
-    local cdp_s, cdp = safe_call(cut, "parent")
-    if cdp_s ~= CALL_OK or cdp ~= bg then return false end
-    local cs2, cchild = safe_call(bg, "child", BG_CUT_NAME)
-    if cs2 ~= CALL_OK or cchild ~= cut then return false end
-    local cvs, cvis = safe_call(cut, "visible")
-    if cvs ~= CALL_OK or cvis ~= true then return false end
-    local cls, clayer = safe_call(cut, "layer")
-    if cls ~= CALL_OK or not finite(clayer) or math.abs(clayer) > 0.01 then return false end
-    if not chk_geom(cut, 0, 0, geom.w, geom.h) then return false end
-    local cc_ok, cc = pcall(function() return cut:color() end)
-    if not cc_ok or not cc then return false end
-    if not finite(cc.r) or math.abs(cc.r - BG_R) >= 0.005 then return false end
-    if not finite(cc.g) or math.abs(cc.g - BG_G) >= 0.005 then return false end
-    if not finite(cc.b) or math.abs(cc.b - BG_B) >= 0.005 then return false end
-    local ca_ok, ca = pcall(function() return cut:alpha() end)
-    if not ca_ok or not finite(ca) or math.abs(ca - BG_A) >= 0.005 then return false end
+    for _, part in ipairs(parts) do
+        local p = self[part.key]
+        local shown = not part.timers or geom.extra > 0
+        if shown or p then
+            if not owned(bg, part.name, p) then return false end
+            local vs, visible = safe_call(p, "visible")
+            if vs ~= CALL_OK or visible ~= shown then return false end
+        end
+        if shown then
+            if not chk_geom(p, bounds(part, geom, dds)) then return false end
+            local ls, layer = safe_call(p, "layer")
+            if ls ~= CALL_OK or not finite(layer) or math.abs(layer - (part.layer or 0)) > .01 then return false end
+            local style = part
+            if dds and part.mesh == "rim" then
+                local ok, valid = pcall(dds.matches, dds, p)
+                if not ok or not valid then return false end
+                style = join_tint
+            end
+            local cs, c = safe_call(p, "color")
+            if cs ~= CALL_OK or not c or not finite(c.r) or math.abs(c.r - style.r/255) >= .005
+                or not finite(c.g) or math.abs(c.g - style.g/255) >= .005
+                or not finite(c.b) or math.abs(c.b - style.b/255) >= .005 then return false end
+            local as, a = safe_call(p, "alpha")
+            if as ~= CALL_OK or not finite(a) or math.abs(a - style.alpha) >= .005 then return false end
+        end
+    end
     self._local_backdrop_verified = true
     return true
+end
+
+-- Polygon vertices are supplied at construction. Retire only our own named
+-- children, and do not publish the new key until all obsolete faces are gone.
+local function prepare_mesh(self, bg, g)
+    if same_mesh(self._local_bg_verts_cache, g) then return true end
+    for _, part in ipairs(parts) do
+        if part.mesh then
+            local p = self[part.key]
+            if panel_alive(p) then
+                if not owned(bg, part.name, p) or safe_call(bg, "remove", p) ~= CALL_OK then return false end
+                -- A successful call can still leave the old child in place.
+                -- Keep its handle for retry, never adopt a namesake.
+                local status, remaining = safe_call(bg, "child", part.name)
+                if status ~= CALL_OK or remaining == p then return false end
+            end
+            self[part.key] = nil
+        end
+    end
+    self._local_bg_verts_cache = join_mesh(g)
+    return true
+end
+
+local function draw_part(self, bg, part, g)
+    local p = self[part.key]
+    if panel_alive(p) then
+        if not owned(bg, part.name, p) then return false end
+    else
+        self[part.key], p = nil, nil
+    end
+    if part.timers and g.extra == 0 then
+        return not p or safe_call(p, "set_visible", false) == CALL_OK
+    end
+    local dds = self._local_bg_dds
+    local bitmap = dds and part.mesh == "rim"
+    local x,y,w,h = bounds(part, g, dds)
+    if w <= 0 or h <= 0 then return false end
+    if not p then
+        local cs, other = safe_call(bg, "child", part.name)
+        if cs ~= CALL_OK or panel_alive(other) then return false end
+        local cfg = {name = part.name, layer = part.layer or 0, x = x, y = y, w = w, h = h}
+        local kind = "rect"
+        if bitmap then
+            kind, cfg.texture = "bitmap", dds.texture
+        elseif part.mesh and not dds then
+            kind, cfg.triangles = "polygon", self._local_bg_verts_cache[part.mesh]
+        end
+        local status, child = safe_call(bg, kind, cfg)
+        if status ~= CALL_OK or not panel_alive(child) then return false end
+        self[part.key], p = child, child
+    end
+    local style = bitmap and join_tint or part
+    if not style.tint then style.tint = Color(1, style.r/255, style.g/255, style.b/255) end
+    return safe_call(p, "set_shape", x,y,w,h) == CALL_OK
+        and safe_call(p, "set_layer", part.layer or 0) == CALL_OK
+        and safe_call(p, "set_color", style.tint) == CALL_OK
+        and safe_call(p, "set_alpha", style.alpha) == CALL_OK
+        and safe_call(p, "set_visible", true) == CALL_OK
+end
+
+local function present_parts(self, bg, g, certifications)
+    if not self._local_bg_dds and not prepare_mesh(self, bg, g) then return false end
+    for _, part in ipairs(parts) do
+        if not draw_part(self, bg, part, g) then return false end
+    end
+    if safe_call(bg, "set_visible", true) ~= CALL_OK then return false end
+    return self:_verify_local_backdrop(certifications)
+end
+
+function RT:_present_local_backdrop(certifications)
+    if not _backdrop_coverage(certifications) then return false end
+    local root = self._root_panel
+    if not panel_alive(root) then return false end
+    local bg = self._local_bg_panel
+    -- Skip unchanged writes only on fresh readback, never on a layout hit.
+    if self._local_backdrop_verified and self:_verify_local_backdrop(certifications) then return true end
+    local g = self:_local_backdrop_geometry()
+    if not g then return false end
+    if not panel_alive(bg) then
+        local cs, existing = safe_call(root, "child", BG_ROOT_NAME)
+        if cs ~= CALL_OK or panel_alive(existing) then return false end
+        local ps, panel = safe_call(root, "panel", {name = BG_ROOT_NAME, layer = -1,
+            x = g.x, y = g.y, w = g.w, h = g.h, visible = false})
+        if ps ~= CALL_OK or not panel_alive(panel) then return false end
+        bg = panel
+        for _, part in ipairs(parts) do self[part.key] = nil end
+        self._local_bg_verts_cache = nil
+        self._local_bg_panel = bg
+        self._local_bg_dds = self:_player_dds("join")
+    end
+    if not owned(root, BG_ROOT_NAME, bg) then return false end
+    if safe_call(bg, "set_shape", g.x, g.y, g.w, g.h) ~= CALL_OK
+        or safe_call(bg, "set_layer", -1) ~= CALL_OK or safe_call(bg, "set_alpha", 1) ~= CALL_OK then return false end
+    if present_parts(self, bg, g, certifications) then return true end
+    if not self._local_bg_dds then return false end
+    -- Never leave an incomplete strip or retry a bad bitmap on every frame.
+    -- The polygon path retires only our three upper pieces, not the footer.
+    self._local_bg_dds = nil
+    return present_parts(self, bg, g, certifications)
+end
 end
 
 local NATIVE_DEPTH = 6
@@ -2377,8 +2566,8 @@ local function _player_visible_union(P, cache)
     if gauge then
         try_add(gauge.root)
     end
-    for _, fname in ipairs({"_downs_bg", "_downs_text", "_downs_icon", "_h5_id_label", "_condition_text"}) do
-        try_add(P[fname], fname == "_condition_text" or fname == "_h5_id_label")
+    for _, fname in ipairs({"_downs_bg", "_downs_text", "_downs_icon", "_condition_text"}) do
+        try_add(P[fname], fname == "_condition_text")
     end
     if unknown then return nil end
     return union
@@ -3045,7 +3234,6 @@ local DAMAGE_FEEDBACK_ALPHA_FACTOR = 0.65
 local DAMAGE_FEEDBACK_THICKNESS = 2
 local MAX_H5_SLOTS = 4
 local H5_LOCAL_ID_NAME = "kyohud_local_id_text"
-local H5_LOCAL_ID_FONT = "fonts/font_medium_mf"
 
 
 local function h5_child(panel, name)
@@ -3079,266 +3267,6 @@ local function h5_player_slot()
     return 4
 end
 
-local function h5_read_native_name_text(entry_panel)
-    if not entry_panel or not panel_alive(entry_panel) then return nil end
-    local name_leaf = h5_child(entry_panel, "name")
-    if not name_leaf then return nil end
-    local ok, text = pcall(function() return name_leaf:text() end)
-    if ok and type(text) == "string" and #text > 0 then return text end
-    return nil
-end
-
-local function h5_read_native_name_color(entry_panel)
-    if not entry_panel or not panel_alive(entry_panel) then return nil end
-    local name_leaf = h5_child(entry_panel, "name")
-    if not name_leaf then return nil end
-    local ok, r, g, b = pcall(function()
-        local c = name_leaf:color()
-        return c.r, c.g, c.b
-    end)
-    if not ok then return nil end
-    r, g, b = tonumber(r), tonumber(g), tonumber(b)
-    if not (r and g and b and finite(r) and finite(g) and finite(b)) then return nil end
-    return r, g, b
-end
-
-local function h5_set_if_changed(label, getter, setter, desired)
-    local status, actual = safe_call(label, getter)
-    if status ~= CALL_OK or actual ~= desired then
-        safe_call(label, setter, desired)
-        return true
-    end
-    return false
-end
-
-local function h5_color_matches(label, r, g, b)
-    local c = label:color()
-    return c and finite(c.r) and finite(c.g) and finite(c.b) and finite(c.a)
-        and math.abs(c.r - r) < 0.005 and math.abs(c.g - g) < 0.005
-        and math.abs(c.b - b) < 0.005 and math.abs(c.a - 1) < 0.01
-end
-
-local function h5_shape_matches(label, x, y, w, h)
-    local ax, ay, aw, ah = label:x(), label:y(), label:w(), label:h()
-    local matches = finite(ax) and finite(ay) and finite(aw) and finite(ah)
-        and math.abs(ax - x) <= 0.01 and math.abs(ay - y) <= 0.01
-        and math.abs(aw - w) <= 0.01 and math.abs(ah - h) <= 0.01
-    return matches, ax, ay, aw, ah
-end
-
-local function h5_text_ink(label)
-    if not label then return CALL_ERROR end
-    local ok, tw, th = pcall(function()
-        local _, _, w, h = label:text_rect()
-        return w, h
-    end)
-    if not ok then return CALL_ERROR end
-    if not finite(tw) or not finite(th) or tw < 0 or th < 0 then return CALL_ERROR end
-    return CALL_OK, tw, th
-end
-
-local function h5_ensure_local_identity(P, entry_panel)
-    if not P or not P._root or not panel_alive(P._root) then return nil, nil end
-    if not entry_panel or not panel_alive(entry_panel) then return nil, nil end
-    local source_text = h5_read_native_name_text(entry_panel)
-    local r, g, b = h5_read_native_name_color(entry_panel)
-    if not source_text then return nil, nil end
-
-    local rws, root_w = safe_call(P._root, "w")
-    if rws ~= CALL_OK or not finite(root_w) or root_w <= 0 then return nil, nil end
-    local e = root_w / 380
-    local target_x = 14 * e
-    local target_y = 170 * e
-    local target_w = 352 * e
-    local target_h = 20 * e
-    local font_size_initial = 16 * e
-    local font_size_min = 10 * e
-
-    local label = P._h5_id_label
-    local needs_repair = false
-    if not label or not panel_alive(label) then
-        needs_repair = true
-    else
-        local ps, parent = safe_call(label, "parent")
-        if ps ~= CALL_OK or parent ~= P._root then needs_repair = true end
-    end
-
-    local lookup_ok, existing = pcall(function() return P._root:child(H5_LOCAL_ID_NAME) end)
-    if not lookup_ok or (existing and not panel_alive(existing)) then return nil, nil end
-    if existing and existing ~= label then
-        return nil, nil
-    end
-
-    if needs_repair then
-        if existing then
-            safe_call(P._root, "remove", existing)
-        end
-        local cs, new_label = safe_call(P._root, "text", {
-            name = H5_LOCAL_ID_NAME,
-            text = source_text,
-            font = H5_LOCAL_ID_FONT,
-            font_size = font_size_initial,
-            x = target_x, y = target_y, w = target_w, h = target_h,
-            layer = 10,
-        })
-        if cs ~= CALL_OK or not new_label then
-            P._h5_id_label = nil
-            return nil, nil
-        end
-        label = new_label
-        P._h5_id_label = label
-    end
-
-    -- Same-call evidence boundary: the geometry and ink measured below may be
-    -- reused by the immediately adjacent h5_verify_local_identity only when
-    -- this pass attempted no write at all (no creation, repair, setter, refit,
-    -- shrink or truncation) and the warmed fit already matches. Evidence is
-    -- returned as a third value only, never stored on P/R, and never survives
-    -- this synchronous call; any write attempt forces the fresh full verifier.
-    local write_attempted = needs_repair
-    write_attempted = h5_set_if_changed(label, "visible", "set_visible", true) or write_attempted
-    write_attempted = h5_set_if_changed(label, "alpha", "set_alpha", 1) or write_attempted
-
-    local fit = P._h5_id_fit
-    local fit_matches = fit and fit.label == label and fit.source_text == source_text
-        and fit.root_w == root_w
-    local display_text = fit_matches and fit.text or source_text
-    local desired_fs = fit_matches and fit.font_size or font_size_initial
-    local ts, cur_text = safe_call(label, "text")
-    if ts ~= CALL_OK or cur_text ~= display_text then
-        safe_call(label, "set_text", display_text)
-        write_attempted = true
-    end
-
-    if r then
-        local ok, matches = pcall(h5_color_matches, label, r, g, b)
-        if not ok or not matches then
-            safe_call(label, "set_color", Color(1, r, g, b))
-            write_attempted = true
-        end
-    end
-
-    -- Font is fixed by our constructor. Live font getter/setter bindings
-    -- previously caused native access violations; pcall cannot protect those.
-    local fss, cur_fs = safe_call(label, "font_size")
-    if fss ~= CALL_OK or not finite(cur_fs) or math.abs(cur_fs - desired_fs) > 0.01 then
-        safe_call(label, "set_font_size", desired_fs)
-        write_attempted = true
-    end
-
-    local shape_ok, shape_matches, ax, ay, aw, ah = pcall(h5_shape_matches, label, target_x, target_y, target_w, target_h)
-    if not shape_ok or not shape_matches then
-        safe_call(label, "set_shape", target_x, target_y, target_w, target_h)
-        write_attempted = true
-    end
-
-    local trs, tw, th = h5_text_ink(label)
-    if fit_matches and trs == CALL_OK and tw <= target_w and th <= target_h then
-        local evidence = nil
-        if not write_attempted then
-            evidence = {label = label, root = P._root, root_w = root_w,
-                x = ax, y = ay, w = aw, h = ah, ink_w = tw, ink_h = th}
-        end
-        return label, display_text, evidence
-    end
-    if fit_matches then
-        display_text = source_text
-        safe_call(label, "set_text", source_text)
-        safe_call(label, "set_font_size", font_size_initial)
-        trs, tw, th = h5_text_ink(label)
-    end
-    local fs = font_size_initial
-    if trs == CALL_OK then
-        local shrink_steps = 0
-        while (th > target_h or tw > target_w) and fs > font_size_min and shrink_steps < 6 do
-            fs = math.max(fs - e, font_size_min)
-            shrink_steps = shrink_steps + 1
-            safe_call(label, "set_font_size", fs)
-            trs, tw, th = h5_text_ink(label)
-            if trs ~= CALL_OK then break end
-        end
-        if trs == CALL_OK and tw > target_w then
-            local prefix = source_text
-            local iterations = 0
-            while #prefix > 0 and iterations < 512 do
-                iterations = iterations + 1
-                local n = #prefix
-                while n > 1 and prefix:byte(n) >= 128 and prefix:byte(n) < 192 do
-                    n = n - 1
-                end
-                prefix = prefix:sub(1, n - 1)
-                local candidate = prefix .. "..."
-                safe_call(label, "set_text", candidate)
-                display_text = candidate
-                trs, tw, th = h5_text_ink(label)
-                if trs ~= CALL_OK then break end
-                if tw <= target_w then break end
-            end
-            safe_call(label, "set_text", display_text)
-        end
-    end
-
-    if trs == CALL_OK and tw <= target_w and th <= target_h then
-        P._h5_id_fit = {label = label, source_text = source_text, root_w = root_w,
-            text = display_text, font_size = fs}
-    else
-        P._h5_id_fit = nil
-    end
-    return label, display_text
-end
-
-local function h5_verify_local_identity(P, label, expected_text, evidence)
-    if not label or not panel_alive(label) then return false end
-    if not P or not P._root or not panel_alive(P._root) then return false end
-    local ps, parent = safe_call(label, "parent")
-    if ps ~= CALL_OK or parent ~= P._root then return false end
-    local vs, vis = safe_call(label, "visible")
-    if vs ~= CALL_OK or vis ~= true then return false end
-    local als, alpha = safe_call(label, "alpha")
-    if als ~= CALL_OK or not finite(alpha) or math.abs(alpha - 1) > 0.01 then return false end
-    local fss, font_size = safe_call(label, "font_size")
-    if fss ~= CALL_OK or not finite(font_size) or font_size <= 0 then return false end
-    if expected_text then
-        local ts, text = safe_call(label, "text")
-        if ts ~= CALL_OK or text ~= expected_text then return false end
-    end
-    local rws, root_w = safe_call(P._root, "w")
-    if rws ~= CALL_OK or not finite(root_w) or root_w <= 0 then return false end
-    local e = root_w / 380
-    -- Same-call evidence reuse: exact measured geometry and ink handed over by
-    -- the adjacent write-free h5_ensure_local_identity pass, guarded by label,
-    -- root and root-width identity. Anything else falls back to fresh reads.
-    local reuse = type(evidence) == "table" and evidence.label == label
-        and evidence.root == P._root and evidence.root_w == root_w
-        and finite(evidence.x) and finite(evidence.y)
-        and finite(evidence.w) and finite(evidence.h)
-        and finite(evidence.ink_w) and finite(evidence.ink_h)
-    local lx, ly, lw, lh
-    if reuse then
-        lx, ly, lw, lh = evidence.x, evidence.y, evidence.w, evidence.h
-    else
-        local ok_shape, sx, sy, sw, sh = pcall(function() return label:x(), label:y(), label:w(), label:h() end)
-        if not ok_shape then return false end
-        lx, ly, lw, lh = sx, sy, sw, sh
-    end
-    if not (finite(lx) and finite(ly) and finite(lw) and finite(lh)) then return false end
-    local exp_x, exp_y, exp_w, exp_h = 14 * e, 170 * e, 352 * e, 20 * e
-    if math.abs(lx - exp_x) > 1 or math.abs(ly - exp_y) > 1 then return false end
-    if math.abs(lw - exp_w) > 1 or math.abs(lh - exp_h) > 1 then return false end
-    local fs_lo, fs_hi = 10 * e, 16 * e
-    if font_size < fs_lo - 0.01 or font_size > fs_hi + 0.01 then return false end
-    local trs, tw, th
-    if reuse then
-        trs, tw, th = CALL_OK, evidence.ink_w, evidence.ink_h
-    else
-        trs, tw, th = h5_text_ink(label)
-    end
-    if trs ~= CALL_OK then return false end
-    if not finite(tw) or not finite(th) then return false end
-    if tw > lw or th > lh then return false end
-    return true
-end
-
 local function h5_player_downs_known(P)
     if not P then return false end
     local exp = P._exp_downs_text
@@ -3349,98 +3277,19 @@ local function h5_player_downs_known(P)
     return vis_s == CALL_OK and vis == true
 end
 
-local function h5_collect_player_targets(entry_panel, P, rt)
+local function h5_collect_player_targets(entry_panel, P)
     local targets = {}
     if not entry_panel or not panel_alive(entry_panel) then return targets end
-    local label, label_text, id_evidence = nil, nil, nil
-    local identity_ok = false
-    -- The owned identity certification is stable between source mutations. Its
-    -- key is rebuilt every update from fresh reads: the entry leaf text/color
-    -- (one each), the owned root width and label primitive, plus the held local
-    -- group state. A dead or reparented label misses the cache and repairs.
-    local cache = rt and rt._h5_coord_cache
-    local cached = cache and cache.identity
-    local source_text, root_w = nil, nil
-    local r, g, b = nil, nil, nil
-    local has_root = P and P._root and panel_alive(P._root)
-    if has_root then
-        source_text = h5_read_native_name_text(entry_panel)
-        r, g, b = h5_read_native_name_color(entry_panel)
-        local rws, rw = safe_call(P._root, "w")
-        if rws == CALL_OK and finite(rw) and rw > 0 then root_w = rw end
-    end
-    local label_now = P and P._h5_id_label or nil
-    local label_text_ok = false
-    if cached and label_now and cached.label == label_now
-        and panel_alive(label_now) then
-        -- The mirror text is re-read fresh on every update: the native name
-        -- leaf stays hidden while we own the identity, so an in-place text
-        -- corruption of our label would otherwise survive until the next cache
-        -- invalidation. Hostile reparenting of the same live label object is
-        -- NOT re-read each frame to stay within the two-getter budget: it is
-        -- detected at the latest on the next invalidation (release, event,
-        -- structural change), and the label belongs to P._root, which KyoHUD
-        -- never moves; p_root/root_gen cover replacement of the root itself.
-        local text_status, text_value = safe_call(label_now, "text")
-        label_text_ok = text_status == CALL_OK and text_value == cached.text
-    end
-    local local_group_ok = false
-    if rt and rt._h5_groups then
-        local state = rt._h5_groups["local_p_p"]
-        local_group_ok = state ~= nil and state._release_pending ~= true
-    end
-    local cache_hit = false
-    if cached and has_root and source_text and root_w and label_now
-        and panel_alive(label_now)
-        and cached.entry_panel == entry_panel
-        and cached.root == P._root
-        and cached.label == label_now
-        and label_text_ok == true
-        and cached.source_text == source_text
-        and cached.root_w == root_w
-        and cached.r == r and cached.g == g and cached.b == b
-        and cached.local_group_ok == local_group_ok then
-        -- One fresh text() read above is the only label getter on a hit: the
-        -- visibility write in _sync_h5_id_label_visibility may read one more.
-        cache_hit = true
-        label = label_now
-        label_text = cached.text
-        identity_ok = cached.ok == true
-    end
-    if not cache_hit then
-        if has_root then
-            label, label_text, id_evidence = h5_ensure_local_identity(P, entry_panel)
-            if label then
-                identity_ok = h5_verify_local_identity(P, label, label_text, id_evidence)
-            end
-        end
-        if rt then
-            local write_cache = rt._h5_coord_cache
-            if write_cache then
-                -- A pass that attempted any write is never memoized: the next
-                -- update must run the full verifier again before stabilizing.
-                if identity_ok and id_evidence ~= nil then
-                    write_cache.identity = {
-                        entry_panel = entry_panel,
-                        root = P._root,
-                        label = label,
-                        source_text = source_text,
-                        root_w = root_w,
-                        r = r, g = g, b = b,
-                        local_group_ok = local_group_ok,
-                        ok = true,
-                        text = label_text,
-                    }
-                else
-                    write_cache.identity = nil
-                end
-            end
-        end
-    end
-    if P then P._h5_identity_verified = identity_ok end
-    if identity_ok then
-        for _, name in ipairs(H5_PLAYER_ID_LEAVES) do
-            local leaf = h5_child(entry_panel, name)
+    -- Only called for the certified, effectively visible local player. Its
+    -- layout deliberately omits the name. Keep the existing reversible H5
+    -- lease; a foreign/legacy mirror or unreadable source stays native.
+    local status, existing = safe_call(P._root, "child", H5_LOCAL_ID_NAME)
+    local name = h5_child_verified(entry_panel, "name")
+    local ns, text = safe_call(name, "text")
+    if status == CALL_OK and not existing and ns == CALL_OK and type(text) == "string" and text ~= "" then
+        targets[#targets + 1] = name
+        for i = 2, #H5_PLAYER_ID_LEAVES do
+            local leaf = h5_child_verified(entry_panel, H5_PLAYER_ID_LEAVES[i])
             if leaf then targets[#targets + 1] = leaf end
         end
     end
@@ -3477,7 +3326,7 @@ local function h5_collect_player_targets(entry_panel, P, rt)
             end
         end
     end
-    return targets, identity_ok
+    return targets
 end
 
 local function h5_stock_fire_selector(leaf)
@@ -5050,7 +4899,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                 local key = "local_p"
                 if p_ok and p_vis then
                     local s0 = sub and self:_residual_stamp() or nil
-                    local p_targets = h5_collect_player_targets(entry_panel, P, self)
+                    local p_targets = h5_collect_player_targets(entry_panel, P)
                     if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
                     if #p_targets > 0 then
                         self:_h5_acquire_group(key .. "_p", p_targets, {
@@ -5402,29 +5251,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
             end
         end
     end
-    self:_sync_h5_id_label_visibility()
     return certifications
-end
-
-function RT:_sync_h5_id_label_visibility()
-    local P = kyohud.hud.player
-    if not P then return end
-    local label = P._h5_id_label
-    if not label or not panel_alive(label) then return end
-    local identity_verified = P._h5_identity_verified == true
-    local eligible_local_player_group = false
-    if self._h5_groups then
-        local state = self._h5_groups["local_p_p"]
-        if state and not state._release_pending then
-            eligible_local_player_group = true
-        end
-    end
-    local should_hide = not identity_verified
-        or not eligible_local_player_group
-        or self._disabled
-        or self._freeflight
-        or kyohud.settings.enable_hud_foundation ~= true
-    h5_set_if_changed(label, "visible", "set_visible", not should_hide)
 end
 
 function RT:_retry_pending_h5_releases()
@@ -5460,7 +5287,6 @@ function RT:_retry_pending_h5_releases()
             self._h5_groups = nil
         end
     end
-    self:_sync_h5_id_label_visibility()
 end
 
 function RT:_release_all_h5()
@@ -5489,7 +5315,6 @@ function RT:_release_all_h5()
         end
         self._hacker_active_conflict_event = nil
         self._hacker_active_conflict_targets = nil
-        self:_sync_h5_id_label_visibility()
         return
     end
     local any_pending = false
@@ -5512,7 +5337,6 @@ function RT:_release_all_h5()
     end
     self._hacker_active_conflict_event = nil
     self._hacker_active_conflict_targets = nil
-    self:_sync_h5_id_label_visibility()
 end
 
 function RT:_release_h5()
@@ -9208,159 +9032,28 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     local certifications = self:_coordinate_h5_native_duplicates(crew_receipt)
     self._h5_coord_cache_pass = false
     self._maniac_diag_phase = diag_previous_phase
+    local backdrop_start = timed and self:_residual_stamp() or nil
     if t ~= nil then
         if self._last_backdrop_sync ~= nil and t >= self._last_backdrop_sync
             and (t - self._last_backdrop_sync) < BG_THROTTLE then
+            if timed then self:_residual_record("backdrop_throttled", backdrop_start) end
             return
         end
         self._last_backdrop_sync = t
     end
-    if not _backdrop_coverage(certifications) then
-        if self._local_bg_panel and panel_alive(self._local_bg_panel) then
-            safe_call(self._local_bg_panel, "set_visible", false)
-        end
+    local old_mesh = timed and self._local_bg_verts_cache
+    if not self:_present_local_backdrop(certifications) then
         self._local_backdrop_verified = false
-        return
+        if panel_alive(self._local_bg_panel) then safe_call(self._local_bg_panel, "set_visible", false) end
     end
-    local geom = self:_local_backdrop_geometry()
-    if not geom then
-        if self._local_bg_panel and panel_alive(self._local_bg_panel) then
-            safe_call(self._local_bg_panel, "set_visible", false)
+    if timed then
+        self:_residual_record(t == nil and "backdrop_event" or "backdrop_present", backdrop_start)
+        if self._local_bg_dds and self._local_backdrop_verified then
+            self:_residual_record("backdrop_dds", backdrop_start)
         end
-        self._local_backdrop_verified = false
-        return
-    end
-    local root = self._root_panel
-    if not root or not panel_alive(root) then
-        self._local_backdrop_verified = false
-        return
-    end
-    local bg = self._local_bg_panel
-    if not bg or not panel_alive(bg) then
-        local cs, existing = safe_call(root, "child", BG_ROOT_NAME)
-        if cs ~= CALL_OK then
-            self._local_backdrop_verified = false
-            return
+        if self._local_bg_verts_cache and old_mesh ~= self._local_bg_verts_cache then
+            self:_residual_record("backdrop_rebuild", backdrop_start)
         end
-        if existing ~= nil and panel_alive(existing) then
-            self._local_backdrop_verified = false
-            return
-        end
-        local ps, new_bg = safe_call(root, "panel", {name = BG_ROOT_NAME, layer = -1, x = geom.x, y = geom.y, w = geom.w, h = geom.h})
-        if ps ~= CALL_OK or not new_bg then
-            self._local_backdrop_verified = false
-            return
-        end
-        bg = new_bg
-        self._local_bg_body = nil
-        self._local_bg_cut = nil
-        self._local_bg_verts_cache = nil
-        self._local_bg_panel = bg
-    end
-    local body = self._local_bg_body
-    if not body or not panel_alive(body) then
-        local bs, existing = safe_call(bg, "child", BG_BODY_NAME)
-        if bs ~= CALL_OK then
-            safe_call(bg, "set_visible", false)
-            self._local_backdrop_verified = false
-            return
-        end
-        if existing ~= nil and panel_alive(existing) then
-            safe_call(bg, "set_visible", false)
-            self._local_backdrop_verified = false
-            return
-        end
-        local rs, new_body = safe_call(bg, "rect", {name = BG_BODY_NAME, layer = 0})
-        if rs ~= CALL_OK or not new_body then
-            safe_call(bg, "set_visible", false)
-            self._local_backdrop_verified = false
-            return
-        end
-        body = new_body
-        self._local_bg_body = body
-    end
-    local cut = self._local_bg_cut
-    local cached_w = self._local_bg_layout and self._local_bg_layout.w
-    local cached_h = self._local_bg_layout and self._local_bg_layout.h
-    local cached_r = self._local_bg_layout and self._local_bg_layout.radius
-    local dims_changed = not self._local_bg_layout
-        or not finite(cached_w) or not finite(cached_h) or not finite(cached_r)
-        or not finite(geom.w) or not finite(geom.h) or not finite(geom.radius)
-        or math.abs(cached_w - geom.w) > 0.01
-        or math.abs(cached_h - geom.h) > 0.01
-        or math.abs(cached_r - geom.radius) > 0.01
-    local cut_alive = cut and panel_alive(cut)
-    if not cut_alive or dims_changed then
-        if cut_alive then
-            safe_call(bg, "remove", cut)
-            self._local_bg_cut = nil
-        else
-            local ls, cut_existing = safe_call(bg, "child", BG_CUT_NAME)
-            if ls ~= CALL_OK then
-                safe_call(bg, "set_visible", false)
-                self._local_backdrop_verified = false
-                return
-            end
-            if cut_existing ~= nil and panel_alive(cut_existing) then
-                safe_call(bg, "set_visible", false)
-                self._local_backdrop_verified = false
-                return
-            end
-        end
-        local verts = self:_backdrop_cut_verts(geom)
-        local rs, new_cut = safe_call(bg, "polygon", {name = BG_CUT_NAME, layer = 0, x = 0, y = 0, w = geom.cut_w, h = geom.h, triangles = verts})
-        if rs ~= CALL_OK or not new_cut then
-            safe_call(bg, "set_visible", false)
-            self._local_backdrop_verified = false
-            return
-        end
-        cut = new_cut
-        self._local_bg_cut = cut
-    end
-    local fail = false
-    local s1 = safe_call(bg, "set_shape", geom.x, geom.y, geom.w, geom.h)
-    if s1 ~= CALL_OK then fail = true end
-    safe_call(bg, "set_layer", -1)
-    safe_call(bg, "set_alpha", 1)
-    if not fail then
-        local s2 = safe_call(body, "set_shape", geom.body_x, 0, geom.body_w, geom.h)
-        if s2 ~= CALL_OK then fail = true end
-    end
-    if not BG_TINT then BG_TINT = Color(1, BG_R, BG_G, BG_B) end
-    if not fail then
-        local s3 = safe_call(body, "set_color", BG_TINT)
-        if s3 ~= CALL_OK then fail = true end
-        local s4 = safe_call(body, "set_alpha", BG_A)
-        if s4 ~= CALL_OK then fail = true end
-    end
-    if not fail then
-        local s5 = safe_call(cut, "set_shape", 0, 0, geom.w, geom.h)
-        if s5 ~= CALL_OK then fail = true end
-    end
-    if not fail then
-        local s6 = safe_call(cut, "set_color", BG_TINT)
-        if s6 ~= CALL_OK then fail = true end
-        local s7 = safe_call(cut, "set_alpha", BG_A)
-        if s7 ~= CALL_OK then fail = true end
-    end
-    if fail then
-        safe_call(bg, "set_visible", false)
-        self._local_backdrop_verified = false
-        return
-    end
-    safe_call(body, "set_visible", true)
-    safe_call(body, "set_layer", 0)
-    safe_call(cut, "set_visible", true)
-    safe_call(cut, "set_layer", 0)
-    safe_call(bg, "set_visible", true)
-    self._local_bg_layout = {
-        x = geom.x, y = geom.y, w = geom.w, h = geom.h,
-        cut_w = geom.cut_w, body_x = geom.body_x, body_w = geom.body_w,
-        radius = geom.radius, e = geom.e,
-    }
-    self._local_backdrop_verified = self:_verify_local_backdrop(certifications)
-    if not self._local_backdrop_verified then
-        safe_call(bg, "set_visible", false)
     end
 end
 

@@ -122,8 +122,8 @@ local function union_bounds(P)
     end
     add(P._gauge and P._gauge.root)
     for _, fname in ipairs({"_downs_bg", "_downs_text", "_downs_icon",
-        "_h5_id_label", "_condition_text"}) do
-        add(P[fname], fname == "_condition_text" or fname == "_h5_id_label")
+        "_condition_text"}) do
+        add(P[fname], fname == "_condition_text")
     end
     return union
 end

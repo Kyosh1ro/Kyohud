@@ -542,11 +542,33 @@ function weapons:_geom()
     if type(pw) ~= "number" or type(ph) ~= "number" or pw <= 0 or ph <= 0 then return nil end
     local L = kyohud.hud.layout
     if not L or type(L.resolve) ~= "function" then return nil end
-    return L.local_loadout(pw,ph,kyohud.settings.hud_scale or 1)
+    local settings = kyohud.settings
+    return L.local_loadout(pw,ph,settings.hud_scale or 1,settings.enable_player and settings.enable_equipment)
+end
+
+local function separator_white(p)
+    local c=p:color()
+    return c and c.r==1 and c.g==1 and c.b==1
+end
+
+local function separator_alpha(p)
+    local a=p:alpha()
+    return type(a)=="number" and math.abs(a-.12)<=.001
+end
+
+local function sync_separator(p, x, g)
+    if not check_alive(p) then return end
+    local y,w,h=12*g.e,g.e,g.h-22*g.e
+    if p:x()~=x or p:y()~=y or p:w()~=w or p:h()~=h then p:set_shape(x,y,w,h) end
+    if not separator_white(p) then p:set_color(Color(1,1,1)) end
+    if not separator_alpha(p) then p:set_alpha(.12) end
+    if not p:visible() then p:set_visible(true) end
 end
 
 function weapons:_apply()
     if not self._root or not check_alive(self._root) then return end
+    local rt = kyohud.hud.runtime
+    local start = rt and rt._residual_probe and rt._residual_stamp and rt:_residual_stamp()
     local g = self:_geom()
     if not g then self._layout_cache = nil; return end
     local _, x = safe_method(self._root, "x")
@@ -563,48 +585,44 @@ function weapons:_apply()
     local texts=self._texts or btexts()
     local widths={}
     for i=1,2 do
-        local t={}
-        for k,v in pairs(texts) do t[k]=v end
         local slot=snap.slots[i] or {}
-        t.name=loc(LKEYS[i])
         self._cards[i]._compact_selected=i==selected
-        self._cards[i]:preferred_width(slot,true,t,g.e)
-        self._cards[i]:preferred_width(slot,false,t,g.e)
-        widths[i]=self._cards[i]:preferred_width(slot,i==selected,t,g.e)
+        widths[i]=self._cards[i]:preferred_width(slot,i==selected,texts,g.e)
         if not widths[i] then self._layout_cache=nil;return end
     end
     local eq=kyohud.hud.equipment
     local reserve=kyohud.settings.enable_equipment and eq and eq._required_width or 0
     if eq and eq._required_scale and eq._required_scale~=g.e then reserve=reserve*g.e/eq._required_scale end
-    local budget=g.w-(58+CARD_GAP)*g.e-reserve
+    local used=g.w-g.trailing-reserve-g.gutter
+    local budget=used-g.inset-CARD_GAP*g.e
     local sum=widths[1]+widths[2]
-    if sum<=0 or budget<sum then self._layout_cache=nil;return end
-    local ratio=budget/sum
+    if sum<=0 or budget<=0 or (not g.joined and budget<sum) then self._layout_cache=nil;return end
+    -- Only the joined layout can trim the equal padding of both cards.
+    -- Never borrow space from the ink or mode badge.
+    local trim=math.max(0,(sum-budget)/2)
     for i=1,2 do
-        widths[i]=widths[i]*ratio
+        widths[i]=trim>0 and widths[i]-trim or widths[i]*(budget/sum)
         local c=self._cards[i]
         local min_w
         if i==selected then
-            min_w=c._compact_clip_w+5*g.e+c._compact_reserve_w
+            min_w=math.max(c._compact_clip_w+5*g.e+c._compact_reserve_w,c._compact_mode_w+8*g.e)
         else
             min_w=math.max(c._compact_clip_w,c._compact_reserve_w)
         end
         if widths[i]<min_w then self._layout_cache=nil;return end
     end
-    self._used_width=40*g.e+widths[1]+CARD_GAP*g.e+widths[2]
-    self._separator_x=40*g.e+widths[2]+(CARD_GAP-1)*g.e/2
+    self._used_width=used
+    self._separator_x=g.inset+widths[2]+(CARD_GAP-1)*g.e/2
     self._layout_cache = g
-    pcall(function()
-        self._separator:set_shape(self._separator_x,12*g.e,g.e,g.h-22*g.e)
-        self._separator:set_color(Color(1,1,1))
-        self._separator:set_alpha(.12)
-        self._separator:set_visible(true)
-    end)
-    if self._cards then
-        for i = 1, #self._cards do
-            if self._cards[i] then self._cards[i]:layout(i==2 and 40*g.e or ((40+CARD_GAP)*g.e+widths[2]),12*g.e,widths[i],g.h-22*g.e) end
-        end
+    pcall(sync_separator,self._separator,self._separator_x,g)
+    for i = 1, 2 do
+        local left=i==2 and g.inset or g.inset+CARD_GAP*g.e+widths[2]
+        local c=self._cards[i]
+        local top,h=12*g.e,g.h-22*g.e
+        -- render still reads and repairs the actual widget bounds each pass.
+        if c._x~=left or c._y~=top or c._w~=widths[i] or c._h~=h then c:layout(left,top,widths[i],h) end
     end
+    if start and rt._residual_record then rt:_residual_record("counter_layout",start) end
 end
 
 function weapons:_render()
@@ -616,11 +634,8 @@ function weapons:_render()
     if not self._cards then return end
     local texts = self._texts or btexts()
     for i = 1, 2 do
-        local card_texts = {}
-        for k, v in pairs(texts) do card_texts[k] = v end
         local slot = snap.slots[i] or {present=false}
-        card_texts.name = loc(LKEYS[i])
-        if self._cards[i] then self._cards[i]:render(slot, snap.selected==i, card_texts) end
+        if self._cards[i] then self._cards[i]:render(slot, snap.selected==i, texts) end
     end
     local valid = self:verify()
     if self._root and check_alive(self._root) then
@@ -644,7 +659,7 @@ function weapons:verify()
         local p=self._separator
         return check_alive(p) and p:visible() and near(p:x(),self._separator_x)
             and near(p:y(),12*lc.e) and near(p:w(),lc.e) and near(p:h(),lc.h-22*lc.e)
-            and near(p:alpha(),.12)
+            and separator_white(p) and separator_alpha(p)
     end)
     if not sep_ok or not sep_valid then return false end
     if not self._cards or #self._cards ~= 2 then return false end

@@ -14,7 +14,7 @@ class LocalEPolishTests(unittest.TestCase):
                 assert(p:color().r==1 and p:color().g==1 and p:color().b==1 and p:alpha()==1)
             end
             local right=math.max(W._cards[1]._root:x()+W._cards[1]._root:w(),W._cards[2]._root:x()+W._cards[2]._root:w())+W._root:x()
-            assert(math.abs(E._root:x()-right-4*e)<.05,'RED: fixed small weapon/equipment gap')
+            assert(math.abs(E._root:x()-right-36*e)<.05,'counter/equipment seam reservation')
             local last
             for _,i in ipairs({1,2,3,4}) do
                 local p=E._rows[i]._root
@@ -50,7 +50,7 @@ class LocalEPolishTests(unittest.TestCase):
                         assert(P:verify())
                     ''')
 
-    def test_replacement_vertex_strips(self):
+    def test_replacement_seam_is_stable_across_selection(self):
         lua=mounted()
         lua.execute(r'''
             local e=W._layout_cache.e
@@ -66,19 +66,21 @@ class LocalEPolishTests(unittest.TestCase):
                 assert(v.x>=-0.05 and v.x<=full_bgw+0.05,'RED: vertex '..i..' x outside bg')
                 assert(v.y>=-0.05 and v.y<=full_bgh+0.05,'RED: vertex '..i..' y outside bg')
             end
-            for i,v in ipairs(tri) do
-                local is_corner=false
-                if math.abs(v.x)<0.05 and math.abs(v.y)<0.05 then is_corner=true end
-                if math.abs(v.x-full_bgw)<0.05 and math.abs(v.y)<0.05 then is_corner=true end
-                if math.abs(v.x)<0.05 and math.abs(v.y-full_bgh)<0.05 then is_corner=true end
-                if math.abs(v.x-full_bgw)<0.05 and math.abs(v.y-full_bgh)<0.05 then is_corner=true end
-                assert(not is_corner,'RED: corner vertex at '..i)
+            local gear,rim=assert(RT._local_bg_gear),assert(RT._local_bg_rim)
+            local function straight_sides(left,right)
+                for _,p in ipairs({left,right}) do
+                    local edge=p==left and 0 or p:w()
+                    local top,bottom=false,false
+                    for _,v in ipairs(p._triangles) do
+                        if math.abs(v.x-edge)<.05 then
+                            top=top or math.abs(v.y)<.05
+                            bottom=bottom or math.abs(v.y-p:h())<.05
+                        end
+                    end
+                    assert(top and bottom,'straight exterior with square corners')
+                end
             end
-            for i,v in ipairs(tri) do
-                local in_left=v.x<=6*e+0.05
-                local in_right=v.x>=full_bgw-6*e-0.05
-                assert(in_left or in_right,'RED: vertex '..i..' outside rounded strips')
-            end
+            straight_sides(cut,gear)
             local vector=Vector3
             local calls=0
             Vector3=function(...) calls=calls+1;return vector(...) end
@@ -86,6 +88,7 @@ class LocalEPolishTests(unittest.TestCase):
                 inventory:_native_set_equipped(i%2+1);W:refresh(managers.hud)
                 RT:update(managers.hud,1+i*.1,.1)
                 assert(RT._local_bg_cut==cut and RT:_verify_local_backdrop() and E:verify() and W:verify())
+                assert(RT._local_bg_gear==gear and RT._local_bg_rim==rim)
             end
             assert(calls==0,'no idle or switch vertex allocation')
             cut:set_alpha(0)
@@ -100,25 +103,15 @@ class LocalEPolishTests(unittest.TestCase):
             kyohud.settings.hud_scale=1.05
             RT:refresh_settings(managers.hud);RT:update(managers.hud,2.2,.1)
             assert(RT:_verify_local_backdrop() and E:verify() and RT._local_bg_cut~=cut and not alive(cut))
-            local fresh_e=W._layout_cache.e
             local replacement=RT._local_bg_cut
             local rw=replacement:w()
             local rh=replacement:h()
             for i,v in ipairs(replacement._triangles) do
                 assert(v.x==v.x and v.y==v.y,'RED: replacement vertex '..i..' not finite')
                 assert(v.x>=-0.05 and v.x<=rw+0.05 and v.y>=-0.05 and v.y<=rh+0.05,'RED: replacement vertex '..i..' outside bounds')
-                local is_outer=false
-                if math.abs(v.x)<0.05 and math.abs(v.y)<0.05 then is_outer=true end
-                if math.abs(v.x-rw)<0.05 and math.abs(v.y)<0.05 then is_outer=true end
-                if math.abs(v.x)<0.05 and math.abs(v.y-rh)<0.05 then is_outer=true end
-                if math.abs(v.x-rw)<0.05 and math.abs(v.y-rh)<0.05 then is_outer=true end
-                assert(not is_outer,'RED: replacement outer corner at '..i)
             end
-            for i,v in ipairs(replacement._triangles) do
-                local in_left=v.x<=6*fresh_e+0.05
-                local in_right=v.x>=rw-6*fresh_e-0.05
-                assert(in_left or in_right,'RED: replacement vertex '..i..' outside rounded strips')
-            end
+            assert(not alive(gear) and not alive(rim))
+            straight_sides(replacement,RT._local_bg_gear)
             kyohud.settings.enable_equipment=false;RT:refresh_settings(managers.hud)
             assert(not E._rows and alive(replacement) and not RT:_verify_local_backdrop() and W:verify())
         ''')

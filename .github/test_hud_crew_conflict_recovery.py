@@ -39,7 +39,6 @@ local saved_gauge = P._gauge and P._gauge.root or nil
 local saved_text = P._downs_text
 local saved_bg = P._downs_bg
 local saved_cond = P._condition_text
-local saved_h5 = P._h5_id_label
 
 local RES = {}
 _G._KY_RESULTS = RES
@@ -145,8 +144,7 @@ else
     RES.recovery_same_text = (P._downs_text == saved_text)
     RES.recovery_same_bg = (P._downs_bg == saved_bg)
     RES.recovery_same_cond = (P._condition_text == saved_cond)
-    RES.h5_saved_present = (saved_h5 ~= nil)
-    RES.recovery_same_h5 = (saved_h5 == nil) or (P._h5_id_label == saved_h5)
+    RES.recovery_no_copy = not P._root:child('kyohud_local_id_text')
 
     vis.show_count = 0
     vis.hide_count = 0
@@ -247,8 +245,7 @@ class HudCrewConflictRecoveryTests(unittest.TestCase):
                       "recovery must reuse the saved downs background")
         self.assertIs(res["recovery_same_cond"], True,
                       "recovery must reuse the saved condition text")
-        self.assertIs(res["recovery_same_h5"], True,
-                      "recovery must reuse the saved H5 label when present")
+        self.assertIs(res["recovery_no_copy"], True, "recovery must not introduce a local name")
 
         self.assertIs(res["post_visible_1"], True,
                       "first post-recovery update must keep the root visible")

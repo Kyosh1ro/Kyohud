@@ -316,7 +316,7 @@ end
 
 function B:stack_inputs(p, parent)
     local w, e = kyohud.hud.weapons, kyohud.hud.equipment
-    local anchor = p._exp_condition_text ~= "" and p._condition_text or p._h5_id_label or p._gauge.root
+    local anchor = p._exp_condition_text ~= "" and p._condition_text or p._gauge.root
     return anchor, owned_top(w, w and w._layout_cache, parent), owned_top(e, e and e._layout, parent)
 end
 

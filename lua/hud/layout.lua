@@ -209,7 +209,7 @@ function L.local_player(w, h, scale)
     return { x = x, y = y, w = rw, h = rh, e = e, parent_w = w, parent_h = h }
 end
 
-function L.local_loadout(w, h, scale)
+function L.local_loadout(w, h, scale, joined)
     local lp = L.local_player(w, h, scale)
     if not lp then return nil end
     local e = lp.e
@@ -220,7 +220,33 @@ function L.local_loadout(w, h, scale)
     if not finite(x) or not finite(y) then return nil end
     if x < 0 or y < 0 then return nil end
     if x + rw > w or y + rh > h then return nil end
-    return { x = x, y = y, w = rw, h = rh, e = e }
+    -- Move space from the left inset into the join. Keep both the existing
+    -- counter budget and the right anchor, including when a slot changes.
+    return { x = x, y = y, w = rw, h = rh, e = e, joined = joined,
+        inset = (joined and 8 or 40) * e, gutter = (joined and 36 or 4) * e, trailing = 14 * e }
+end
+
+-- Geometry only: the two faces share an axis, not a fixed canvas coordinate.
+-- Temporary equipment rows extend above the join, never through the footer.
+function L.local_backdrop(g, used, equipment, bottom)
+    if not g or not finite(used) or not equipment or not finite(equipment.x)
+        or not finite(equipment.y) or not finite(bottom) then return nil end
+    local e = g.e
+    local right = equipment.x - g.x
+    local extra = g.y - equipment.y
+    local upper = g.h - 4 * e
+    local footer = extra + upper + 5 * e
+    local height = bottom - equipment.y
+    local slope, gap = 26 / 98, 7 * e
+    if used <= 0 or right >= g.w or math.abs(right - used - g.gutter) > .05
+        or right - used < upper * slope + gap or extra < 0 or height <= footer then return nil end
+    return {
+        x = g.x, y = equipment.y, w = g.w + 2 * e, h = height, e = e,
+        upper = upper, extra = extra, footer = footer, timer_x = right - 4 * e,
+        -- Validate against the equipment above, but keep world-coordinate
+        -- subtraction (and its rounding error) out of the mesh cache key.
+        axis = used + g.gutter / 2, slope = slope, gap = gap, radius = 5 * e, stroke = e,
+    }
 end
 
 kyohud.hud.layout = L

@@ -1,50 +1,8 @@
 """H5 native-duplicate coordination: stable-update work budgets and cache guards.
 
-Transition under test
----------------------
-``RT:update`` calls ``_sync_local_backdrop`` on every recovery pass, which calls
-``_coordinate_h5_native_duplicates_unprofiled``. That pass runs at every such
-frame even when nothing changed, and today it repeats stable work:
-
-1. ``h5_collect_player_targets`` calls ``ACT:get_actor(slot)`` again (the player
-   module also calls it in ``P:_capture_and_render``), and re-certifies the owned
-   identity label with fresh getter reads (``text``, ``font_size``,
-   ``text_rect``, ``parent``, ``visible``, ``alpha``, ``x/y/w/h``, ``color``).
-2. ``ACT.write_crew_native_coverage`` is executed again even though the crew
-   module already ran it in ``_present_cards``.
-3. The native entry panel ``name`` leaf is reread (``text()`` and ``color()``)
-   to build the identity cache key.
-
-The upcoming production optimization memoizes that stable work per generation.
-Cache keys must still be refreshed from real snapshots/generations each frame,
-and invalidation must happen on source events, acquisition failure and release.
-The per-frame ``nv:acquire`` revalidation and the effective root/visibility
-reads must never be skipped.
-
-RED today (this file is expected to fail, for the work budgets only)
--------------------------------------------------------------------
-* ``ACT:get_actor`` calls per stabilized update: today 2 (player module +
-  coordination). GREEN budget after the optimization: exactly 1.
-* ``ACT.write_crew_native_coverage`` calls per stabilized update: today 2
-  (crew presentation + coordination). GREEN budget: exactly 1.
-* Getter reads on ``P._h5_id_label`` per stabilized update are budgeted per
-  getter, because only some reads are legitimately kept:
-    - ``text``: budget ``<= 1``. This is the fresh cache-key read of the
-      identity mirror mandated by review (GLM) to detect in-place corruption.
-    - ``visible``: budget ``<= 2``. Two pre-existing guarded visibility passes
-      remain: ``_sync_h5_id_label_visibility`` at the end of the coordination
-      pass and again at the end of ``_retry_pending_h5_releases`` (called on
-      every update).
-    - certification getters (``font_size``, ``text_rect``, ``parent``, ``x``,
-      ``y``, ``w``, ``h``, ``color``, ``alpha``): budget ``== 0``. A stabilized
-      update must not re-certify the cached label; the historic RED was about
-      21 certification reads (17 getter reads before the production cache).
-* Native ``name`` leaf ``text()``/``color()`` per stabilized update: measured
-  as exactly 1 each today (``h5_ensure_local_identity`` reads them once). The
-  requested ``>= 2`` RED does not exist in the current production code, so
-  these are kept as green guards (``<= 1``) protecting the fresh cache-key read
-  the optimization is allowed to keep. The RED is carried by the three budgets
-  above.
+The stabilized update revalidates the live native name once without building
+a second text object. Keep actor and crew coverage budgets, effective root
+visibility and per-frame native lease verification independent of that choice.
 
 Guards characterized here (must pass today and after the optimization)
 ----------------------------------------------------------------------
@@ -110,8 +68,7 @@ WARM_AND_BASELINE = r'''
     _baseline_w_group = RT._h5_groups ~= nil
         and RT._h5_groups["local_p_w"] ~= nil
         and not RT._h5_groups["local_p_w"]._release_pending
-    _baseline_label = kyohud.hud.player._h5_id_label ~= nil
-        and kyohud.hud.player._h5_identity_verified == true
+    _no_copy = _LOCAL_NAME:alpha()==0 and not kyohud.hud.player._root:child('kyohud_local_id_text')
 
     function _same_leaf_set(a, b)
         if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then
@@ -139,7 +96,7 @@ INSTALL_WORK_COUNTERS = r'''
         local P = kyohud.hud.player
         local NV = kyohud.hud.native_visibility
         local RT = kyohud.hud.runtime
-        assert(P._h5_id_label, "identity label must exist before wrapping")
+        assert(not P._root:child('kyohud_local_id_text'))
         assert(_LOCAL_NAME, "native entry name leaf must exist before wrapping")
 
         wc.saved.get_actor = ACT.get_actor
@@ -152,19 +109,6 @@ INSTALL_WORK_COUNTERS = r'''
         ACT.write_crew_native_coverage = function(self, ...)
             wc.crew_coverage = (wc.crew_coverage or 0) + 1
             return wc.saved.crew_coverage(self, ...)
-        end
-
-        local label = P._h5_id_label
-        wc.saved.label = {}
-        wc.label_reads = {}
-        for _, name in ipairs({"text", "font_size", "text_rect", "parent",
-            "visible", "alpha", "x", "y", "w", "h", "color"}) do
-            local original = label[name]
-            wc.saved.label[name] = original
-            label[name] = function(self, ...)
-                wc.label_reads[name] = (wc.label_reads[name] or 0) + 1
-                return original(self, ...)
-            end
         end
 
         wc.saved.native_name = {}
@@ -191,9 +135,6 @@ INSTALL_WORK_COUNTERS = r'''
         function _reset_work_counters()
             wc.get_actor = 0
             wc.crew_coverage = 0
-            for name in pairs(wc.saved.label) do
-                wc.label_reads[name] = 0
-            end
             wc.native_text = 0
             wc.native_color = 0
             wc.acquire = {}
@@ -231,15 +172,6 @@ INSTALL_WORK_COUNTERS = r'''
         function _export_work_counters()
             _G._m_get_actor = wc.get_actor or 0
             _G._m_crew_coverage = wc.crew_coverage or 0
-            local reads = wc.label_reads or {}
-            _G._m_label_reads_text = reads.text or 0
-            _G._m_label_reads_visible = reads.visible or 0
-            local cert = 0
-            for _, name in ipairs({"font_size", "text_rect", "parent",
-                "x", "y", "w", "h", "color", "alpha"}) do
-                cert = cert + (reads[name] or 0)
-            end
-            _G._m_label_reads_cert = cert
             _G._m_native_text = wc.native_text or 0
             _G._m_native_color = wc.native_color or 0
         end
@@ -248,9 +180,6 @@ INSTALL_WORK_COUNTERS = r'''
             if not wc.installed then return end
             ACT.get_actor = wc.saved.get_actor
             ACT.write_crew_native_coverage = wc.saved.crew_coverage
-            for name, original in pairs(wc.saved.label) do
-                label[name] = original
-            end
             for property, original in pairs(wc.saved.native_name) do
                 _LOCAL_NAME[property] = original
             end
@@ -303,8 +232,7 @@ def _assert_baseline(testcase, lua):
                       "positive baseline: local_p_p must be held")
     testcase.assertIs(g._baseline_w_group, True,
                       "positive baseline: local_p_w must be held")
-    testcase.assertIs(g._baseline_label, True,
-                      "positive baseline: the local identity must be certified")
+    testcase.assertIs(g._no_copy, True, "no second local name")
     testcase.assertIs(g._held_crew, True,
                       "positive baseline: a crew group must be held")
     testcase.assertIs(g._held_pending, False,
@@ -322,17 +250,7 @@ class H5CoordinationCacheTests(unittest.TestCase):
 
         Known positive first (player/weapons/crew verified, groups held, no
         pending release). Two consecutive recovery passes are measured; the
-        second one is asserted. Today ``get_actor`` is 2 and
-        ``write_crew_native_coverage`` is 2. Identity label getter reads are
-        budgeted per getter: ``text`` ``<= 1`` (fresh cache-key read of the
-        mirror), ``visible`` ``<= 2`` (the coordination pass and the
-        ``_retry_pending_h5_releases`` pass), and ``== 0`` certification reads
-        (``font_size``, ``text_rect``, ``parent``, ``x``, ``y``, ``w``, ``h``,
-        ``color``, ``alpha``) — the historic RED was about 21 certification
-        reads. The native name leaf is read once for text/color (green guard,
-        see module docstring). GREEN budgets after the generation cache: 1, 1,
-        text ``<= 1``, visible ``<= 2``, certification ``== 0``, native
-        ``<= 1``, ``<= 1``.
+        second one is asserted. Do not copy, colour or fit the local name.
         """
         lua = _local_runtime()
         _prepare(self, lua)
@@ -354,9 +272,6 @@ class H5CoordinationCacheTests(unittest.TestCase):
 
         get_actor = int(g._m_get_actor)
         coverage = int(g._m_crew_coverage)
-        label_text = int(g._m_label_reads_text)
-        label_visible = int(g._m_label_reads_visible)
-        label_cert = int(g._m_label_reads_cert)
         native_text = int(g._m_native_text)
         native_color = int(g._m_native_color)
 
@@ -372,34 +287,8 @@ class H5CoordinationCacheTests(unittest.TestCase):
                 "a stabilized update must not rerun crew native coverage; the "
                 "crew presentation already published it, but the coordination "
                 f"pass made {coverage} calls")
-        with self.subTest(budget="identity label text() reads per stabilized update"):
-            self.assertLessEqual(
-                label_text, 1,
-                "a stabilized update may keep at most one fresh text() read of "
-                "the identity mirror (cache-key corruption check), but it "
-                f"performed {label_text} text() reads")
-        with self.subTest(budget="identity label visible() reads per stabilized update"):
-            self.assertLessEqual(
-                label_visible, 2,
-                "a stabilized update may keep the two guarded visible() passes "
-                "(coordination end and _retry_pending_h5_releases end), but it "
-                f"performed {label_visible} visible() reads")
-        with self.subTest(budget="identity label certification getter reads per stabilized update"):
-            self.assertEqual(
-                label_cert, 0,
-                "a stabilized update must not re-certify the cached identity "
-                "label (font_size, text_rect, parent, x, y, w, h, color, "
-                f"alpha), but it performed {label_cert} certification reads")
-        with self.subTest(budget="native name leaf text() per stabilized update"):
-            self.assertLessEqual(
-                native_text, 1,
-                "at most one fresh native name text() read (cache key input) "
-                f"is allowed, but {native_text} were observed")
-        with self.subTest(budget="native name leaf color() per stabilized update"):
-            self.assertLessEqual(
-                native_color, 1,
-                "at most one fresh native name color() read (cache key input) "
-                f"is allowed, but {native_color} were observed")
+        self.assertEqual(native_text, 1, "fresh local identity source")
+        self.assertEqual(native_color, 0, "no mirrored name to recolour")
 
     def test_signature_buffers_reuse_across_stable_updates(self):
         """RED: every stabilized update allocates a fresh crew signature table.
@@ -812,7 +701,7 @@ class H5CoordinationCacheTests(unittest.TestCase):
             for i, leaf in ipairs(RT._h5_groups["local_p_p"].targets) do
                 _root_saved_targets[i] = leaf
             end
-            _root_label = P._h5_id_label
+            _player_root = P._root
 
             _T = _T + 0.5
             P._last_update_time = _T
@@ -840,7 +729,7 @@ class H5CoordinationCacheTests(unittest.TestCase):
                 and _LOCAL_RADIAL_HEALTH:alpha() == 0
                 and _LOCAL_RADIAL_SHIELD:alpha() == 0
             _root_visible_back = P._root:visible() == true
-            _root_label_same = P._h5_id_label == _root_label
+            _same_player = P._root == _player_root and not P._root:child('kyohud_local_id_text')
         ''')
         g = lua.globals()
         self.assertIs(g._root_hidden, True,
@@ -859,8 +748,7 @@ class H5CoordinationCacheTests(unittest.TestCase):
                       "recovery must reuse the exact same native leaf primitives")
         self.assertIs(g._root_masked, True,
                       "recovered native leaves must be masked to alpha 0 again")
-        self.assertIs(g._root_label_same, True,
-                      "recovery must reuse the same certified identity label")
+        self.assertIs(g._same_player, True, "recovery retains a nameless player root")
 
 
 if __name__ == "__main__":

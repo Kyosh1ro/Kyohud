@@ -16,6 +16,8 @@ local REVEAL_ALPHA = .4
 local FLASH_NAME = "grenade_flash"
 local FLASH_LAYER = 3
 local EVENT_COLOR = Color(1, .15, .85, 1)
+local TILE_CROP = {11, 40, 42, 80}
+local TILE_NAME = "cell_background"
 
 local function finite(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -87,11 +89,11 @@ local function verify_text(p,e,cell)
     return true
 end
 
-function C.new(parent, name)
+function C.new(parent, name, cell_surface)
     if not live(parent) then return nil end
     local ok, existing = pcall(function() return parent:child(name) end)
     if not ok or existing then return nil end
-    local self = setmetatable({_parent=parent, _cache={}}, Row)
+    local self = setmetatable({_parent=parent, _cache={}, _cell_surface=cell_surface}, Row)
     ok = pcall(function()
         self._root = parent:panel({name=name, layer=1})
         self._label = self._root:text({name="label",font=FONT,layer=2,text=""})
@@ -264,6 +266,8 @@ function Row:cell_width(value,e,both)
 end
 
 function Row:cell_layout(x,y,w,h,e,both)
+    local g=self._geometry
+    if g and g.x==x and g.y==y and g.w==w and g.h==h and self._tile==e and self._cell_both==(both==true) then return end
     self:layout(x,y,w,h)
     self._tile=e
     self._cell_both=both==true
@@ -272,12 +276,14 @@ end
 function Row:_cell_shapes(icon)
     local e,g=self._tile,self._geometry
     local both=self._cell_both==true
-    local progress=self._progress
+    -- Only entering/leaving recharge changes the text budget. The moving
+    -- edge is owned by _sync_reveal, never by the hidden temporal bar.
+    local charging=self._progress~=nil
     local icon_w=icon and icon.rect[3] or nil
     local icon_h=icon and icon.rect[4] or nil
     local cached=self._cell_shapes_cache
     if cached and cached.w==g.w and cached.h==g.h and cached.e==e and cached.both==both
-        and cached.value_w==self._cell_value_w and cached.progress==progress
+        and cached.value_w==self._cell_value_w and cached.charging==charging
         and cached.icon==(icon~=nil) and cached.icon_w==icon_w and cached.icon_h==icon_h then
         return cached.shapes
     end
@@ -291,14 +297,14 @@ function Row:_cell_shapes(icon)
     end
     local image_h=icon and ih or 29*e
     local top=(g.h-image_h-4*e-24*e)/2
-    local value_w=progress~=nil and body_w or math.min(body_w,self._cell_value_w or body_w)
+    local value_w=charging and body_w or math.min(body_w,self._cell_value_w or body_w)
     local track_h=math.max(1,2*e)
     local track_y=g.h-3*e
     local shapes={label={center-body_w/2,top,body_w,29*e},value={center-value_w/2,top+image_h+4*e,value_w,24*e},
         icon={center-iw/2,top,iw,ih},background={left,0,body_w,g.h},cut={g.w-8*e,0,8*e,g.h},left={0,0,8*e,g.h},
-        track={left,track_y,body_w,track_h},fill={left,track_y,body_w*(progress or 0),track_h}}
+        track={left,track_y,body_w,track_h},fill={left,track_y,0,track_h}}
     self._cell_shapes_cache={w=g.w,h=g.h,e=e,both=both,value_w=self._cell_value_w,
-        progress=progress,icon=icon~=nil,icon_w=icon_w,icon_h=icon_h,shapes=shapes}
+        charging=charging,icon=icon~=nil,icon_w=icon_w,icon_h=icon_h,shapes=shapes}
     return shapes
 end
 
@@ -393,47 +399,88 @@ function Row:_sync_reveal(s,p,repair_style)
     return true
 end
 
+-- The mask fits only the nominal width. Stretching a wide count would move
+-- the 8-unit edges away from the analytic recharge overlay. Keep the polygon
+-- path for that row until remount, also after a bad texture or factory call.
+local function tile_fits(self,g)
+    local e=self._tile
+    return self._cell_both and math.abs(g.w-42*e)<.001 and math.abs(g.h-80*e)<.001
+end
+
+local function tile_valid(self)
+    local bg,root=self._cell_bg,self._root
+    return live(bg) and root:child(TILE_NAME)==bg and bg:parent()==root
+        and self._cell_surface:matches(bg,TILE_CROP)
+end
+
+local function paint_background(p)
+    p:set_color(WHITE);p:set_alpha(.05);p:set_visible(true)
+end
+
+local function draw_tile(self,g)
+    if not self._cell_bg then
+        if self._root:child(TILE_NAME) then return false end
+        self._cell_bg=self._root:bitmap({name=TILE_NAME,layer=0,texture=self._cell_surface.texture,
+            texture_rect=TILE_CROP,visible=false})
+    end
+    if not tile_valid(self) then return false end
+    local bg=self._cell_bg
+    shape(bg,0,0,g.w,g.h)
+    bg:set_layer(0)
+    paint_background(bg)
+    return true
+end
+
+local function advance_recharge(self,text,progress)
+    local g=self._geometry
+    self._progress=progress
+    local s=self:_cell_shapes(self._icon_descriptor)
+    shape(self._recharge_reveal,0,g.h*(1-progress),g.w,g.h*progress)
+    if not self:_sync_reveal(s,progress,false) then return false end
+    if self._expected_value.source~=text then
+        self._expected_value=self:_fit(self._value,"value",text,20*self._tile)
+    end
+    return true
+end
+
 function Row:_render_cell(label,value,progress,selected,icon)
     if not self:_live() or not self._geometry then return end
-    self._progress=finite(progress) and math.min(1,math.max(0,progress)) or nil
+    -- As with a full repaint, verify the result here and again at handoff.
+    -- Any drift falls through to the complete repair path on the same tick.
+    progress=finite(progress) and math.min(1,math.max(0,progress)) or nil
+    if self._verified and self._cell_layout_seen==self._geometry
+        and self._selected==(selected==true) and self._icon_descriptor==icon
+        and self._expected_label and self._expected_label.source==(label or "")
+        and self._expected_value and self.verify==Row.verify and self._verify_cell==Row._verify_cell then
+        local text=value or "--"
+        if self._progress==progress and self._expected_value.source==text then
+            if self:verify() then return end
+        elseif self._progress~=nil and progress~=nil and live(self._recharge_reveal) then
+            local ok,updated=pcall(advance_recharge,self,text,progress)
+            if ok and updated and self:verify() then return end
+        end
+    end
+    self._progress=progress
     self._selected=selected==true
     self._icon_descriptor=icon
     local ok=pcall(function()
         local g=self._geometry
         shape(self._root,g.x,g.y,g.w,g.h)
-        if not live(self._cell_bg) then
-            self._cell_bg=self._root:rect({name="cell_background",layer=0,color=WHITE})
-        end
         if icon and not live(self._icon) then
             self._icon=self._root:bitmap({name="icon",layer=2,texture=icon.texture,texture_rect=icon.rect})
         end
         local s=self:_cell_shapes(icon)
-        local size=self._cell_cut_size
-        if not live(self._cell_cut) or not size or size.w~=s.cut[3] or size.h~=s.cut[4] then
-            remove(self._root,self._cell_cut)
-            self._cell_cut=nil;self._cell_cut_size=nil
-            self._cell_cut=self._root:polygon({name="cell_cut",layer=0,x=s.cut[1],y=0,w=s.cut[3],h=s.cut[4],
-                triangles={Vector3(0,0,0),Vector3(s.cut[3],0,0),Vector3(0,s.cut[4],0)},color=WHITE})
-            self._cell_cut_size={w=s.cut[3],h=s.cut[4]}
-        end
-        shape(self._cell_bg,unpack(s.background));shape(self._cell_cut,unpack(s.cut))
-        local ls=self._cell_left_size
-        if self._cell_both then
-            if not live(self._cell_left_cut) or not ls or ls.w~=s.left[3] or ls.h~=s.left[4] then
-                remove(self._root,self._cell_left_cut)
-                local w,h=s.left[3],s.left[4]
-                self._cell_left_cut=self._root:polygon({name="cell_left_cut",layer=0,x=0,y=0,w=w,h=h,
-                    triangles={Vector3(w,0,0),Vector3(w,h,0),Vector3(0,h,0)},color=WHITE})
-                self._cell_left_size={w=w,h=h}
+        local surface=self._cell_surface
+        if surface then
+            local drawn,valid
+            if tile_fits(self,g) then drawn,valid=pcall(draw_tile,self,g) end
+            if not drawn or not valid then
+                if not surface.retire(self._root,TILE_NAME,self._cell_bg) then return end
+                self._cell_surface=nil
+                self._cell_bg=nil
             end
-            shape(self._cell_left_cut,unpack(s.left))
-            self._cell_left_cut:set_color(WHITE);self._cell_left_cut:set_alpha(.05);self._cell_left_cut:set_visible(true)
-        elseif self._cell_left_cut then
-            remove(self._root,self._cell_left_cut);self._cell_left_cut=nil;self._cell_left_size=nil
         end
-        for _,p in ipairs({self._cell_bg,self._cell_cut}) do
-            p:set_color(WHITE);p:set_alpha(.05);p:set_visible(true)
-        end
+        if not self._cell_surface then self:_draw_cell_polygons(s) end
         if self._progress~=nil then
             if not live(self._recharge_reveal) then
                 self._recharge_reveal=self._root:panel({name=REVEAL_NAME,layer=1})
@@ -464,8 +511,40 @@ function Row:_render_cell(label,value,progress,selected,icon)
         self._fill:set_color(ACCENT);self._fill:set_alpha(1)
         self._track:set_visible(false);self._fill:set_visible(false)
         self._root:set_visible(true)
+        self._cell_layout_seen=g
     end)
     self._verified=ok and self:verify()
+end
+
+function Row:_draw_cell_polygons(s)
+    if not live(self._cell_bg) then
+        self._cell_bg=self._root:rect({name=TILE_NAME,layer=0,color=WHITE})
+    end
+    local size=self._cell_cut_size
+    if not live(self._cell_cut) or not size or size.w~=s.cut[3] or size.h~=s.cut[4] then
+        remove(self._root,self._cell_cut)
+        self._cell_cut=nil;self._cell_cut_size=nil
+        local w,h=s.cut[3],s.cut[4]
+        self._cell_cut=self._root:polygon({name="cell_cut",layer=0,x=s.cut[1],y=0,w=w,h=h,
+            triangles={Vector3(0,0,0),Vector3(w,0,0),Vector3(0,h,0)},color=WHITE})
+        self._cell_cut_size={w=w,h=h}
+    end
+    shape(self._cell_bg,unpack(s.background));shape(self._cell_cut,unpack(s.cut))
+    local ls=self._cell_left_size
+    if self._cell_both then
+        if not live(self._cell_left_cut) or not ls or ls.w~=s.left[3] or ls.h~=s.left[4] then
+            remove(self._root,self._cell_left_cut)
+            local w,h=s.left[3],s.left[4]
+            self._cell_left_cut=self._root:polygon({name="cell_left_cut",layer=0,x=0,y=0,w=w,h=h,
+                triangles={Vector3(w,0,0),Vector3(w,h,0),Vector3(0,h,0)},color=WHITE})
+            self._cell_left_size={w=w,h=h}
+        end
+        shape(self._cell_left_cut,unpack(s.left))
+        paint_background(self._cell_left_cut)
+    elseif self._cell_left_cut then
+        remove(self._root,self._cell_left_cut);self._cell_left_cut=nil;self._cell_left_size=nil
+    end
+    paint_background(self._cell_bg);paint_background(self._cell_cut)
 end
 
 -- Owned pulse mirror. The source alpha/scale belong to the consumer; this pure
@@ -597,34 +676,27 @@ function Row:animate_recharge(value,progress)
     if not self:_verify_cell() then return false end
     progress=math.min(1,math.max(0,progress))
     local text=value or "--"
-    local ok=pcall(function()
-        self._progress=progress
-        local s=self:_cell_shapes(self._icon_descriptor)
-        shape(reveal,0,g.h*(1-progress),g.w,g.h*progress)
-        self:_sync_reveal(s,progress,false)
-        local expected=self._expected_value
-        if not expected or expected.source~=text then
-            self._expected_value=self:_fit(self._value,"value",text,20*self._tile)
-        end
-        reveal:set_visible(true)
-    end)
-    if not ok then return false end
-    return self:_verify_cell()
+    local ok,updated=pcall(advance_recharge,self,text,progress)
+    return ok and updated and self:_verify_cell()
 end
 
 local function verify_cell_body(self)
     if not self:_live() or not self._geometry then return false end
     local g=self._geometry
     local s=self:_cell_shapes(self._icon_descriptor)
-    if self._cell_both then
+    if self._cell_surface then
+        local bg=self._cell_bg
+        if not tile_fits(self,g) or not tile_valid(self) or not bg:visible() or bg:layer()~=0
+            or not geom(bg,0,0,g.w,g.h) or not style(bg,WHITE,.05) then return false end
+    elseif self._cell_both then
         if not live(self._cell_left_cut) or not self._cell_left_cut:visible()
             or not rect(self._cell_left_cut,s.left) or not style(self._cell_left_cut,WHITE,.05) then return false end
     elseif live(self._cell_left_cut) then return false end
-    if not live(self._cell_bg) or not live(self._cell_cut)
+    if not self._cell_surface and (not live(self._cell_bg) or not live(self._cell_cut)
         or not self._cell_bg:visible() or not self._cell_cut:visible()
         or not rect(self._cell_bg,s.background) or not rect(self._cell_cut,s.cut)
         or not style(self._cell_bg,WHITE,.05)
-        or not style(self._cell_cut,WHITE,.05) then return false end
+        or not style(self._cell_cut,WHITE,.05)) then return false end
     if not self._root:visible() or not geom(self._root,g.x,g.y,g.w,g.h)
         or not rect(self._label,s.label) or not rect(self._value,s.value) then return false end
     local lp,le=self._label,self._expected_label
@@ -683,7 +755,8 @@ local function verify_cell_body(self)
             or not style(p,self._selected and ACCENT or WHITE,1) then return false end
         local texture=p:texture_name()
         if texture~=self._icon_descriptor.texture and texture:key()~=Idstring(self._icon_descriptor.texture):key() then return false end
-    elseif self._label:visible()~=true or (live(self._icon) and self._icon:visible()) then return false end
+    elseif self._label:visible()~=true or not style(self._label,self._selected and ACCENT or DIM,1)
+        or (live(self._icon) and self._icon:visible()) then return false end
     if not self:_verify_grenade_flash() then return false end
     return true
 end
@@ -698,6 +771,7 @@ function Row:destroy()
     self._root=nil;self._parent=nil
     self._label=nil;self._value=nil;self._track=nil;self._fill=nil
     self._cell_bg=nil;self._cell_cut=nil;self._cell_cut_size=nil
+    self._cell_surface=nil;self._cell_layout_seen=nil
     self._cell_left_cut=nil;self._cell_left_size=nil
     self._recharge_reveal=nil
     self._reveal_bg=nil;self._reveal_left=nil;self._reveal_cut=nil

@@ -1,4 +1,4 @@
-"""Slice A -- shared backdrop and revised E composition (RED tracer).
+"""R1 -- shared backdrop and revised E composition.
 
 Approved A contract:
 - layout.local_loadout w380e h102e
@@ -13,15 +13,12 @@ Approved A contract:
 - qty 20e unchanged
 - Both deployables values 2 and 3|2 and frag 2 retained 4 cells
 - Shared backdrop: NEW owner runtime._local_bg_panel (layer -1)
-- _local_bg_body rect x6e w(bgw-12e), _local_bg_cut rounded full bgw radius 6e
+- Full-width footer below two upper surfaces with an open, oblique seam
 - _local_backdrop_verified flag and method _verify_local_backdrop()
 - ONLY shown when all 3 modules enabled+certified+visible
 - absent/failed sibling => hide common immediately, native untouched
-- Shared background root w382e, body x6e w(bgw-12e), cut full bgw rounded radius 6e, height same
-- color RGB 8/255 9/255 11/255 alpha .86 once
+- Shared background root w382e; footer retains the original tint
 - common bottom covers player numeric boxes plus 14e padding, top=loadout y
-
-RED until implementation updated in runtime.lua and layout.lua.
 """
 import unittest
 from test_hud_final_integration import _crew_lua
@@ -61,6 +58,124 @@ def mounted():
 
 
 class RevisedECompositionTests(unittest.TestCase):
+
+    def test_quantity_drop_does_not_move_join_but_removed_cell_does(self):
+        lua = mounted()
+        lua.execute(r'''
+            assert(RT:_verify_local_backdrop())
+            local x, left, right = E._root:x(), RT._local_bg_cut, RT._local_bg_gear
+            local body = RT._local_bg_body
+            managers.player:_native_set_equipment('trip_mine',{1})
+            RT:update(managers.hud,2,.1)
+            assert(E._rows[2]._value:text()=='1' and RT:_verify_local_backdrop())
+            assert(E._root:x()==x and RT._local_bg_cut==left and RT._local_bg_gear==right,
+                'shrinking quantities must not shift the join')
+            local function max_x(mesh)
+                local x=0
+                for _,v in ipairs(mesh._triangles) do x=math.max(x,v.x) end
+                return x
+            end
+            local initial=max_x(left)
+            managers.player:_native_remove_equipment('trip_mine')
+            RT:update(managers.hud,3,.1)
+            assert(RT:_verify_local_backdrop() and not E._rows[2]._root:visible())
+            assert(E._root:x()>x and not alive(left) and not alive(right))
+            assert(RT._local_bg_body==body and RT._local_bg_cut:w()==body:w())
+            assert(math.abs(max_x(RT._local_bg_cut)-initial-(E._root:x()-x))<.05)
+        ''')
+
+    def test_replaced_equipment_source_drops_old_width_reservations(self):
+        lua = mounted()
+        lua.execute(r'''
+            local x, generation = E._root:x(), E._source_generation
+            managers.player:_native_set_equipment('trip_mine',{1})
+            RT:update(managers.hud,2,.1)
+            assert(E._root:x()==x and RT:_verify_local_backdrop())
+            local equipment = managers.player._equipment
+            local selections = {}
+            for k,v in pairs(equipment.selections) do selections[k]=v end
+            equipment.selections = selections
+            RT:update(managers.hud,3,.1)
+            assert(E._source_generation~=generation and E._rows[2]._value:text()=='1')
+            assert(E._root:x()>x, 'previous source retained empty space on a fresh layout')
+            assert(RT:_verify_local_backdrop())
+        ''')
+
+    def test_backdrop_residual_probe_classifies_layout_changes(self):
+        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
+        lua = mounted()
+        _rearm_with_sentinel(lua)
+        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
+        lua.execute(r'''
+            RT:update(managers.hud,2,.05)
+            RT:update(managers.hud,7.1,.05)
+            local p=RT._residual_probe
+            assert(p.active and RT:_verify_local_backdrop())
+            local ph=p.phases
+            assert(ph.backdrop_present and ph.backdrop_present.count==1, 'eligible presentation')
+            RT:update(managers.hud,7.11,.01)
+            assert(ph.backdrop_throttled.count==1 and ph.backdrop_present.count==1)
+            assert(ph.backdrop_rebuild.count==0)
+            local events=ph.backdrop_event.count
+            kyohud.settings.hud_scale=1.05
+            RT:refresh_settings(managers.hud)
+            RT:update(managers.hud,7.25,.1)
+            assert(ph.backdrop_event.count>events and ph.backdrop_rebuild.count==1)
+            assert(RT:_verify_local_backdrop())
+            for t=8,28 do RT:update(managers.hud,t,.1) end
+            assert(p.done and not p.active)
+            local reports=0
+            for _,msg in ipairs(log_texts) do
+                if msg:find('[KyoHUD][ResidualProbe]',1,true) then
+                    reports=reports+1
+                    for _,key in ipairs({'backdrop_present','backdrop_throttled','backdrop_event','backdrop_rebuild'}) do
+                        assert(msg:find(key..' '..ph[key].count..' ',1,true),key)
+                    end
+                end
+            end
+            assert(reports==1)
+            local reads=clock_reads
+            RT:update(managers.hud,29,.1)
+            assert(clock_reads==reads)
+        ''')
+
+    def test_seam_reservation_keeps_long_counters_and_four_cells(self):
+        lua = mounted()
+        lua.execute(r'''
+            assert(W:verify() and E:verify() and P:verify())
+            local gear_x = E._root:x()
+            b2:_native_set_ammo(150,145,555,600)
+            RT:update(managers.hud,2,.1)
+            assert(W:verify() and W._root:visible(), 'three digits must fit beside both deployables')
+            assert(W._cards[2]._ammo_text:text() == '145' and W._cards[2]._reserve_text:text() == '410')
+            assert(E:verify() and E._rows[2]._value:text() == '3|2')
+            local last = W._cards[1]._root
+            assert(math.abs(gear_x - E._root:x()) < .05)
+            assert(math.abs(gear_x - W._root:x() - last:x() - last:w() - 36) < .05)
+            b2:_native_set_ammo(150,9,419,600)
+            RT:update(managers.hud,3,.1)
+            assert(W:verify() and W._cards[2]._ammo_text:text() == '9')
+            assert(math.abs(gear_x - E._root:x()) < .05 and RT:_verify_local_backdrop())
+        ''')
+
+    def test_unjoined_layout_keeps_original_inset_and_fit_policy(self):
+        lua = mounted()
+        lua.execute(r'''
+            kyohud.settings.enable_player=false
+            RT:refresh_settings(managers.hud)
+            assert(W:verify() and E:verify() and not RT._local_bg_panel:visible())
+            local last=W._cards[1]._root
+            assert(W._cards[2]._root:x()==40)
+            assert(math.abs(E._root:x()-W._root:x()-last:x()-last:w()-4)<.05)
+            b2:_native_set_ammo(150,145,555,600)
+            RT:update(managers.hud,2,.1)
+            assert(not W:verify() and not W._root:visible(), 'unjoined cards keep their padding')
+            assert(E:verify() and not RT._local_bg_panel:visible())
+            kyohud.settings.enable_player=true
+            RT:refresh_settings(managers.hud)
+            RT:update(managers.hud,3,.1)
+            assert(W._cards[2]._ammo_text:text()=='145' and RT:_verify_local_backdrop())
+        ''')
 
     def test_workspace_scale_matrix_revised_dimensions(self):
         for width, height in ((1920, 1080), (1680, 1050), (1280, 720)):
@@ -104,7 +219,7 @@ class RevisedECompositionTests(unittest.TestCase):
                         assert(E._rows[4]._root:visible() and E._rows[4]._value:text() == '2', 'RED: row4 value 2')
                         assert(E._root:x() + E._root:w() <= W._root:x() + W._root:w() + .05, 'RED: E root right <= W root right')
                         local card1_gap = E._root:x() - (W._root:x() + W._cards[1]._root:x() + W._cards[1]._root:w())
-                        assert(math.abs(card1_gap - 4 * e) < .05, 'RED: gap to card1 right 4e')
+                        assert(math.abs(card1_gap - 36 * e) < .05, 'reserved space for both oblique edges')
                         assert(math.abs(E._rows[1]._value:font_size() - 20 * e) < .1, 'RED: qty 20e')
                         local bg = RT._local_bg_panel
                         assert(bg ~= nil, 'RED: shared backdrop exists')
@@ -112,15 +227,19 @@ class RevisedECompositionTests(unittest.TestCase):
                         assert(math.abs(bg:w() - 382 * e) < .05, 'RED: backdrop w382e')
                         local body = RT._local_bg_body
                         local cut = RT._local_bg_cut
-                        assert(math.abs(body:x() - 6 * e) < .05, 'RED: body x6e')
-                        assert(math.abs(body:w() - (382 * e - 12 * e)) < .05, 'RED: body w bgw-12e')
+                        assert(body:x()==0 and math.abs(body:w()-bg:w())<.05, 'full footer')
+                        assert(math.abs(body:y()-cut:h()-5*e)<.05, 'open horizontal gap')
                         assert(math.abs(cut:w() - 382 * e) < .05, 'RED: cut full bgw')
                         local bc = body:color()
                         assert(bc and math.abs(bc.r - 8/255) < .005 and math.abs(bc.g - 9/255) < .005 and math.abs(bc.b - 11/255) < .005, 'RED: body color RGB')
                         assert(math.abs(body:alpha() - .86) < .005, 'RED: body alpha .86')
                         local cc = cut:color()
-                        assert(cc and math.abs(cc.r - 8/255) < .005 and math.abs(cc.g - 9/255) < .005 and math.abs(cc.b - 11/255) < .005, 'RED: cut color RGB')
-                        assert(math.abs(cut:alpha() - .86) < .005, 'RED: cut alpha .86')
+                        assert(cc and math.abs(cc.r - 18/255) < .005 and math.abs(cc.g - 26/255) < .005 and math.abs(cc.b - 34/255) < .005)
+                        assert(math.abs(cut:alpha() - .91) < .005)
+                        local gear=RT._local_bg_gear
+                        local gc=gear:color()
+                        assert(math.abs(gc.r-6/255)<.005 and math.abs(gc.g-10/255)<.005 and math.abs(gc.b-14/255)<.005)
+                        assert(math.abs(gear:alpha()-.88)<.005 and math.abs(RT._local_bg_rim:alpha()-.32)<.005)
                         for i = 1, 4 do
                             assert(E._rows[i]._cell_cut and E._rows[i]._cell_cut:visible(), 'RED: cell right cut '..i)
                             assert(E._rows[i]._cell_left_cut and E._rows[i]._cell_left_cut:visible(), 'RED: cell left cut '..i)
@@ -296,6 +415,8 @@ class RevisedECompositionTests(unittest.TestCase):
             local card2_wy = W._cards[2]._root:world_y()
             local card1_root = W._cards[1]._root
             local card2_root = W._cards[2]._root
+            local left,right = RT._local_bg_cut,RT._local_bg_gear
+            local footer_y = RT._local_bg_body:world_y()
 
             _game_clock:set_time(1000)
             managers.player:_native_set_grenades('frag', 1, 2)
@@ -311,6 +432,12 @@ class RevisedECompositionTests(unittest.TestCase):
 
             assert(E._rows[5]._root:visible(), 'RED: RECHARGE row visible')
             assert(E._rows[6]._root:visible(), 'RED: ACTIVE row visible')
+            assert(RT._local_bg_cut==left and RT._local_bg_gear==right)
+            assert(math.abs(footer_y-RT._local_bg_body:world_y())<.05)
+            assert(math.abs(right:world_y()-W._root:world_y())<.05)
+            local timers=assert(RT._local_bg_timers)
+            assert(timers:visible() and timers:world_x()<=E._root:world_x())
+            assert(math.abs(timers:world_y()+timers:h()-right:world_y())<.05)
 
             local snap = E:get_snapshot()
             assert(snap.cooldown.active and math.ceil(snap.cooldown.remaining) == 17, 'RED: 17s cooldown')
@@ -359,6 +486,7 @@ class RevisedECompositionTests(unittest.TestCase):
 
             assert(not E._rows[5]._root:visible(), 'RED: RECHARGE should be hidden after expiry')
             assert(not E._rows[6]._root:visible(), 'RED: ACTIVE should be hidden after expiry')
+            assert(not timers:visible() and RT._local_bg_gear==right and RT._local_bg_cut==left)
 
             for i = 1, 4 do
                 assert(math.abs(E._rows[i]._root:world_y() - e_cell_wy_before[i]) < .05,
@@ -393,6 +521,9 @@ class RevisedECompositionTests(unittest.TestCase):
                 {name='alpha_nan', fn=function() body:set_alpha(0/0) end},
                 {name='color_nan_r', fn=function() body:set_color(Color(0/0, 0, 0)) end},
                 {name='cut_layer_9', fn=function() cut:set_layer(9) end},
+                {name='gear_visibility', fn=function() RT._local_bg_gear:set_visible(false) end},
+                {name='gear_color', fn=function() RT._local_bg_gear:set_color(Color(0,0,0)) end},
+                {name='rim_alpha', fn=function() RT._local_bg_rim:set_alpha(0) end},
             }
             for i, mut in ipairs(mutations) do
                 mut.fn()

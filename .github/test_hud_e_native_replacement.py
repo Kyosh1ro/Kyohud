@@ -35,8 +35,8 @@ NV contract: nv._whitelist[obj].alpha=true; nv:acquire(owner,generation,...);
 nv:release(owner,generation). Cache per-owner target lists, safe source replacement,
 release old generation preserve unresolved restoration entries.
 
-Local identity: owned text label within P root, reads native name text/color read-only,
-verifies actual text/shape/visible/alpha/font before hiding native name/name_bg.
+Local identity: the verified player HUD omits the redundant local name. The
+same native leaves must be restored intact when the player goes back to stock.
 """
 import unittest
 from test_hud_final_integration import _crew_lua
@@ -196,14 +196,7 @@ class NativeReplacementOrdinaryLeavesTests(unittest.TestCase):
             _damage_alpha = damage_indicator:alpha()
             _custom_alpha = radial_custom:alpha()
 
-            local id_label = P._h5_id_label
-            _has_id_label = id_label ~= nil
-            if id_label then
-                _id_label_text = id_label:text()
-                _id_label_visible = id_label:visible()
-                _id_label_alpha = id_label:alpha()
-                _id_label_font = id_label:font()
-            end
+            _has_id_label = P._root:child('kyohud_local_id_text') ~= nil
         ''')
         g = lua.globals()
         self.assertEqual(g._name_alpha, 0, "name must be alpha=0")
@@ -215,11 +208,7 @@ class NativeReplacementOrdinaryLeavesTests(unittest.TestCase):
         self.assertEqual(g._radial_shield_alpha, 0, "radial_shield must be alpha=0")
         self.assertNotEqual(g._damage_alpha, 0, "damage_indicator must NOT be alpha=0")
         self.assertNotEqual(g._custom_alpha, 0, "radial_custom must NOT be alpha=0")
-        self.assertTrue(g._has_id_label, "local identity label must exist")
-        self.assertEqual(g._id_label_text, "Test", "local identity text must match native name")
-        self.assertTrue(g._id_label_visible, "local identity label must be visible")
-        self.assertGreater(g._id_label_alpha, 0, "local identity label must have alpha > 0")
-        self.assertEqual(g._id_label_font, "fonts/font_medium_mf", "local identity must use correct font")
+        self.assertFalse(g._has_id_label, "do not mirror the local name over the counters")
 
     def test_weapons_ordinary_leaves_alpha0_firemode_preserved(self):
         """Weapons: bg/clip/total/selection BITMAP alpha=0, panel container preserved."""
@@ -675,117 +664,42 @@ class NativeOwnershipParametrizedTests(unittest.TestCase):
 
 
 class NativeIdentityTests(unittest.TestCase):
-    def test_identity_mount_color_and_recovery(self):
+    def test_native_rename_and_long_utf8_never_create_a_local_copy(self):
         lua = _radial_runtime()
         lua.execute(r'''
-            local color_proxy = newproxy(true)
-            getmetatable(color_proxy).__index = {r=0.2, g=0.6, b=0.3}
-            local orig_n_color = n.color
-            n.color = function(self) return color_proxy end
-            local font_proxy_id = newproxy(true)
-            local orig_Idstring = Idstring
-            Idstring = function(v)
-                if v == "fonts/font_medium_mf" then
-                    return font_proxy_id
-                end
-                return orig_Idstring(v)
-            end
             local P = kyohud.hud.player
-            local label = P._h5_id_label
-            local orig_label_font = label.font
-            local orig_label_set_font = label.set_font
-            _font_attempts = 0
-            label.font = function(self)
-                _font_attempts = _font_attempts + 1
-                error("unsafe native live font getter")
-            end
-            label.set_font = function(self)
-                _font_attempts = _font_attempts + 1
-                error("unsafe native live font setter")
-            end
-            R:update(m, 2.2, .05)
-            _has_label = label ~= nil
-            _lbl_text = label and label:text() or nil
-            _lbl_vis = label and label:visible() or false
-            _lbl_alpha = label and label:alpha() or 0
-
-            local lbl_color = label:color()
-            _lbl_r = lbl_color and lbl_color.r or 0
-            _lbl_g = lbl_color and lbl_color.g or 0
-            _lbl_b = lbl_color and lbl_color.b or 0
-            _n_alpha = n:alpha()
-            label.font = orig_label_font
-            label.set_font = orig_label_set_font
-            n.color = orig_n_color
-            Idstring = orig_Idstring
+            local name = string.rep('Équipe ', 80)
+            n:set_text(name)
+            n:set_color(Color(1, .2, .6, .3))
+            R:update(m, 2, .1)
+            assert(n:alpha()==0 and n:text()==name and h:alpha()==0)
+            assert(not P._root:child('kyohud_local_id_text'))
+            kyohud.settings.enable_player=false
+            R:refresh_settings(m)
+            assert(n:text()==name and n:alpha()==.7 and n:visible() and h:alpha()==.7)
+            assert(n:color().g==.6)
+            kyohud.settings.enable_player=true
+            R:refresh_settings(m)
+            R:update(m, 3, .1)
+            assert(n:alpha()==0 and h:alpha()==0 and not P._root:child('kyohud_local_id_text'))
         ''')
-        g = lua.globals()
-        self.assertTrue(bool(g._has_label))
-        self.assertEqual(g._lbl_text, "Test")
-        self.assertTrue(bool(g._lbl_vis))
-        self.assertGreater(float(g._lbl_alpha), 0)
-        self.assertEqual(g._font_attempts, 0, "font is fixed at construction, never probed live")
-        self.assertAlmostEqual(float(g._lbl_r), .2, places=2)
-        self.assertAlmostEqual(float(g._lbl_g), .6, places=2)
-        self.assertAlmostEqual(float(g._lbl_b), .3, places=2)
-        self.assertAlmostEqual(float(g._n_alpha), 0, places=2, msg="native name must stay masked")
 
-    def test_identity_corruption_recovery(self):
+    def test_empty_name_releases_only_identity_and_recovers(self):
         lua = _radial_runtime()
         lua.execute(r'''
-            local P = kyohud.hud.player
-            local label = P._h5_id_label
-            label:set_text("CORRUPT")
-            label:set_alpha(0.1)
-            label:set_visible(false)
-            R:update(m, 2.2, .05)
-            _text = label:text()
-            _alpha = label:alpha()
-            _vis = label:visible()
-            _same = (label == P._h5_id_label)
+            n:set_text('')
+            R:update(m, 2, .1)
+            assert(n:alpha()==.7 and h:alpha()==0)
+            n:set_text('Restored')
+            R:update(m, 3, .1)
+            assert(n:alpha()==0 and h:alpha()==0 and n:text()=='Restored')
+            assert(not kyohud.hud.player._root:child('kyohud_local_id_text'))
         ''')
-        g = lua.globals()
-        self.assertEqual(g._text, "Test")
-        self.assertGreater(float(g._alpha), 0)
-        self.assertTrue(bool(g._vis))
-        self.assertTrue(bool(g._same))
 
-    def test_identity_long_utf8_truncation(self):
-        lua = _radial_runtime()
-        lua.execute(r'''
-            local slot = HUDManager.PLAYER_PANEL
-            local ep = m._teammate_panels[slot]._panel
-            local name_leaf = ep:child("name")
-            name_leaf:set_text(string.rep("\195\169", 128))
-            R:update(m, 2.2, .05)
-            local P = kyohud.hud.player
-            local label = P._h5_id_label
-            _text = label and label:text() or nil
-            _len = _text and #_text or 0
-            _source_unchanged = name_leaf:text() == string.rep("\195\169", 128)
-            local _, _, ink_w, ink_h = label:text_rect()
-            _fits = ink_w <= label:w() and ink_h <= label:h()
-            local original_measure = label.text_rect
-            _repeat_measures = 0
-            label.text_rect = function(self)
-                _repeat_measures = _repeat_measures + 1
-                return original_measure(self)
-            end
-            R:update(m, 2.8, .05)
-        ''')
-        g = lua.globals()
-        self.assertIsNotNone(g._text)
-        self.assertLess(int(g._len), 256)
-        self.assertTrue(g._source_unchanged)
-        self.assertTrue(g._fits)
-        self.assertLessEqual(g._repeat_measures, 3, 'unchanged long names must not refit every frame')
-
-    def test_unknown_owned_child_lookup_refuses_identity_creation(self):
+    def test_unknown_owned_child_lookup_restores_native_name(self):
         lua = _radial_runtime()
         lua.execute(r'''
             local P = kyohud.hud.player
-            P._root:remove(P._h5_id_label)
-            P._h5_id_label = nil
             local original_child = P._root.child
             local original_text = P._root.text
             _created = 0
@@ -798,9 +712,9 @@ class NativeIdentityTests(unittest.TestCase):
             _native_alpha = n:alpha()
             P._root.child = original_child
             R:update(m, 2.8, .05)
-            _recovered = P._h5_id_label ~= nil and P._h5_id_label:visible() and n:alpha() == 0
+            _recovered = not P._root:child('kyohud_local_id_text') and n:alpha() == 0
         ''')
-        self.assertEqual(lua.globals()._created, 1, 'only recovery may construct a label')
+        self.assertEqual(lua.globals()._created, 0, 'recovery never constructs a label')
         self.assertAlmostEqual(lua.globals()._native_alpha, .7)
         self.assertTrue(lua.globals()._recovered)
 
@@ -809,7 +723,7 @@ class NativeIdentityTests(unittest.TestCase):
         lua.execute(r'''
             local slot = HUDManager.PLAYER_PANEL
             local P = kyohud.hud.player
-            local owned_before = P._h5_id_label
+            local owned_before = P._root
             local rc = rad:bitmap({name="radial_absorb_shield_active"})
             rc:set_shape(P._root:x(), P._root:y(), 50, 20)
             rc:set_visible(true)
@@ -820,10 +734,8 @@ class NativeIdentityTests(unittest.TestCase):
             rc:set_visible(false)
             R:update(m, 2.8, .05)
             _p_vis2 = P._root and P._root:visible() or false
-            local owned_name = P._h5_id_label
-            _same_name = owned_before == owned_name
-            _owned_vis = owned_name and owned_name:visible() or false
-            _owned_text = owned_name and owned_name:text() or nil
+            _same_root = P._root == owned_before
+            _no_copy = not P._root:child('kyohud_local_id_text')
             _ha_final = h:alpha(); _na_final = n:alpha()
         ''')
         g = lua.globals()
@@ -831,9 +743,7 @@ class NativeIdentityTests(unittest.TestCase):
         self.assertAlmostEqual(float(g._ha_after), .7, places=2, msg="h alpha restored to .7")
         self.assertAlmostEqual(float(g._na_after), .7, places=2, msg="n alpha restored to .7")
         self.assertTrue(bool(g._p_vis2), "P must be visible after timer hidden")
-        self.assertTrue(bool(g._owned_vis), "owned name must be visible")
-        self.assertEqual(g._owned_text, "Test", "owned name must be same primitive")
-        self.assertTrue(g._same_name)
+        self.assertTrue(g._same_root and g._no_copy)
         self.assertAlmostEqual(float(g._ha_final), 0, places=2, msg="h alpha masked to 0")
         self.assertAlmostEqual(float(g._na_final), 0, places=2, msg="n alpha masked to 0")
 
@@ -841,9 +751,6 @@ class NativeIdentityTests(unittest.TestCase):
         lua = _radial_runtime()
         lua.execute(r'''
             local P = kyohud.hud.player
-            local old_label = P._h5_id_label
-            P._root:remove(old_label)
-            P._h5_id_label = nil
             local foreign = P._root:text({name="kyohud_local_id_text", text="Foreign"})
             foreign:set_shape(10, 10, 50, 20); foreign:set_visible(true)
             _foreign_text_before = foreign:text()
