@@ -52,6 +52,52 @@ SETUP = r'''
 '''
 
 
+ARRIVAL = r'''
+    local pre=Hooks.PreHook
+    function Hooks:PreHook(cls,key,id,fn)
+        pre(self,cls,key,id,fn)
+        local original=cls[key]
+        cls[key]=function(self,...) fn(self,...);return original(self,...) end
+    end
+    function HUDManager:add_teammate_panel(character, name, ai, id)
+        local entry=self._teammate_panels[3]
+        entry._peer_id,entry._ai=id,ai
+        self:set_teammate_callsign(3,id)
+    end
+    function HUDManager:set_teammate_callsign(i,id) end
+    function HUDManager:remove_teammate_panel(i)
+        local e=self._teammate_panels[i]; e._peer_id,e._ai=nil,nil
+    end
+    function managers.criminals:character_unit_by_peer_id(id)
+        for _,r in ipairs(self:characters()) do if r.taken and r.peer_id==id then return r.unit end end
+    end
+    function incoming(on, success)
+        mgr:teammate_progress(3,1,on,'lockpick',on and 10 or 0,success or false)
+    end
+    function arrive()
+        local rec=managers.criminals:characters()[4]
+        local session=managers.network:session()
+        mgr:remove_teammate_panel(3)
+        local unit={}; session:_register_peer(getmetatable(session:peer(2)):new(3,'Guest',20,0,unit))
+        rec.peer_id,rec.data.ai,rec.data.panel_id,rec.unit=3,false,nil,unit
+        guest=mgr._teammate_panels[3]
+        guest._id,guest._main_player=3,false
+        guest._panel=panel_double:panel({name='3'})
+        guest._player_panel=guest._panel:panel({name='player'})
+        guest._player_panel:panel({name='radial_health_panel'})
+        other=guest._player_panel:panel({name='interact_panel'})
+        other:set_visible(false); other_starts=0
+        function other:stop() end
+        function other:animate(fn, obj, dt) other_starts=other_starts+1; remaining=dt end
+        guest._interact={_panel=other,_circle=other:bitmap({}),_bg_circle=other:bitmap({})}
+        setmetatable(guest,getmetatable(slot))
+        mgr:add_teammate_panel(rec.name,'Guest',false,3)
+        rec.data.panel_id=3
+        assert(A._crew_human_add_manager==mgr and A._mgr_txn_depth[mgr]==0)
+    end
+'''
+
+
 def progress_runtime(extra=''):
     vm = online_runtime()
     vm.execute(NATIVE_PROGRESS + '''
@@ -72,6 +118,109 @@ def progress_runtime(extra=''):
 
 
 class CrewProgressTests(unittest.TestCase):
+    def test_live_card_geometry_is_batched_not_cached(self):
+        progress_runtime().execute('''
+            local scalar, shapes, writes = 0, 0, 0
+            local fill = card._interaction_fill
+            for _,p in ipairs({card.root, card._backdrop, card._name_text, card._health_fill,
+                               card._deployable_icon, card._down_left, fill}) do
+                local x,y,w,h,write = p.x,p.y,p.w,p.h,p.set_shape
+                function p:shape()
+                    shapes=shapes+1
+                    return x(self), y(self), w(self), h(self)
+                end
+                for _,key in ipairs({'x','y','w','h'}) do
+                    local get = p[key]
+                    p[key]=function(self) scalar=scalar+1; return get(self) end
+                end
+                function p:set_shape(...) writes=writes+1; return write(self,...) end
+            end
+            progress(true); frame(1.2)
+            assert(starts==0 and fill:visible() and card:verify())
+            scalar,shapes,writes=0,0,0
+            assert(card:verify())
+            assert(shapes==7 and scalar==0, 'verify reads: '..shapes..' tuples, '..scalar..' scalars')
+            scalar,shapes,writes=0,0,0
+            frame(1.3)
+            assert(C._update_ran_now and C._render_verified and starts==0)
+            assert(shapes>=14 and scalar<20 and writes==1, 'paint and proof must read live bounds separately')
+            local geometry=fill.shape
+            for _,bad in ipairs({function() error('lost bounds') end,
+                                 function() return 0,0,1 end, function() return 0,0,0/0,1 end}) do
+                fill.shape=bad
+                assert(not card:verify(), 'invalid tuple must not fall through to scalar getters')
+                fill.shape=geometry; assert(card:verify())
+            end
+            fill:set_shape(0,0,1,1); assert(not card:verify())
+            frame(1.4); assert(card:verify() and fill:w()>1 and starts==0)
+            frame(1.41); assert(not C._update_ran_now and starts==0)
+            progress(false); frame(1.42); assert(not fill:visible() and card:verify())
+        ''')
+
+    def test_arrival_before_first_card_keeps_both_timers_and_poll_cadence(self):
+        vm = progress_runtime(ARRIVAL)
+        vm.execute('''
+            progress(true); frame(1.2)
+            local polls, refresh, since = 0, A.refresh_crew, C._last_poll_time
+            function A:refresh_crew(...) polls=polls+1; return refresh(self,...) end
+            arrive(); frame(1.21); assert(not C._update_ran_now)
+            incoming(true)
+            assert(other_starts==0 and polls==0, 'stock start or roster scan inside writer')
+            frame(1.22)
+            local newcomer=C._cards[3]
+            assert(C._render_verified and newcomer._interaction_text:visible() and newcomer._interaction_fill:visible())
+            assert(polls==1 and C._last_poll_time==since and not A._crew_human_add_manager)
+            frame(1.23); assert(not C._update_ran_now)
+            frame(1.72); assert(polls==2 and C:_verify_render())
+            assert(math.abs(newcomer._interaction_fill:w()/newcomer.root:w()-.051)<.001)
+            assert(math.abs(card._interaction_fill:w()/card.root:w()-.062)<.001)
+            assert(starts==0 and other_starts==0 and world.calls==2 and _parent_writes==0)
+            incoming(false,true); frame(1.73)
+            assert(card._interaction_text:visible() and not newcomer._interaction_text:visible())
+            progress(false,true); frame(1.74)
+            assert(flashes==0 and not C._progress_routes and not native:visible() and not other:visible())
+        ''')
+
+    def test_arrival_cancellation_or_failed_presentation_never_restarts_world(self):
+        progress_runtime(ARRIVAL).execute('''
+            arrive(); incoming(true); incoming(false,true); frame(1.11)
+            assert(not C._progress_routes and other_starts==0 and flashes==0 and world.calls==1)
+            assert(not C._cards[3]._interaction_text:visible())
+        ''')
+        progress_runtime(ARRIVAL).execute('''
+            arrive(); incoming(true); assert(other_starts==0)
+            local c=C._cards[3]; local verify=c.verify
+            c.verify=function() return false end; frame(1.12)
+            assert(other_starts==1 and math.abs(remaining-9.98)<.001 and other:visible())
+            c.verify=verify; frame(1.13); frame(1.72)
+            assert(C:_verify_render() and not c._interaction_text:visible())
+            assert(world.calls==1 and other_starts==1 and not C._progress_routes)
+        ''')
+
+    def test_arrival_requires_matching_live_sources_before_start_and_after_reuse(self):
+        for loss in ('A._crew_human_add_manager=nil', 'guest._custom_player_panel=guest._panel',
+                     'managers.criminals:characters()[4].unit={}', 'A._mgr_txn_depth[mgr]=1',
+                     'managers.criminals.character_unit_by_peer_id=function() error("invalid") end'):
+            with self.subTest(loss=loss):
+                progress_runtime(ARRIVAL).execute('arrive(); '+loss+'''
+                    incoming(true); assert(other_starts==1 and other:visible() and not C._progress_routes)
+                ''')
+        for loss in ('managers.criminals:characters()[4].unit={}', 'guest._panel=panel_double',
+                     'managers.criminals=setmetatable({},{__index=managers.criminals})',
+                     'local next_session=setmetatable({},{__index=session}); '
+                     'function managers.network:session() return next_session end',
+                     "session:_register_peer(getmetatable(peer):new(3,'Reuse',20,0,peer:unit()))"):
+            with self.subTest(loss=loss):
+                progress_runtime(ARRIVAL).execute('''
+                    local session=managers.network:session()
+                    arrive(); incoming(true); assert(other_starts==0)
+                    local peer=session:peer(3)
+                '''+loss+'''
+                    frame(1.12); frame(1.3)
+                    assert(not C._progress_routes and not C._cards[3]._interaction_text:visible())
+                    assert(other_starts==0 and world.calls==1)
+                ''')
+
     def test_two_concurrent_progress_bars_end_independently(self):
         vm = progress_runtime('''
             local session=managers.network:session()
@@ -179,6 +328,32 @@ class CrewProgressTests(unittest.TestCase):
                     card._interaction_text.text=read; frame(1.32); frame(2)
                     assert(C:_verify_render() and starts==1 and not card._interaction_text:visible())
                 ''')
+
+    def test_arrival_proof_is_specific_to_the_announced_peer(self):
+        progress_runtime(ARRIVAL).execute('''
+            arrive()
+            local session=managers.network:session()
+            local peer=session:peer(3)
+            session:_register_peer(getmetatable(peer):new(3,'Reused',20,0,peer:unit()))
+            incoming(true)
+            assert(other_starts==1 and other:visible() and not C._progress_routes)
+        ''')
+
+    def test_probe_separates_early_start_from_stock_and_throttled_handoff(self):
+        vm = progress_runtime(ARRIVAL)
+        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
+        _rearm_with_sentinel(vm)
+        vm.execute('''
+            frame(2); frame(7); arrive(); incoming(true); frame(7.1)
+            assert(other_starts==0 and C._cards[3]._interaction_fill:visible())
+            C._cards[3]._interaction_fill:set_visible(false); frame(7.11)
+            assert(other_starts==1 and not C._update_ran_now)
+            incoming(false); guest._custom_player_panel=guest._panel; incoming(true)
+            assert(other_starts==2); frame(27.1)
+        ''')
+        report = vm.eval("table.concat(log_texts,'\\n')")
+        for phase in ('arrival', 'native', 'handoff'):
+            self.assertIn('; crew_progress_' + phase + ' 1 ', report)
 
     def test_probe_includes_active_and_throttled_checks_only(self):
         vm = progress_runtime()

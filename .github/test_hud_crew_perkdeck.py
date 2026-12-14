@@ -38,7 +38,8 @@ def _runtime():
     assert ok, "RED: lua/hud/crew.lua must exist"
     lua.execute(RENDER_SETUP)
     # The base fixture records hooks; RENDER_SETUP wraps only later installs.
-    lua.execute('kyohud.hud._installed_hooks.KyohHUD_Actors_Revives=nil')
+    lua.execute('kyohud.hud._installed_hooks.KyohHUD_Actors_Revives=nil; '
+                'kyohud.hud._installed_hooks.KyohHUD_Actors_Armor=nil')
     for context in ('lib/managers/playermanager', 'lib/managers/hudmanagerpd2'):
         lua.globals().RequiredScript = context
         lua.execute(ACTORS_PATH.read_text(encoding='utf-8-sig'))
@@ -51,9 +52,14 @@ def _runtime():
         A = kyohud.hud.actors
         R = kyohud.hud.runtime
         C = kyohud.hud.crew
+        local unit = {}
+        managers.network:session():peer(2)._unit = unit
+        managers.criminals:characters()[2].unit = unit
         A:refresh_crew(managers.hud, 0)
         managers.player:set_synced_ammo_info(2, 1, 30, 7, 67, 120)
         managers.player:set_synced_ammo_info(2, 2, 40, 12, 95, 160)
+        -- Damage feedback now requires an actually observed armor channel.
+        managers.hud:set_teammate_armor(2, {current = 25, total = 50})
         R:mount(managers.hud)
         C:mount(managers.hud)
         C:update(managers.hud, 1.0, 0.05)
@@ -72,6 +78,8 @@ def _runtime():
         _G.deck_entry = ep
         _G.deck_player = np
         _G.deck_radial = radial
+        -- Publish after replacing the native panel, not on its old identity.
+        managers.hud:set_teammate_armor(2, {current = 25, total = 50})
     ''')
     return lua
 

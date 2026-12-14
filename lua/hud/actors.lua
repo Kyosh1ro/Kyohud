@@ -701,7 +701,15 @@ local function _invalidate_crew_slot_metrics(s, incoming)
         and r._vital_session == _crew_source_session and r._vital_criminals == _crew_source_criminals
         and r._vital_panel == get_panel(_crew_source_mgr, s) and r._vital_panel._peer_id == incoming.peer_id
         and r._vital_panel._ai == false and safe_get(function() return alive(r._vital_unit) end)
+    -- A replacement may publish progress between add_teammate_panel and the
+    -- first roster refresh. Only the incoming unit's own publication survives.
+    local join = incoming and not incoming.is_ai and ACT._crew_arrivals and ACT._crew_arrivals[incoming.peer_id]
+    local action = join and r and join.action == r.interaction and join.action
+    local keep_action = action and join.peer == incoming.identity_key and join.panel == get_panel(_crew_source_mgr, s)
+        and join.unit == _unit_tokens[incoming.rec.unit] and r.peer_id == incoming.peer_id
+        and safe_get(function() return alive(incoming.rec.unit) end)
     clear_slot_metrics(s, keep)
+    if keep_action then r.interaction = action end
     if _reg[s] then
         _reg[s].generation = (_reg[s].generation or 0) + 1
     end
@@ -1765,6 +1773,7 @@ function ACT:refresh_crew(manager, t, arrival_only)
         self._crew_human_add_manager = nil
     end
     _refresh_crew_roster(manager)
+    self._crew_arrivals = nil
     if arrival_only then return end
     _crew_poll_deadline = t + 0.5
     ACT._crew_poll_deadline = _crew_poll_deadline
@@ -1788,6 +1797,7 @@ function ACT:on_heist_start(manager)
     ACT._local_unit_id = nil
     _reset_crew_roster()
     self._crew_human_add_manager = nil
+    self._crew_arrivals = nil
     _crew_poll_deadline = nil
     ACT._crew_poll_deadline = nil
 end
@@ -1921,6 +1931,31 @@ function ACT:crew_native_occupant(slot, peer_id)
         and crew_owner_current(entry) then
         return pos, entry.occupant_token, entry.unit_id
     end
+end
+
+-- Before the next presentation there may still be a bot in the roster.
+-- Read only this publication's live identities; do not poll or assign a card
+-- from the network callback. Callers protect the native lookups with pcall.
+function ACT:crew_progress_source(manager, panel, arrival)
+    local id, slot = panel._peer_id, panel._id
+    if not finite(id) or id < 1 or id ~= math.floor(id) or not finite(slot) or slot < 1 or slot > 4
+        or slot ~= math.floor(slot) or manager ~= self._crew_source_mgr or manager ~= managers.hud
+        or get_panel(manager, slot) ~= panel or panel._ai ~= false or panel._main_player ~= false
+        or (_mgr_txn_depth[manager] or 0) > 0 then return end
+    local session, criminals = managers.network:session(), managers.criminals
+    if session ~= self._crew_source_session or criminals ~= self._crew_source_criminals then return end
+    local peer, me = session:peer(id), session:local_peer()
+    if not peer or not me or peer == me or id == me:id() or peer:id() ~= id then return end
+    -- The roster's source can itself change before the forced presentation.
+    -- Compare to the original announcement, not just the newly current roster.
+    if not arrival and self._crew_human_add_manager == manager and self._crew_arrivals then
+        arrival = self._crew_arrivals[id]
+    end
+    if not arrival or arrival.peer ~= peer or arrival.session ~= session or arrival.criminals ~= criminals then return end
+    local data = criminals:character_data_by_peer_id(id)
+    if not data or data.ai ~= false or data.panel_id ~= slot then return end
+    local unit = criminals:character_unit_by_peer_id(id)
+    if unit and alive(unit) and peer:unit() == unit then return arrival, resolve_unit_token(unit) end
 end
 
 -- Scalar source eligibility only: caller-owned bounded buffers, never UI proofs.
@@ -2219,6 +2254,13 @@ local function on_add_panel_post(self, character_name, player_name, ai, peer_id)
             local local_peer = resolve_local_peer_id()
             if local_peer ~= nil and local_peer ~= peer_id then
                 ACT._crew_human_add_manager = self
+                -- Multiple joins can share one presentation. A reused numeric
+                -- ID alone cannot reserve the next occupant's interaction.
+                local peer = safe_invoke(ACT._crew_source_session, "peer", peer_id)
+                ACT._crew_arrivals = ACT._crew_arrivals or {}
+                ACT._crew_arrivals[peer_id] = peer and {
+                    peer = peer, session = ACT._crew_source_session, criminals = ACT._crew_source_criminals
+                } or nil
             end
         end
     end
@@ -2334,6 +2376,14 @@ local function on_progress(self, peer_id, type_index, enabled, tweak_data_id, ti
     int.enabled = enabled
     int.duration = duration
     int.success = success_val
+    local join = ACT._crew_arrivals and ACT._crew_arrivals[peer_id]
+    if join then
+        join.action = nil
+        if enabled then
+            local ok, source, unit = pcall(ACT.crew_progress_source, ACT, self, panel)
+            if ok and source == join then join.action, join.panel, join.unit = int, panel, unit end
+        end
+    end
     if enabled == true then
         int.started_t = nil
         if type(now) == "number" and finite(now) then

@@ -71,7 +71,9 @@ function V:put(c, value, allow_excerpt)
     if str == "" then return end
     local minimum = math.min(size, 13)
     while true do
-        p:set_font_size(size)
+        -- A changed counter normally still fits at its nominal size. Check
+        -- that live size, not the previous fit, and measure the new glyphs.
+        if not c.is_counter or size ~= c.size or p:font_size() ~= size then p:set_font_size(size) end
         local fits, w, h = measured_fit(p)
         if fits then return end
         if size == minimum then
@@ -667,6 +669,7 @@ function V:_build_rows(b)
         r.perk = cell(p,"perk",c.x_perk,0,c.perk-6,h,17,self.ink,nil,true)
         r.kills = cell(p,"kills",c.x_kills,0,c.kills-6,h,21,self.ink,"right")
         r.specials = cell(p,"specials",c.x_specials,0,c.specials-6,h,21,self.ink,"right")
+        r.kills.is_counter, r.specials.is_counter = true, true
         r.armor = p:panel({name="armor",x=c.x_armor,y=0,w=c.armor-6,h=h})
         r.art_x = math.floor((r.armor:w() - ARMOR_SIZE)/2)
         r.vest = {name="worn_armor", fails=0}

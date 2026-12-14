@@ -800,7 +800,19 @@ class CrewCardStateSafetyTests(unittest.TestCase):
             assert(card, "actual remote roster actor required")
             local gauge_y, name_y = _world_y(card._hp_bg), _world_y(card._name_text)
             local card_root, parent = card.root, crew._root
+            -- The condition event alone cannot certify the native icon. Supply
+            -- the actual slot/leaf relationship as well as the scalar relay.
+            local slot = mgr._teammate_panels[2]
+            slot._id, slot._main_player = 2, false
+            slot._panel = panel_double:panel({name="2"})
+            local native = slot._panel:bitmap({name="condition_icon"})
+            slot._condition_icon = native
             local function condition(icon, text)
+                native:set_visible(icon ~= "mugshot_normal")
+                if native:visible() then
+                    local tex, rect = tweak_data.hud_icons:get_icon_data(icon)
+                    native:set_image(tex, unpack(rect))
+                end
                 mgr:set_teammate_condition(2, icon, text)
                 local dispatched = false
                 for _, hook in ipairs(Hooks._all) do
@@ -815,6 +827,7 @@ class CrewCardStateSafetyTests(unittest.TestCase):
             rt:update(mgr, 1, 1)
             assert(crew._render_verified and card:verify())
             assert(card._state_bg:visible() and card._condition_icon:visible())
+            assert(native:alpha() == 0)
             assert(card.root == card_root and crew._root == parent)
             assert(math.abs(_world_y(card._hp_bg) - gauge_y) < .01)
             assert(math.abs(_world_y(card._name_text) - name_y) < .01)
@@ -826,6 +839,7 @@ class CrewCardStateSafetyTests(unittest.TestCase):
             rt:update(mgr, 2, 1)
             assert(crew._render_verified and card:verify())
             assert(not card._state_bg:visible() and not card._down_top:visible())
+            assert(native:alpha() == 1 and not native:visible())
             assert(math.abs(_world_y(card._hp_bg) - gauge_y) < .01)
             assert(card.root == card_root and crew._root == parent)
         ''')

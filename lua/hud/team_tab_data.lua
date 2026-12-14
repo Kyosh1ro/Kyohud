@@ -490,10 +490,9 @@ local function latency(r, peer, now)
     return r.ping
 end
 
-local function ask(id, peer, now)
-    if not heist or not now or not LuaNetworking or not LuaNetworking.SendToPeer then return end
-    local r = record(id, peer)
-    if not r.next_request or now >= r.next_request then
+local function ask(r, id, peer, now)
+    if not heist or not now then return end
+    if LuaNetworking and LuaNetworking.SendToPeer and (not r.next_request or now >= r.next_request) then
         r.next_request = now + INTERVAL
         if supported(peer) then
             seq = seq % 99999999 + 1
@@ -501,15 +500,33 @@ local function ask(id, peer, now)
             LuaNetworking:SendToPeer(id, CHANNEL, "Q:" .. r.pending)
         end
     end
-    if r.received and now - r.received <= MAX_AGE then return r.kills, r.specials, r.revives end
+    if r.received and now >= r.received and now - r.received <= MAX_AGE then return r.kills, r.specials, r.revives end
+end
+
+-- Totals and observations overlap: never add them. A stale total remains a
+-- lower bound, as do locally seen deaths (including a drop-in's first death).
+-- Keep a per-occupant floor so expiry or an older reply cannot move backwards.
+local function remote_counts(r, id, peer, now)
+    local observed = kyohud.team_tab_kills
+    if observed then
+        local k, s = observed:counts(session, heist, peer, id)
+        if k and (not r.floor_k or k > r.floor_k) then r.floor_k = k end
+        if s and (not r.floor_s or s > r.floor_s) then r.floor_s = s end
+    end
+    local k, s, v = ask(r, id, peer, now)
+    local fk, fs = r.floor_k, r.floor_s
+    return fk, fs, v, fk ~= nil and k ~= fk or nil, fs ~= nil and s ~= fs or nil
 end
 
 local function receive(payload, sender)
     if not enabled() or type(payload) ~= "string" or #payload > 44 or not integer(sender) or sender < 1 or sender > 4 then return end
     local net, stats = source()
     if not net or not heist or not LuaNetworking.SendToPeer then return end
+    local me = net:local_peer()
+    local my_id = me and integer(me:id())
+    if not my_id or my_id < 1 or my_id > 4 or my_id == sender then return end
     local peer = net:peer(sender)
-    if not peer or peer == net:local_peer() or peer:id() ~= sender then return end
+    if not peer or peer == me or peer:id() ~= sender then return end
     local now = get(Application, "time")
     if not now then return end
     local r = record(sender, peer)
@@ -526,8 +543,13 @@ local function receive(payload, sender)
     if nonce ~= r.pending then return end
     local function valid(n) return n == "-" or (#n <= 7 and n:match("^%d+$")) end
     if not valid(k) or not valid(s) or not valid(v) then return end
+    k, s = tonumber(k), tonumber(s)
+    if k and s and s > k then return end
     r.received, r.pending = now, nil
-    r.kills, r.specials, r.revives = tonumber(k), tonumber(s), tonumber(v)
+    r.kills, r.specials, r.revives = k, s, tonumber(v)
+    -- A response can arrive between the last refresh and key release.
+    if k and (not r.floor_k or k > r.floor_k) then r.floor_k = k end
+    if s and (not r.floor_s or s > r.floor_s) then r.floor_s = s end
 end
 
 if LuaNetworking and type(LuaNetworking.AddReceiveHook) == "function" then
@@ -537,6 +559,9 @@ if LuaNetworking and type(LuaNetworking.AddReceiveHook) == "function" then
 end
 
 function D:open(hud) active = hud end
+function D:forget_peer(net, peer, id)
+    if session == net and peers[id] and peers[id].peer == peer then peers[id] = nil end
+end
 function D:close(hud)
     if active ~= hud then return end
     active = nil
@@ -585,12 +610,12 @@ function D:rows(hud, report, stamp, buffer)
             local peer = not ai and id and (id == my_id and me or net:peer(id))
             local name = ai and managers.localization:text("menu_" .. rec.name) or get(peer, "name")
             if name and name ~= "" then
-                local k, s, v, skills, perk, ping
+                local k, s, v, kp, sp, skills, perk, ping
                 local r
-                if peer == me then k, s, v = counts(stats)
-                elseif peer and peer:id() == id and showing then k, s, v = ask(id, peer, now) end
+                if peer == me then k, s, v = counts(stats) end
                 if showing and peer and integer(id) and id >= 1 and id <= 4 and peer:id() == id then
                     r = record(id, peer)
+                    if peer ~= me then k, s, v, kp, sp = remote_counts(r, id, peer, now) end
                     read_build(r, peer, now)
                     skills, perk, ping = r.skills, r.perk, peer == me and 0 or latency(r, peer, now)
                 end
@@ -610,6 +635,7 @@ function D:rows(hud, report, stamp, buffer)
                 local row = buffer and buffer[slot] or {}
                 if buffer then buffer[slot] = row end
                 row.name, row.ai, row.kills, row.specials, row.revives = name, ai, k, s, v
+                row.kills_partial, row.specials_partial = kp, sp
                 row.skills, row.perk, row.ping = skills, perk, ping
                 row.armor, row.detection_risk = armor, risk
                 row.detection_maxed = risk ~= nil and risk == math.round(lerp * 100)

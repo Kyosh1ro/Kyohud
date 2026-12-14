@@ -96,9 +96,18 @@ local function same_float(actual, wanted)
     return actual == wanted or (finite(actual) and math.abs(actual - wanted) <= math.abs(wanted) * 6e-8)
 end
 
+-- Read a fresh Diesel tuple for each paint and each proof. Never use a
+-- previously rendered box in place of the live bounds, even within a tick.
+local function live_shape(p)
+    local get = p.shape
+    if get ~= nil then return get(p) end
+    return p:x(), p:y(), p:w(), p:h()
+end
+
 local function shape(p, x, y, w, h)
-    if not same_float(p:x(), x) or not same_float(p:y(), y)
-        or not same_float(p:w(), w) or not same_float(p:h(), h) then
+    local px, py, pw, ph = live_shape(p)
+    if not same_float(px, x) or not same_float(py, y)
+        or not same_float(pw, w) or not same_float(ph, h) then
         p:set_shape(x, y, w, h)
     end
 end
@@ -130,6 +139,11 @@ end
 
 local function near(a, b)
     return finite(a) and finite(b) and math.abs(a - b) <= 0.5
+end
+
+local function matches_shape(p, box)
+    local x, y, w, h = live_shape(p)
+    return near(x, box.x) and near(y, box.y) and near(w, box.w) and near(h, box.h)
 end
 
 local function color_near(a, b)
@@ -867,7 +881,7 @@ local function render_perkdeck(self)
     end
     if self._deck_exp ~= nil and rendered_from ~= nil
         and rendered_from.w == g.w and rendered_from.h == g.h
-        and body_same
+        and body_same and rendered_from.armor_known == body_exp.armor_known
         and deck_same(rendered_from.data, data, 0) then
         if self:verify_deck() == true then return true, true end
     end
@@ -1008,17 +1022,18 @@ local function render_perkdeck(self)
             ix, iy + ih - 4 * e, iw * clamp01(delayed_health or 0), 2 * e,
             DECK_RED, 0.85, delayed_health ~= nil)
 
-        local damage_active = type(damage) == "table" and damage.active == true
+        local damage_active = body_exp.armor_known and type(damage) == "table" and damage.active == true
         local damage_alpha = clamp01(type(damage) == "table" and damage.alpha or 1)
-        local thickness = 2 * e
+        -- The real armor rim includes the header offset and pixel snapping.
+        -- Never frame the card or cover the health interior with an impact.
         rect("deck_damage_top", self._deck_damage_top,
-            0, 0, w, thickness, DECK_RED, damage_alpha, damage_active)
+            ax, ay, aw, iy - ay, DECK_RED, damage_alpha, damage_active)
         rect("deck_damage_bottom", self._deck_damage_bottom,
-            0, h - thickness, w, thickness, DECK_RED, damage_alpha, damage_active)
+            ax, hp_bottom, aw, ay + ah - hp_bottom, DECK_RED, damage_alpha, damage_active)
         rect("deck_damage_left", self._deck_damage_left,
-            0, 0, thickness, h, DECK_RED, damage_alpha, damage_active)
+            ax, ay, ix - ax, ah, DECK_RED, damage_alpha, damage_active)
         rect("deck_damage_right", self._deck_damage_right,
-            w - thickness, 0, thickness, h, DECK_RED, damage_alpha, damage_active)
+            hp_right, ay, ax + aw - hp_right, ah, DECK_RED, damage_alpha, damage_active)
     end)
     if not rendered then
         self:_hide_perkdeck_prims()
@@ -1030,7 +1045,7 @@ local function render_perkdeck(self)
     self._deck_exp = exp
     self._deck_hidden = not (type(data) == "table" and data.active == true)
     self._deck_rendered = {
-        w = g.w, h = g.h,
+        w = g.w, h = g.h, armor_known = body_exp.armor_known,
         data = deck_copy(data, 0),
         body = {
             hp_x = hp_geo.x, hp_y = hp_geo.y, hp_w = hp_geo.w, hp_h = hp_geo.h,
@@ -1058,8 +1073,7 @@ local function verify_deck_expected(exp)
             end
         else
             local geo = ent.geo
-            if not (near(p:x(), geo.x) and near(p:y(), geo.y)
-                and near(p:w(), geo.w) and near(p:h(), geo.h)) then
+            if not matches_shape(p, geo) then
                 return false
             end
             if p:visible() ~= ent.visible then
@@ -1137,8 +1151,7 @@ end
 -- Lightweight readback between presentations, without remeasuring text.
 local function displayed(root, p, box)
     return box and live(p) and p:parent() == root and p:visible() and p:alpha() > 0
-        and box.w > 0 and box.h > 0 and near(p:x(), box.x) and near(p:y(), box.y)
-        and near(p:w(), box.w) and near(p:h(), box.h)
+        and box.w > 0 and box.h > 0 and matches_shape(p, box)
 end
 
 local function displayed_text(root, p, box, fitted)
@@ -1188,10 +1201,25 @@ function Card:yield_timer(clock, conflict)
     if not ok or not cleared then pcall(set_visible, self._status_text, false) end
 end
 
+-- Yield just the replaced state channels if their native counterpart cannot
+-- be qualified. Keep the card, world marker and unrelated allies untouched.
+function Card:yield_state()
+    local exp, s = self._exp, self._transient
+    if not exp then return false end
+    local icon = self._condition_icon
+    if icon:visible() ~= false then
+        icon:set_visible(false)
+        if icon:visible() ~= false then return false end
+    end
+    exp.condition_icon_visible = false
+    if s and s.clock_targets then self:yield_timer(s.clock_targets[1], false) end
+    return true
+end
+
 function Card:state_displayed(parent, s)
     local exp, root = self._exp, self.root
     local bound, res = self._condition_ic, _icon_cache[s.kind]
-    if not exp or exp.condition ~= s.kind or not bound or not res or not res.ok
+    if not exp or not exp.condition_icon_visible or exp.condition ~= s.kind or not bound or not res or not res.ok
         or bound.t ~= res.texture or bound.rx ~= res.rect[1] or bound.ry ~= res.rect[2]
         or bound.rw ~= res.rect[3] or bound.rh ~= res.rect[4]
         or root:parent() ~= parent or root:alpha() ~= 1
@@ -1234,10 +1262,10 @@ function Card:show_recharge(parent, leaf, ratio)
     shape(bar, x, y, w, h)
     set_visible(bar, true)
     local c = bar:color()
+    local bx, by, bw, bh = live_shape(bar)
     return c and color_near(c.r, RECHARGE.r) and color_near(c.g, RECHARGE.g)
         and color_near(c.b, RECHARGE.b) and bar:alpha() == 1
-        and near(bar:x(), x) and near(bar:y(), y) and bar:w() > 0 and bar:h() > 0
-        and near(bar:w(), w) and near(bar:h(), h)
+        and near(bx, x) and near(by, y) and near(bw, w) and near(bh, h) and bw > 0 and bh > 0
 end
 
 function Card:hide_recharge()
@@ -1375,7 +1403,7 @@ function Card:update(actor, t)
     local status_str = fmt_status(actor)
     local state_active = int_str ~= "" or status_str ~= ""
     local downed_decor = (actor.condition_icon == "mugshot_downed") and not_bot
-    local condition = (downed_decor or in_custody) and resolve_icon(actor.condition_icon)
+    local condition = (downed_decor or in_custody) and not actor.condition_unverified and resolve_icon(actor.condition_icon)
     local state = self._transient
     local suffix
     if state then status_str, suffix = status_caption(state, status_str, state.seconds) end
@@ -1567,6 +1595,7 @@ function Card:update(actor, t)
         expect_rect(exp, "armor_fill_geo", ar_bg_x, ar_bg_y, ar_fill_w, ar_bg_h)
         exp.armor_fill_color = store_color(ar_fill_clr)
         exp.armor_visible = armor_visible
+        exp.armor_known = armor_visible and ar_valid and finite(ar_ratio) or false
 
         local hp_tx_x = w * 0.60
         local hp_tx_w = w * 0.40
@@ -1962,18 +1991,14 @@ function Card:verify()
     local worked = pcall(function()
         local exp = self._exp
 
-        chk(near(self.root:x(), exp.root.x))
-        chk(near(self.root:y(), exp.root.y))
-        chk(near(self.root:w(), exp.root.w))
-        chk(near(self.root:h(), exp.root.h))
+        chk(matches_shape(self.root, exp.root))
         chk(self.root:visible() == true)
         chk(self.root:alpha() == 1)
 
         local bg = self._backdrop
         local bg_geo = exp.backdrop_geo
         chk(bg:parent() == self.root and bg:visible() == true)
-        chk(near(bg:x(), bg_geo.x) and near(bg:y(), bg_geo.y))
-        chk(near(bg:w(), bg_geo.w) and near(bg:h(), bg_geo.h))
+        chk(matches_shape(bg, bg_geo))
         chk(color_near(bg:alpha(), 0.65))
         local bg_color = bg:color()
         chk(bg_color ~= nil and color_near(bg_color.r, 0.02)
@@ -2001,11 +2026,9 @@ function Card:verify()
             local tw, th = measure(p)
             -- Read the actual dimensions after measuring the ink, then use
             -- that same live geometry for placement and bounds inside this proof.
-            local pw, ph = p:w(), p:h()
-            chk(near(p:x(), geo_e.x))
-            chk(near(p:y(), geo_e.y))
-            chk(near(pw, geo_e.w))
-            chk(near(ph, geo_e.h))
+            local x, y, pw, ph = live_shape(p)
+            chk(near(x, geo_e.x) and near(y, geo_e.y))
+            chk(near(pw, geo_e.w) and near(ph, geo_e.h))
             if tw then
                 chk(tw <= pw + 0.5)
                 chk(th <= ph + 0.5)
@@ -2016,10 +2039,7 @@ function Card:verify()
 
         chk_text(self._name_text, exp.name_text, exp.name_text_geo, exp.name_color)
 
-        chk(near(self._peer_dot:x(), exp.peer_dot_geo.x))
-        chk(near(self._peer_dot:y(), exp.peer_dot_geo.y))
-        chk(near(self._peer_dot:w(), exp.peer_dot_geo.w))
-        chk(near(self._peer_dot:h(), exp.peer_dot_geo.h))
+        chk(matches_shape(self._peer_dot, exp.peer_dot_geo))
         chk(self._peer_dot:visible() == exp.peer_dot_visible)
         chk(self._peer_dot:alpha() == 1)
         local pdc = safe_color(self, "_peer_dot")
@@ -2033,10 +2053,7 @@ function Card:verify()
 
         chk_text(self._rank_text, exp.rank_text, exp.rank_text_geo, exp.rank_text_color, exp.rank_text_visible)
 
-        chk(near(self._hp_bg:x(), exp.hp_bg_geo.x))
-        chk(near(self._hp_bg:y(), exp.hp_bg_geo.y))
-        chk(near(self._hp_bg:w(), exp.hp_bg_geo.w))
-        chk(near(self._hp_bg:h(), exp.hp_bg_geo.h))
+        chk(matches_shape(self._hp_bg, exp.hp_bg_geo))
         chk(self._hp_bg:visible() == true)
         local hpbgc = safe_color(self, "_hp_bg")
         if hpbgc then
@@ -2047,10 +2064,7 @@ function Card:verify()
             result = false
         end
 
-        chk(near(self._health_fill:x(), exp.health_fill_geo.x))
-        chk(near(self._health_fill:y(), exp.health_fill_geo.y))
-        chk(near(self._health_fill:w(), exp.health_fill_geo.w))
-        chk(near(self._health_fill:h(), exp.health_fill_geo.h))
+        chk(matches_shape(self._health_fill, exp.health_fill_geo))
         chk(self._health_fill:visible() == true)
         local hfc = safe_color(self, "_health_fill")
         if hfc then
@@ -2063,10 +2077,7 @@ function Card:verify()
 
         chk_text(self._health_text, exp.health_text, exp.health_text_geo, exp.health_text_color, exp.health_text_visible)
 
-        chk(near(self._ar_bg:x(), exp.ar_bg_geo.x))
-        chk(near(self._ar_bg:y(), exp.ar_bg_geo.y))
-        chk(near(self._ar_bg:w(), exp.ar_bg_geo.w))
-        chk(near(self._ar_bg:h(), exp.ar_bg_geo.h))
+        chk(matches_shape(self._ar_bg, exp.ar_bg_geo))
         chk(self._ar_bg:visible() == exp.armor_visible)
         local arbgc = safe_color(self, "_ar_bg")
         if arbgc then
@@ -2077,10 +2088,7 @@ function Card:verify()
             result = false
         end
 
-        chk(near(self._armor_fill:x(), exp.armor_fill_geo.x))
-        chk(near(self._armor_fill:y(), exp.armor_fill_geo.y))
-        chk(near(self._armor_fill:w(), exp.armor_fill_geo.w))
-        chk(near(self._armor_fill:h(), exp.armor_fill_geo.h))
+        chk(matches_shape(self._armor_fill, exp.armor_fill_geo))
         chk(self._armor_fill:visible() == exp.armor_visible)
         local afc = safe_color(self, "_armor_fill")
         if afc then
@@ -2100,10 +2108,7 @@ function Card:verify()
         chk_text(self._projectile_text, exp.projectile_text, exp.projectile_text_geo, exp.projectile_text_color, exp.armor_visible)
 
         local function chk_icon(p, geo_e, vis_e, tex_e, color_e)
-            chk(near(p:x(), geo_e.x))
-            chk(near(p:y(), geo_e.y))
-            chk(near(p:w(), geo_e.w))
-            chk(near(p:h(), geo_e.h))
+            chk(matches_shape(p, geo_e))
             chk(p:visible() == vis_e)
             chk(p:alpha() == 1)
             if color_e then
@@ -2140,10 +2145,7 @@ function Card:verify()
         local sbg_geo = exp.state_bg_geo
         chk(sbg:parent() == self.root)
         chk(sbg:visible() == exp.state_bg_visible)
-        chk(near(sbg:x(), sbg_geo.x))
-        chk(near(sbg:y(), sbg_geo.y))
-        chk(near(sbg:w(), sbg_geo.w))
-        chk(near(sbg:h(), sbg_geo.h))
+        chk(matches_shape(sbg, sbg_geo))
         chk(color_near(sbg:alpha(), 0.65))
         local sbg_color = sbg:color()
         chk(sbg_color ~= nil and color_near(sbg_color.r, 0.02)
@@ -2153,10 +2155,7 @@ function Card:verify()
         local ifl_geo = exp.interaction_fill_geo
         chk(ifl:parent() == self.root)
         chk(ifl:visible() == exp.interaction_fill_visible)
-        chk(near(ifl:x(), ifl_geo.x))
-        chk(near(ifl:y(), ifl_geo.y))
-        chk(near(ifl:w(), ifl_geo.w))
-        chk(near(ifl:h(), ifl_geo.h))
+        chk(matches_shape(ifl, ifl_geo))
         chk(color_near(ifl:alpha(), exp.interaction_fill_alpha))
         local ifl_color = ifl:color()
         chk(ifl_color ~= nil and color_near(ifl_color.r, exp.interaction_fill_color.r)
@@ -2167,10 +2166,7 @@ function Card:verify()
         local ci_geo = exp.condition_icon_geo
         chk(ci:parent() == self.root)
         chk(ci:visible() == exp.condition_icon_visible)
-        chk(near(ci:x(), ci_geo.x))
-        chk(near(ci:y(), ci_geo.y))
-        chk(near(ci:w(), ci_geo.w))
-        chk(near(ci:h(), ci_geo.h))
+        chk(matches_shape(ci, ci_geo))
         chk(color_near(ci:alpha(), exp.condition_icon_alpha))
         if exp.condition_icon_color then
             local cic = safe_color(ci)
@@ -2189,10 +2185,7 @@ function Card:verify()
         local function chk_stroke(p, geo_e, vis_e, color_e, alpha_e)
             chk(p:parent() == self.root)
             chk(p:visible() == vis_e)
-            chk(near(p:x(), geo_e.x))
-            chk(near(p:y(), geo_e.y))
-            chk(near(p:w(), geo_e.w))
-            chk(near(p:h(), geo_e.h))
+            chk(matches_shape(p, geo_e))
             chk(color_near(p:alpha(), alpha_e))
             if color_e then
                 local c = safe_color(p)

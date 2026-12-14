@@ -190,7 +190,11 @@ function RT:_residual_load()
             crew_pickup_event = {count = 0, sum = 0, max = 0},
             crew_pickup_layout = {count = 0, sum = 0, max = 0},
             crew_progress_event = {count = 0, sum = 0, max = 0},
+            team_tab_kill_event = {count = 0, sum = 0, max = 0},
             crew_progress_check = {count = 0, sum = 0, max = 0},
+            crew_progress_arrival = {count = 0, sum = 0, max = 0},
+            crew_progress_native = {count = 0, sum = 0, max = 0},
+            crew_progress_handoff = {count = 0, sum = 0, max = 0},
             crew_buff_clearance = {count = 0, sum = 0, max = 0},
             crew_recharge_event = {count = 0, sum = 0, max = 0},
             crew_state_read = {count = 0, sum = 0, max = 0},
@@ -1140,6 +1144,8 @@ function RT:_residual_finish()
             "interaction_open", "interaction_validity", "interaction_width", "interaction_release", "interaction_handoff",
             "mission_pickup_layout", "mission_pickup_event", "crew_vital_owner", "crew_pickup_event", "crew_pickup_layout",
             "crew_progress_event", "crew_progress_check", "crew_roster", "crew_snapshot",
+            "team_tab_kill_event",
+            "crew_progress_arrival", "crew_progress_native", "crew_progress_handoff",
             "crew_buff_clearance", "crew_recharge_event", "crew_state_read", "crew_clock_flash",
             "crew_transient_present", "crew_transient_throttled", "crew_transient_release",
             "suspicion_banner_layout", "challenge_popup_event", "challenge_popup_layout",
@@ -3273,8 +3279,8 @@ local function h5_child(panel, name)
     if not panel or not panel_alive(panel) then return nil end
     local cached = h5_child_index_get(panel, name)
     if cached then return cached, true end
-    local ok, child = pcall(function() return panel:child(name) end)
-    if ok and child and panel_alive(child) then
+    local status, child = safe_call(panel, "child", name)
+    if status == CALL_OK and child and panel_alive(child) then
         h5_child_index_set(panel, name, child)
         return child
     end
@@ -4810,6 +4816,19 @@ function RT:_h5_crew_coverage_signature()
     return sig
 end
 
+local function h5_yield_crew_state(card)
+    local ok, yielded = pcall(card.yield_state, card)
+    if not ok or not yielded then safe_call(card.root, "set_visible", false) end
+end
+
+local function h5_yield_unmatched_states(C)
+    if not C or not C._cards then return end
+    for pos = 1, 3 do
+        local card = C._cards[pos]
+        if card and card._transient then h5_yield_crew_state(card) end
+    end
+end
+
 -- Called only inside the position/occupant/slot and rendered-card gate.
 -- Never drive a cooldown from the active perk meter or from another slot.
 function RT:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled)
@@ -4841,9 +4860,11 @@ function RT:_h5_crew_transient(C, pos, card, native, current, shown, targets, ha
         if not handled[key] then pcall(card.hide_recharge, card) end
     end
     local state = card._transient
+    local state_icon
     if state then
         local ok, icon, clock, one, two, revive = pcall(C.state_targets, C, card, native, current, shown)
         if ok and icon then
+            state_icon = icon
             targets[#targets + 1] = icon
             if revive then targets[#targets + 1] = revive end
             if one and two then
@@ -4868,11 +4889,14 @@ function RT:_h5_crew_transient(C, pos, card, native, current, shown, targets, ha
                         and old.targets[1] == clock and not old._release_pending)
                 end
             end
+        else
+            h5_yield_crew_state(card)
         end
     end
     if stamp then
         self:_residual_record(C._update_ran_now and "crew_transient_present" or "crew_transient_throttled", stamp)
     end
+    return state_icon
 end
 
 function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
@@ -5061,6 +5085,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
 
     local teammate_panels = mgr._teammate_panels
     if type(teammate_panels) ~= "table" then
+        if c_vis then h5_yield_unmatched_states(C) end
         self:_release_all_h5()
         return certifications
     end
@@ -5348,6 +5373,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
             for pos = 1, 3 do
                 local current = rows[pos]
                 local shown = C._native_coverage and C._native_coverage[pos]
+                local pending = C._cards and C._cards[pos]
                 local s0 = sub and self:_residual_stamp() or nil
                 if current and current.valid and shown and shown.valid
                     and current.occupant_token == shown.occupant_token and current.slot == shown.slot then
@@ -5356,7 +5382,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                         and slot ~= player_slot and not seen_slots[slot] then
                         seen_slots[slot] = true
                         local has_pos = C._expected_positions and C._expected_positions[pos] == true
-                        local card = has_pos and C._cards and C._cards[pos]
+                        local card = has_pos and pending
                         if card and card.root and panel_alive(card.root) then
                             local status, visible = safe_call(card.root, "visible")
                             if status == CALL_OK and visible == true and C._render_verified == true then
@@ -5371,8 +5397,10 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                     if s0 then self:_residual_record("harmony_duplicates_validate", s0) end
                                     local s0 = sub and self:_residual_stamp() or nil
                                     local targets = h5_collect_crew_targets(entry_panel, current, shown)
+                                    local state_icon
                                     if not current.ai and (card._transient or (C._recharges and C._recharges[pos])) then
-                                        self:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled_keys)
+                                        state_icon = self:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled_keys)
+                                        pending = nil
                                     end
                                     if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
                                     if #targets > 0 then
@@ -5382,13 +5410,34 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                     else
                                         self:_h5_release_group(key)
                                     end
+                                    if state_icon then
+                                        local held = self._h5_groups and self._h5_groups[key]
+                                        local status, alpha = safe_call(state_icon, "alpha")
+                                        local owned = held and not held._release_pending and held.property == "alpha"
+                                            and nv:_held_native_alpha(held.owner, held.generation, state_icon) ~= nil
+                                        if not owned or status ~= CALL_OK or alpha ~= 0 then
+                                            local s = card._transient
+                                            if s then
+                                                self:_h5_release_group(s.clock_key)
+                                                handled_keys[s.clock_key] = nil
+                                            end
+                                            h5_yield_crew_state(card)
+                                        end
+                                    end
                                 end
                             end
                         end
                     end
                 end
+                -- A slot/peer replacement can skip the transient gate entirely
+                -- on a throttled frame, just as the old native leases return.
+                if pending and pending._transient then h5_yield_crew_state(pending) end
             end
+        else
+            h5_yield_unmatched_states(C)
         end
+    elseif c_vis then
+        h5_yield_unmatched_states(C)
     end
 
     if self._h5_groups and self._h5_groups[H5_HACKER_ACTIVE_GROUP] then
@@ -8871,7 +8920,7 @@ end
 -- H5 group. The priority guard is unchanged: it still inspects the same leaves,
 -- but a certified alpha-0 lease makes them non-blocking exactly like the local
 -- delayed/reserve/COPR groups. Any proof failure releases and fails closed.
-function RT:_sync_crew_perkdeck(mgr, t)
+function RT:_sync_crew_perkdeck(mgr, t, incoming)
     if t ~= nil and self._crew_deck_last_t == t then return end
     if t ~= nil then self._crew_deck_last_t = t end
     local C = kyohud.hud.crew
@@ -9146,7 +9195,22 @@ function RT:_sync_crew_perkdeck(mgr, t)
                         if finite(held_alpha) then native_alpha = held_alpha end
                     end
                 end
-                local damage_active = crew_deck_leaf_active(indicator_visible, indicator_alpha, indicator_held)
+                local damage_active = card._exp and card._exp.armor_known == true
+                    and crew_deck_leaf_active(indicator_visible, indicator_alpha, indicator_held)
+                if damage_active and incoming then
+                    -- Crew's pre-paint sync still sees the previous body. Use
+                    -- its already-collected incoming source too: a unit change
+                    -- may have invalidated armor before that body is repainted.
+                    -- No incoming walk for an idle/unsupported damage channel.
+                    local actor
+                    for i = 1, #incoming do
+                        if incoming[i].position == pos then actor = incoming[i]; break end
+                    end
+                    local armor = actor and actor.armor
+                    damage_active = actor and actor.slot == slot and actor.peer_id == peer_id
+                        and actor.occupant_token == shown.occupant_token and armor and armor.valid == true
+                        and finite(armor.ratio) and armor.ratio >= 0 and armor.ratio <= 1 or false
+                end
                 local damage_alpha = 1
                 local damage_until = binding and binding.damage_until or nil
                 local damage_last_alpha = binding and binding.damage_alpha or nil
