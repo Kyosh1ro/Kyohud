@@ -387,7 +387,7 @@ function A:_update_presenting()
     local phase = self._state.phase
     local client_prep = self._state.client_preparation == true
     local after = self._after_assault_active == true
-    if endless or active then
+    if endless or active or self._wave then
         self._state.presenting = true
     elseif after or self:_is_lull() then
         self._state.presenting = true
@@ -534,6 +534,7 @@ local REF_CELL_PAD = 10
 local REF_ICON_SIZE = 16
 local REF_ICON_GAP = 6
 local REF_CELL_GAP = 3
+local TEX_WAVE = "guis/textures/pd2/specialization/icons_atlas"
 local COUNTER_INTERVAL = 0.5
 local TRANSITION_DURATION = 0.15
 local AFTER_ASSAULT_WINDOW = 1.5
@@ -733,20 +734,162 @@ local function a_init_colors()
     palette("preparation",1,.68,.12,false)
     palette("sustain",1,.48,.12,false)
     palette("fade",.93,.87,.56,false)
+    palette("survived",.125,.902,.125,false)
     palette("ended",.30,.40,.49,true)
     palette("endless",1,.165,.333,true)
+end
+
+-- Only the two stock finite-wave modes. The HUD relay precedes Skirmish
+-- sync, and joining in control can restore GroupAI without a HUD start.
+local function wave_values(self, corner)
+    if corner._wave_counter and corner._wave_counter ~= 1 then return end
+    local state, job = managers.groupai:state(), managers.job
+    if not state or state ~= self._source or managers.hud ~= self._manager then return end
+    local level = job:current_level_data()
+    local mode = level and level.group_ai_state
+    if mode ~= "skirmish" and not (mode == "safehouse" and job:current_level_id() == "chill_combat") then return end
+    local total = corner._max_waves
+    if not is_finite_nonneg(total) or total < 1 or total % 1 ~= 0
+        or total ~= job:current_level_wave_count() then return end
+    local number
+    if not self._state.is_host then
+        local hud_number = corner._wave_number
+        if not is_finite_nonneg(hud_number) then return end
+        if hud_number > 0 then
+            number = hud_number
+        elseif self._event_manager == self._manager and self._event_has_number then
+            number = self._event_number
+        elseif mode == "skirmish" then
+            local synced = managers.skirmish:current_wave_number()
+            if not is_finite_nonneg(synced) then return end
+            if synced > 0 then number = synced end
+        end
+    end
+    if not number then number = state:get_assault_number() end
+    if not is_finite_nonneg(number) or number > total or number % 1 ~= 0
+        or (number == 0 and self._state.active) then return end
+    return number, total, mode
+end
+
+local function native_text(key, macros)
+    local text = managers.localization:to_upper_text(key, macros)
+    if type(text) == "string" and text:find("%S") and text ~= key and text ~= key:upper()
+        and not text:find("LOC:", 1, true) and not text:find("ERROR:", 1, true) then return text end
+end
+
+local function native_palette(color)
+    if not color then return end
+    local r, g, b = color.r, color.g, color.b
+    if not a_is_finite(r) or not a_is_finite(g) or not a_is_finite(b) then return end
+    local dark = .299*r + .587*g + .114*b < .50
+    local v = dark and 1 or .067
+    return {bg=a_color(r,g,b), r=r, g=g, b=b, ir=v, ig=v, ib=v,
+        ink=dark and COLOR_TICKER_INK_ENDLESS or COLOR_TICKER_INK_NORMAL}
+end
+
+local function collect_wave(self, corner)
+    if corner:should_display_waves() ~= true then return end
+    local number, total, mode = wave_values(self, corner)
+    if not number then return end
+    local old = self._wave
+    if old and old.corner == corner and old.source == self._source and old.number == number
+        and old.total == total and old.mode == mode and old.loc == managers.localization then return old end
+    local text = native_text("hud_assault_waves", {current = number, max = total})
+    local survived = native_text("hud_assault_survived")
+    if not text or not survived or not text:find(tostring(number),1,true)
+        or not text:find(tostring(total),1,true) then return end
+    a_init_colors()
+    return {corner=corner, source=self._source, number=number, total=total,
+        mode=mode, text=text, survived=survived, loc=managers.localization,
+        palette=native_palette(corner._assault_color), ended=native_palette(corner._assault_survived_color)}
+end
+
+-- Read the synchronized team value only; neither spawn time nor tweak
+-- increments describe the current protection on a joining client.
+local function vip_reduction(source, corner)
+    local buffs = corner._hud_panel:child("buffs_panel")
+    if not buffs or buffs:visible() ~= true or type(source._get_law1_team) ~= "function" then return end
+    local team = source:_get_law1_team()
+    local amount = team and team.damage_reduction
+    if is_finite_nonneg(amount) and amount > 0 and amount <= 1 then
+        local percent = math.floor(amount*100+.5)
+        if percent > 0 then return percent end
+    end
+end
+
+-- Phalanx is a HUD mode, not a synonym for hunt. In particular load()
+-- can publish the mode before GroupAI has restored the hunt bit.
+local function collect_vip(self, corner)
+    if corner._assault_mode ~= "phalanx" or not self._state.endless then return end
+    local color = corner._vip_assault_color
+    local ok, percent = pcall(vip_reduction, self._source, corner)
+    if not ok then percent = nil end
+    local vip = self._vip
+    if not vip or vip.corner ~= corner or vip.source ~= self._source or vip.loc ~= managers.localization
+        or vip.color ~= color then
+        local text
+        if type(managers.localization.to_upper_text) == "function" then text = native_text("hud_assault_vip") end
+        vip = {corner=corner, source=self._source, loc=managers.localization, color=color,
+            palette=native_palette(color), instruction=text or self:_banner_text("ky_hud_assault_vip"),
+            reduction=self:_banner_text("ky_hud_assault_reduction")}
+    elseif vip.percent == percent then
+        return vip
+    end
+    vip.percent = percent
+    vip.text = vip.instruction
+    if percent then vip.text = vip.text .. " /// " .. vip.reduction .. " " .. percent .. "%" end
+    return vip
+end
+
+function A:_refresh_variants()
+    local ok, corner = pcall(a_field, self._manager, "_hud_assault_corner")
+    local previous = self._vip and self._vip.text
+    local wave, vip
+    if ok and corner then
+        local valid, result = pcall(collect_wave, self, corner)
+        if valid then wave = result end
+        -- HUDManager:load may have fired between polls, before GroupAI:load.
+        -- Reconcile that early mode notification on the first dirty frame.
+        if not self._state.endless and self._source and self._native_mode == "phalanx" then
+            local read, hunt = a_read_method(self._source, "get_hunt_mode")
+            if read and hunt == true then
+                self._state.endless = true
+                self._event_has_endless = false
+                self._data_dirty = true
+                self:_update_presenting()
+            end
+        end
+        if self._state.endless then
+            a_init_colors()
+            valid, result = pcall(collect_vip, self, corner)
+            if valid then vip = result end
+        end
+    end
+    local moved = (vip ~= nil) ~= (self._vip ~= nil)
+    if wave ~= self._wave or vip ~= self._vip then
+        self._vip = vip
+        self._wave = wave
+        self._data_dirty = true
+        self:_update_presenting()
+    end
+    if moved and vip then self._title_x = 0 end
+    return moved, vip and previous ~= vip.text
 end
 
 function A:_banner_palette()
     a_init_colors()
     local key = self:_resolve_label_key()
+    if self._vip and self._vip.palette then return self._vip.palette end
     if self._state.endless == true then return COLOR_STAGE_PALETTES.endless end
     if key == "ky_hud_assault_after" or key == "ky_hud_assault_lull" then
+        if self._wave and (self:_is_lull() or self._after_assault_active) then
+            return self._wave.ended or COLOR_STAGE_PALETTES.survived
+        end
         return COLOR_STAGE_PALETTES.ended
     elseif key == "ky_hud_assault_preparation" then return COLOR_STAGE_PALETTES.preparation
     elseif key == "ky_hud_assault_sustain" then return COLOR_STAGE_PALETTES.sustain
     elseif key == "ky_hud_assault_fade" then return COLOR_STAGE_PALETTES.fade end
-    return COLOR_STAGE_PALETTES.normal
+    return self._wave and self._wave.palette or COLOR_STAGE_PALETTES.normal
 end
 
 local function a_get_runtime_root()
@@ -781,6 +924,10 @@ function A:_compute_layout(parent_w, parent_h)
     -- Keep Alerts' reservation unchanged. Assault owns two distinct regions:
     -- scrolling main title on the left, stationary state next to the logo.
     local es = geom.es
+    if self._vip then
+        geom.root_y = math.max(geom.root_y, 38 + REF_GAP * es)
+        if geom.root_y + geom.root_h > parent_h then return nil end
+    end
     geom.title = { x = 8 * es, y = 0, w = 174 * es, h = geom.ticker.h }
     geom.ticker = { x = 190 * es, y = 0, w = 142 * es, h = geom.ticker.h }
     return geom
@@ -835,6 +982,8 @@ local STATUS_FALLBACKS = {
     ky_hud_assault_lull = "LULL",
     ky_hud_assault_title = "POLICE ASSAULT",
     ky_hud_assault_active_title = "POLICE ASSAULT IN PROGRESS",
+    ky_hud_assault_vip = "ELIMINATE THE VIP",
+    ky_hud_assault_reduction = "POLICE DAMAGE REDUCTION:",
     ky_hud_assault_idle_title = "ASSAULT ENDED",
     ky_hud_assault_endless = "ENDLESS",
     ky_hud_assault_preparation = "PREPARATION",
@@ -848,6 +997,9 @@ local STATUS_FALLBACKS = {
 function A:_resolve_label_key()
     if self._state.endless == true then
         return "ky_hud_assault_endless"
+    elseif self._wave and not self._state.active and self._state.phase ~= "anticipation"
+        and not self._state.client_preparation and not self._after_assault_active then
+        return "ky_hud_assault_lull"
     elseif self:_is_lull() and not self._after_assault_active then
         return "ky_hud_assault_lull"
     elseif self._after_assault_active == true then
@@ -1150,6 +1302,48 @@ function A:_cell_width(text_w)
     return text_w + pad + icon + gap
 end
 
+local function fit_cell(p, x, y, w, h)
+    local ox, oy, ow, oh = a_read_shape(p)
+    if not ox or math.abs(ox-x)>.001 or math.abs(oy-y)>.001 or math.abs(ow-w)>.001 or math.abs(oh-h)>.001 then
+        a_safe_call(p, "set_shape", x, y, w, h)
+    end
+end
+
+local function wave_cell(self, right)
+    local wave, root, g = self._wave, self._root_panel, self._layout_cache
+    if not wave then
+        if a_panel_alive(self._wave_text) then self._wave_text:set_visible(false) end
+        if a_panel_alive(self._wave_bg) then self._wave_bg:set_visible(false) end
+        if a_panel_alive(self._wave_icon) then self._wave_icon:set_visible(false) end
+        return
+    end
+    if not a_texture_available(TEX_WAVE) then return end
+    a_init_colors()
+    if not a_panel_alive(self._wave_text) then
+        self._wave_text = root:text({name="kyohud_wave_number", font=self:_get_font(),
+            text=wave.text, font_size=g.counter_font, color=COLOR_COUNTER_INK, layer=2,
+            align="left", vertical="center", wrap=false, word_wrap=false})
+    end
+    if not a_panel_alive(self._wave_bg) then
+        self._wave_bg = root:rect({name="kyohud_wave_bg", layer=1, color=COLOR_CELL_BG})
+    end
+    if not a_panel_alive(self._wave_icon) then
+        self._wave_icon = root:bitmap({name="kyohud_wave_icon", layer=2, texture=TEX_WAVE,
+            texture_rect={192,64,64,64}, color=COLOR_TICKER_INK_ENDLESS})
+    end
+    local text, icon, bg = self._wave_text, self._wave_icon, self._wave_bg
+    if text:text() ~= wave.text then text:set_text(wave.text) end
+    if text:font_size() ~= g.counter_font then text:set_font_size(g.counter_font) end
+    if not a_texture_matches(icon:texture_name(), TEX_WAVE) then icon:set_image(TEX_WAVE,192,64,64,64) end
+    local tw = self:_measure_text_w(text)
+    local w = self:_cell_width(tw)
+    local x, y, h = right - g.cell_gap - w, g.counter_y, g.counter_h
+    fit_cell(bg,x,y,w,h)
+    fit_cell(icon,x+g.cell_pad,y+math.floor((h-g.icon_size)/2),g.icon_size,g.icon_size)
+    fit_cell(text,x+g.cell_pad+g.icon_size+g.icon_gap,y,tw,h)
+    return true
+end
+
 function A:_position_counters()
     if not self._layout_cache then return end
     local layout = self._layout_cache
@@ -1167,12 +1361,16 @@ function A:_position_counters()
 
     local c_x = rw - c_cw
     local h_x = c_x - cg - h_cw
+    if self._wave or self._wave_text or self._wave_icon or self._wave_bg then
+        local ok, ready = pcall(wave_cell, self, h_x)
+        self._wave_ready = ok and ready == true
+    end
 
     if self._converted_bg and a_panel_alive(self._converted_bg) then
-        a_safe_call(self._converted_bg, "set_shape", c_x, cy, c_cw, ch)
+        fit_cell(self._converted_bg, c_x, cy, c_cw, ch)
     end
     if self._hostages_bg and a_panel_alive(self._hostages_bg) then
-        a_safe_call(self._hostages_bg, "set_shape", h_x, cy, h_cw, ch)
+        fit_cell(self._hostages_bg, h_x, cy, h_cw, ch)
     end
 
     local text_y = cy
@@ -1180,21 +1378,21 @@ function A:_position_counters()
 
     if self._converted_prim and a_panel_alive(self._converted_prim) then
         local tx = c_x + pad + isz + igap
-        a_safe_call(self._converted_prim, "set_shape", tx, text_y, c_tw, text_h)
+        fit_cell(self._converted_prim, tx, text_y, c_tw, text_h)
     end
     if self._hostages_prim and a_panel_alive(self._hostages_prim) then
         local tx = h_x + pad + isz + igap
-        a_safe_call(self._hostages_prim, "set_shape", tx, text_y, h_tw, text_h)
+        fit_cell(self._hostages_prim, tx, text_y, h_tw, text_h)
     end
 
     local icon_y = cy + math.floor((ch - isz) / 2)
     if icon_y < cy then icon_y = cy end
 
     if self._converted_icon and a_panel_alive(self._converted_icon) then
-        a_safe_call(self._converted_icon, "set_shape", c_x + pad, icon_y, isz, isz)
+        fit_cell(self._converted_icon, c_x + pad, icon_y, isz, isz)
     end
     if self._hostages_icon and a_panel_alive(self._hostages_icon) then
-        a_safe_call(self._hostages_icon, "set_shape", h_x + pad, icon_y, isz, isz)
+        fit_cell(self._hostages_icon, h_x + pad, icon_y, isz, isz)
     end
 end
 
@@ -1277,7 +1475,7 @@ function A:_ensure_converted_icon()
     end
 end
 
-function A:_ensure_primitives()
+function A:_ensure_primitives(sync_pending)
     self:_quality_mark_full()
     self:_ensure_bg_rect()
     self:_ensure_ticker_panel()
@@ -1289,8 +1487,12 @@ function A:_ensure_primitives()
     self:_ensure_converted_bg()
     self:_ensure_hostages_icon()
     self:_ensure_converted_icon()
-    self:_position_counters()
-    self:_sync_title()
+    -- Poll/settings immediately sync the data. Publish both regions once,
+    -- after the new text is known; mount still needs the initial layout.
+    if not sync_pending then
+        self:_position_counters()
+        self:_sync_title()
+    end
 end
 
 function A:_sync_bg_rect()
@@ -1666,43 +1868,35 @@ end
 function A:_sync_hostages_text()
     if not self._hostages_prim or not a_panel_alive(self._hostages_prim) then return end
     local new_text = self:_resolve_hostages_text()
-    local changed = false
     if new_text ~= self._cached_hostages_text then
         a_safe_call(self._hostages_prim, "set_text", new_text)
         local ok_r, r = pcall(function() return self._hostages_prim:text() end)
         if ok_r and r == new_text then
             self._cached_hostages_text = new_text
-            changed = true
         end
     else
         local ok_a, actual = pcall(function() return self._hostages_prim:text() end)
         if ok_a and type(actual) == "string" and actual ~= new_text then
             a_safe_call(self._hostages_prim, "set_text", new_text)
-            changed = true
         end
     end
-    if changed then self:_position_counters() end
 end
 
 function A:_sync_converted_text()
     if not self._converted_prim or not a_panel_alive(self._converted_prim) then return end
     local new_text = self:_resolve_converted_text()
-    local changed = false
     if new_text ~= self._cached_converted_text then
         a_safe_call(self._converted_prim, "set_text", new_text)
         local ok_r, r = pcall(function() return self._converted_prim:text() end)
         if ok_r and r == new_text then
             self._cached_converted_text = new_text
-            changed = true
         end
     else
         local ok_a, actual = pcall(function() return self._converted_prim:text() end)
         if ok_a and type(actual) == "string" and actual ~= new_text then
             a_safe_call(self._converted_prim, "set_text", new_text)
-            changed = true
         end
     end
-    if changed then self:_position_counters() end
 end
 
 function A:_sync_text_colors()
@@ -1763,44 +1957,54 @@ function A:_sync_primitives()
     self:_sync_icon_states()
 end
 
+-- One protected reader, not one capturing closure per leaf and sync.
+local function same_style(p, color, layer)
+    local r,g,b,alpha = a_color_values(p)
+    return a_is_finite(r) and a_is_finite(g) and a_is_finite(b) and a_is_finite(alpha)
+        and math.abs(r-color.r)<.001 and math.abs(g-color.g)<.001
+        and math.abs(b-color.b)<.001 and math.abs(alpha-color.a)<.001
+        and p:layer()==layer and p:visible()==true
+end
+
+local function restore_style(p, color, layer)
+    if not a_panel_alive(p) then return end
+    local ok, same = pcall(same_style, p, color, layer)
+    if not ok or not same then
+        a_safe_call(p,"set_color",color)
+        a_safe_call(p,"set_alpha",color.a)
+        a_safe_call(p,"set_layer",layer)
+        a_safe_call(p,"set_visible",true)
+    end
+end
+
 function A:_sync_icon_states()
     a_init_colors()
-    local function restore_style(p, color, layer)
-        if not p or not a_panel_alive(p) then return end
-        local r,g,b,alpha = a_read_color(p)
-        local ok, same = pcall(function()
-            return r and math.abs(r-color.r)<.001 and math.abs(g-color.g)<.001
-                and math.abs(b-color.b)<.001 and math.abs(alpha-color.a)<.001
-                and p:layer()==layer and p:visible()==true
-        end)
-        if not ok or not same then
-            a_safe_call(p,"set_color",color)
-            a_safe_call(p,"set_alpha",color.a)
-            a_safe_call(p,"set_layer",layer)
-            a_safe_call(p,"set_visible",true)
-        end
-    end
     restore_style(self._hostages_bg,COLOR_CELL_BG,1)
     restore_style(self._converted_bg,COLOR_CELL_BG,1)
     restore_style(self._hostages_icon,COLOR_TICKER_INK_ENDLESS,2)
     restore_style(self._converted_icon,COLOR_TICKER_INK_ENDLESS,2)
+    if self._wave then
+        restore_style(self._wave_text,COLOR_COUNTER_INK,2)
+        restore_style(self._wave_bg,COLOR_CELL_BG,1)
+        restore_style(self._wave_icon,COLOR_TICKER_INK_ENDLESS,2)
+    end
     restore_style(self._glyph_prim,COLOR_TICKER_INK_ENDLESS,1)
     if self._hostages_icon and a_panel_alive(self._hostages_icon) then
-        local ok_v, v = pcall(function() return self._hostages_icon:visible() end)
+        local ok_v, v = a_read_method(self._hostages_icon, "visible")
         if ok_v and v ~= true then
             a_safe_call(self._hostages_icon, "set_visible", true)
         end
-        local ok_tex, tex = pcall(function() return self._hostages_icon:texture_name() end)
+        local ok_tex, tex = a_read_method(self._hostages_icon, "texture_name")
         if ok_tex and not a_texture_matches(tex, TEX_HOSTAGE) then
             a_safe_call(self._hostages_icon, "set_image", TEX_HOSTAGE)
         end
     end
     if self._converted_icon and a_panel_alive(self._converted_icon) then
-        local ok_v, v = pcall(function() return self._converted_icon:visible() end)
+        local ok_v, v = a_read_method(self._converted_icon, "visible")
         if ok_v and v ~= true then
             a_safe_call(self._converted_icon, "set_visible", true)
         end
-        local ok_tex, tex = pcall(function() return self._converted_icon:texture_name() end)
+        local ok_tex, tex = a_read_method(self._converted_icon, "texture_name")
         if ok_tex and not a_texture_matches(tex, TEX_CONVERTED) then
             a_safe_call(self._converted_icon, "set_image", TEX_CONVERTED)
         end
@@ -1810,13 +2014,13 @@ function A:_sync_icon_states()
             TEX_CONVERTED_RECT[2],TEX_CONVERTED_RECT[3],TEX_CONVERTED_RECT[4])
     end
     if self._hostages_bg and a_panel_alive(self._hostages_bg) then
-        local ok_v, v = pcall(function() return self._hostages_bg:visible() end)
+        local ok_v, v = a_read_method(self._hostages_bg, "visible")
         if ok_v and v ~= true then
             a_safe_call(self._hostages_bg, "set_visible", true)
         end
     end
     if self._converted_bg and a_panel_alive(self._converted_bg) then
-        local ok_v, v = pcall(function() return self._converted_bg:visible() end)
+        local ok_v, v = a_read_method(self._converted_bg, "visible")
         if ok_v and v ~= true then
             a_safe_call(self._converted_bg, "set_visible", true)
         end
@@ -1869,9 +2073,10 @@ function A:_refresh_counters()
     end
     local ok_hunt, hunt = pcall(function() return state:get_hunt_mode() end)
     if ok_hunt then
-        if not (same_source_event and self._event_has_endless) then
-            self._state.endless = hunt == true
-        end
+        -- A HUD load may have preceded the GroupAI load. Its sampled bit
+        -- cannot pin hunt after a drop-in or after a later mission event.
+        self._state.endless = hunt == true
+        self._event_has_endless = false
     end
     local is_server = false
     local net_decided = false
@@ -3145,12 +3350,24 @@ local function resolve_targets(self, held)
     if not belongs(num, hb) then return end
     local hostage_bg_leaves = frame_leaves(hb, held and held.hostage_bg_leaves)
     if not hostage_bg_leaves then return end
+    local wave_panel, wave_box, wave_icon, wave_num, wave_frame
+    if self._wave then
+        wave_panel = hp:child("wave_panel")
+        if not belongs(wave_panel, hp) or wave_panel:visible() ~= true or wave_panel:alpha() ~= 1 then return end
+        wave_box = corner._wave_bg_box
+        wave_icon = wave_panel:child("waves_icon")
+        if not belongs(wave_box, wave_panel) or not belongs(wave_icon, wave_panel) then return end
+        wave_num = wave_box:child("num_waves")
+        if not belongs(wave_num, wave_box) then return end
+        wave_frame = frame_leaves(wave_box, held and held.wave_frame)
+        if not wave_frame then return end
+    end
     if tp == nil then
         if self._state.active == true then return nil end
         if self._state.endless == true then return nil end
         local host_anticipation = (self._state.is_host == true and self._state.phase == "anticipation")
         local client_prep_known = (self._state.client_preparation == true)
-        if not host_anticipation and not client_prep_known then return nil end
+        if not host_anticipation and not client_prep_known and not self._wave then return nil end
         local ca = corner._assault
         if ca ~= nil and ca ~= false then return nil end
     end
@@ -3158,7 +3375,9 @@ local function resolve_targets(self, held)
     if held and held.corner == corner and held.hud_panel == hp and held.text_panel == tp
         and held.text_panel_absent == (tp == nil) and held.bg_leaves == bg_leaves
         and held.assault_icon == icon and held.hostage_icon == hi and held.hostage_bg == hb
-        and held.hostage_bg_leaves == hostage_bg_leaves and held.num == num then
+        and held.hostage_bg_leaves == hostage_bg_leaves and held.num == num
+        and held.wave_panel == wave_panel and held.wave_box == wave_box and held.wave_frame == wave_frame
+        and held.wave_icon == wave_icon and held.wave_num == wave_num then
         return held
     end
     return {
@@ -3171,6 +3390,8 @@ local function resolve_targets(self, held)
         hostage_icon = hi,
         hostage_bg = hb,
         hostage_bg_leaves = hostage_bg_leaves,
+        wave_panel = wave_panel, wave_box = wave_box, wave_frame = wave_frame,
+        wave_icon = wave_icon, wave_num = wave_num,
         num = num,
     }
 end
@@ -3184,15 +3405,41 @@ end
 
 local fallback_panels = {"point_of_no_return_panel", "buffs_panel"}
 local function read_child(panel, name) return panel:child(name) end
-local function group_state() return managers.groupai:state() end
+-- The blue shield is NOT leased. Reserve the stock top strip and only
+-- coexist with the exact native rectangle in the same HUD coordinate space.
+local function vip_covered(self, corner, hp, buffs)
+    local vip = self._vip
+    if not vip or vip.corner ~= corner or vip.loc ~= managers.localization or not self._state.endless
+        or not self._source or vip.source ~= self._source or managers.hud ~= self._manager
+        or managers.groupai:state() ~= self._source or self._source:get_hunt_mode() ~= true
+        or not a_texture_matches(self._glyph_prim:texture_name(), TEX_PADLOCK) then return false end
+    local captain = hp:child("captain_panel")
+    if captain and captain:visible() ~= false then return false end
+    if not buffs then return not vip.percent end
+    local box = corner._vip_bg_box
+    if not belongs(buffs, hp) or not belongs(box, buffs) or not belongs(self._parent_panel, hp)
+        or box:visible() ~= true or buffs:alpha() ~= 1 or box:alpha() ~= 1 then return false end
+    local icon = box:child("vip_icon")
+    return belongs(icon, box) and icon:visible() == true and icon:alpha() == 1
+        and a_texture_matches(icon:texture_name(), "guis/textures/pd2/hud_buff_shield")
+        and icon:y() == 0 and icon:h() == 38 and box:y() == 0 and box:h() == 38
+        and buffs:y() == 0 and buffs:h() == 38 and self._parent_panel:y()+self._root_panel:y() > 38
+end
 
 function A:_should_fallback_native()
     if not self._manager then return true, "disabled" end
     local ok_corner, corner = pcall(a_field, self._manager, "_hud_assault_corner")
     if not ok_corner or not corner then return true, "not_present" end
     local ok_waves, waves = a_read_method(corner, "should_display_waves")
-    if not ok_waves then return true, "should_display_waves" end
-    if waves == true then return true, "should_display_waves" end
+    if not ok_waves or type(waves) ~= "boolean" or waves ~= (self._wave ~= nil) then
+        return true, "should_display_waves"
+    end
+    if waves then
+        local wave = self._wave
+        local ok, number, total, mode = pcall(wave_values, self, corner)
+        if not ok or corner ~= wave.corner or wave.source ~= self._source or wave.loc ~= managers.localization
+            or number ~= wave.number or total ~= wave.total or mode ~= wave.mode then return true, "wave_source" end
+    end
     local ok_pnr, pnr = pcall(a_field, corner, "_point_of_no_return")
     if ok_pnr and pnr == true then return true, "pnr" end
     local ok_cas, cas = pcall(a_field, corner, "_casing")
@@ -3216,6 +3463,7 @@ function A:_should_fallback_native()
         end
     end
     local ok_hp, hp = pcall(a_field, corner, "_hud_panel")
+    local buffs
     if ok_hp and hp and a_panel_alive(hp) then
         for _, name in ipairs(fallback_panels) do
             local ok_p, pnl = pcall(read_child, hp, name)
@@ -3223,17 +3471,19 @@ function A:_should_fallback_native()
             if pnl and a_panel_alive(pnl) then
                 local ok_v, v = a_read_method(pnl, "visible")
                 if not ok_v then return true, "alerts_blocking" end
-                if v == true then return true, "buffs" end
+                if v == true then
+                    if name ~= "buffs_panel" or not self._vip then return true, "buffs" end
+                    buffs = pnl
+                end
             end
         end
     end
     local ok_am, am = pcall(a_field, corner, "_assault_mode")
-    if ok_am and am == "phalanx" then
-        local ok_state, state = pcall(group_state)
-        if not ok_state or not state then return true, "phalanx" end
-        local ok_hunt, hunt = a_read_method(state, "get_hunt_mode")
-        if not ok_hunt then return true, "phalanx" end
-        if hunt ~= true then return true, "phalanx" end
+    if not ok_am or (am ~= nil and am ~= "normal" and am ~= "phalanx") then return true, "mode" end
+    if am == "phalanx" or self._vip then
+        if am ~= "phalanx" or not self._vip then return true, "phalanx" end
+        local ok, covered = pcall(vip_covered, self, corner, hp, buffs)
+        if not ok or not covered then return true, "phalanx" end
     end
     if self._bai_advanced_active == true then
         local gt = self._assault_state_diag_bai_getter_type
@@ -3250,9 +3500,10 @@ end
 -- changed by another HUD; never read the obsolete handles as current ones.
 local function still_target(targets, obj)
     if obj == targets.text_panel or obj == targets.assault_icon or obj == targets.hostage_icon
-        or obj == targets.num then return true end
+        or obj == targets.num or obj == targets.wave_num or obj == targets.wave_icon then return true end
     for i = 1, 5 do
-        if obj == targets.bg_leaves[i] or obj == targets.hostage_bg_leaves[i] then return true end
+        if obj == targets.bg_leaves[i] or obj == targets.hostage_bg_leaves[i]
+            or (targets.wave_frame and obj == targets.wave_frame[i]) then return true end
     end
     return false
 end
@@ -3310,6 +3561,11 @@ function A:_try_acquire_native_residual_body()
     end
     for _, leaf in ipairs(targets.hostage_bg_leaves) do
         visible_objs[#visible_objs + 1] = leaf
+    end
+    if targets.wave_frame then
+        visible_objs[#visible_objs + 1] = targets.wave_icon
+        visible_objs[#visible_objs + 1] = targets.wave_num
+        for _, leaf in ipairs(targets.wave_frame) do visible_objs[#visible_objs + 1] = leaf end
     end
     for _, obj in ipairs(visible_objs) do
         nv._whitelist[obj] = nv._whitelist[obj] or {}
@@ -3373,31 +3629,12 @@ function A:_release_native()
     if pending then
         return false
     end
-    local targets = self._native_targets
-    if targets then
-        local visible_objs = {
-            targets.assault_icon,
-            targets.hostage_icon,
-            targets.num,
-        }
-        for _, leaf in ipairs(targets.bg_leaves) do
-            visible_objs[#visible_objs + 1] = leaf
-        end
-        for _, leaf in ipairs(targets.hostage_bg_leaves) do
-            visible_objs[#visible_objs + 1] = leaf
-        end
-        for _, obj in ipairs(visible_objs) do
-            if nv._whitelist[obj] then
-                nv._whitelist[obj].visible = nil
-                if not next(nv._whitelist[obj]) then
-                    nv._whitelist[obj] = nil
-                end
-            end
-        end
-        if targets.text_panel and nv._whitelist[targets.text_panel] then
-            nv._whitelist[targets.text_panel].alpha = nil
-            if not next(nv._whitelist[targets.text_panel]) then
-                nv._whitelist[targets.text_panel] = nil
+    if self._native_requests then
+        for _, req in ipairs(self._native_requests) do
+            local props = nv._whitelist[req.id]
+            if props then
+                props[req.property] = nil
+                if not next(props) then nv._whitelist[req.id] = nil end
             end
         end
     end
@@ -3483,6 +3720,7 @@ function A:_take_initial_snapshot()
         end
         self._snapshot_taken = true
     end
+    self:_refresh_variants()
 end
 
 function A:mount(manager)
@@ -3548,6 +3786,7 @@ function A:mount(manager)
         return
     end
     self._root_panel = root
+    self._wave_bg, self._wave_icon, self._wave_text = nil, nil, nil
     self._title_panel, self._title_a, self._title_b, self._title_divider = nil, nil, nil, nil
     self._parent_panel = parent
     self._mounted = true
@@ -3559,6 +3798,9 @@ function A:mount(manager)
 end
 
 function A:unmount()
+    self._vip_buff_dirty = nil
+    self._wave, self._vip, self._wave_ready = nil, nil, nil
+    self._wave_text, self._wave_bg, self._wave_icon = nil, nil, nil
     self:_quality_reset()
     local released = self:_release_native()
     if released then
@@ -3638,9 +3880,10 @@ function A:refresh_settings(manager)
             self:mount(manager)
             return
         end
+        self:_refresh_variants()
         self:_update_layout()
         self._render_failed = false
-        self:_ensure_primitives()
+        self:_ensure_primitives(true)
         self:_sync_primitives()
         if not self:_verify_render() then
             self._render_failed = true
@@ -3708,13 +3951,40 @@ function A:update(manager, t, dt)
     if do_refresh then
         self:_refresh_bai_bridge()
         self:_refresh_counters()
+    end
+    local moved, caption
+    if do_refresh or self._data_dirty or self._vip_buff_dirty then
+        self._vip_buff_dirty = nil
+        moved, caption = self:_refresh_variants()
+    end
+    if do_refresh then
         self:_update_layout()
-        self:_ensure_primitives()
+        self:_ensure_primitives(true)
+    elseif moved then
+        -- Only the vertical clearance changes. Keep both text lanes and
+        -- the measured counters; don't publish the pre-event title first.
+        local g = self._layout_cache
+        if g then
+            local y = self._vip and math.max(REF_TOP*g.es, 38 + REF_GAP*g.es) or REF_TOP*g.es
+            local ok, height = a_read_method(self._parent_panel, "h")
+            if ok and a_is_finite(height) and y+g.root_h <= height then
+                g.root_y = y
+                fit_cell(self._root_panel, g.root_x, y, g.root_w, g.root_h)
+            else
+                self._layout_cache = nil
+            end
+        end
     end
     self:_update_banner_alternation(dt)
     if do_refresh or self._data_dirty then
         self:_sync_primitives()
+        -- No native crop getter. Renew only at the bounded source poll.
+        if do_refresh and self._wave and self._wave_ready then
+            self._wave_ready = a_safe_call(self._wave_icon,"set_texture_rect",192,64,64,64) == a_call_ok
+        end
         self._data_dirty = false
+    elseif caption then
+        self:_sync_vip_caption()
     end
     local sync_ok = self:_sync_native_visibility(t)
     if not sync_ok then
@@ -3723,7 +3993,7 @@ function A:update(manager, t, dt)
                 self._last_counter_time = t
                 self._render_failed = false
                 self:_update_layout()
-                self:_ensure_primitives()
+                self:_ensure_primitives(true)
                 self:_sync_primitives()
                 a_safe_call(self._root_panel, "set_visible", true)
                 if not self:_verify_render_frame(t, false) then
@@ -3757,6 +4027,7 @@ function A:on_heist_start(manager)
     self:_quality_reset()
     self._lull_source, self._lull_manager = nil, nil
     self._heist_manager_id = mgr
+    self._native_mode = nil
     if self._mounted or self._root_panel then
         self:unmount()
     end
@@ -3834,8 +4105,10 @@ function A:_resolve_banner_difficulty()
 end
 
 function A:_resolve_title_text()
+    if self._vip then return self._vip.text end
     local key = "ky_hud_assault_title"
     if self:_is_lull() or self._after_assault_active then
+        if self._wave then return self._wave.survived end
         key = "ky_hud_assault_idle_title"
     elseif self._state.active == true or self._state.endless == true then
         key = "ky_hud_assault_active_title"
@@ -3864,6 +4137,26 @@ function A:_sync_banner_regions()
     self._ticker_x_b = (self._ticker_measured_w or 0)+self._ticker_gap
     a_safe_call(self._ticker_b,"set_x",self._ticker_x_b)
     return true
+end
+
+-- A percentage notification does not change the state lane, counters or
+-- palette. Fit one run if possible, otherwise use normal repeated tiling.
+-- Both paths still go through full readback before keeping the native lease.
+function A:_sync_vip_caption()
+    self:_quality_mark_full()
+    local g, p, q = self._layout_cache, self._title_a, self._title_b
+    if not g or not a_panel_alive(p) or not a_panel_alive(q) then return end
+    local base = self._vip.text
+    local text = base .. " /// "
+    a_safe_call(p, "set_text", text)
+    local ok, _, _, w = a_read_text_rect(p)
+    if not ok or not a_is_finite(w) or w < g.title.w then return self:_sync_title() end
+    a_safe_call(q, "set_text", text)
+    self._title_run_base, self._title_run_text = base, text
+    self._title_w, self._title_cycle = w, w
+    self._title_x = -((-(self._title_x or 0)) % w)
+    fit_cell(p, self._title_x, 0, w, g.title.h)
+    fit_cell(q, self._title_x+w, 0, w, g.title.h)
 end
 
 function A:_sync_title()
@@ -3961,7 +4254,35 @@ local function title_shape(p,parent,x,y,w,h,layer)
         and p:layer()==layer
 end
 
+local function wave_ink(p, expected)
+    local r, green, b, alpha = a_color_values(p)
+    return r and math.abs(r-expected.r)<=.01 and math.abs(green-expected.g)<=.01
+        and math.abs(b-expected.b)<=.01 and math.abs(alpha-expected.a)<=.02
+end
+
+local function verify_wave(self, g)
+    local text, icon, bg = self._wave_text, self._wave_icon, self._wave_bg
+    if not self._wave then
+        return (not a_panel_alive(text) or text:visible()==false)
+            and (not a_panel_alive(icon) or icon:visible()==false)
+            and (not a_panel_alive(bg) or bg:visible()==false)
+    end
+    if not self._wave_ready or not a_panel_alive(text) or not a_panel_alive(self._hostages_bg) then return false end
+    local _,_,tw,th = text:text_rect()
+    local h, y, size = g.counter_h, g.counter_y, g.icon_size
+    if not a_is_finite(tw) or not a_is_finite(th) or tw<=0 or th<=0 or th>h+.5 then return false end
+    local w = self:_cell_width(tw)
+    local x = self._hostages_bg:x()-g.cell_gap-w
+    local root = self._root_panel
+    return x>=0 and x+w<=g.root_w and text:text()==self._wave.text and text:font_size()==g.counter_font
+        and title_shape(bg,root,x,y,w,h,1) and wave_ink(bg,COLOR_CELL_BG)
+        and title_shape(text,root,x+g.cell_pad+size+g.icon_gap,y,tw,h,2) and wave_ink(text,COLOR_COUNTER_INK)
+        and title_shape(icon,root,x+g.cell_pad,y+math.floor((h-size)/2),size,size,2)
+        and wave_ink(icon,COLOR_TICKER_INK_ENDLESS) and a_texture_matches(icon:texture_name(),TEX_WAVE)
+end
+
 local function verify_title(self, g)
+    if (self._wave or self._wave_text) and not verify_wave(self, g) then return false end
     local t = g.title
     -- Text and divider opacity are checked with their ink below.
     if not title_shape(self._title_panel,self._root_panel,t.x,t.y,t.w,t.h,1)
@@ -4017,6 +4338,7 @@ if RequiredScript == REQUIRED_CONTEXT then
         local ok_cas, cas = pcall(function() return corner._casing end)
         if not ok_pnr or not ok_cas or pnr or cas then return end
         S.active = true
+        if S.phase == "anticipation" then S.phase = nil end
         S.number = assault_number
         S.client_preparation = false
         A._event_manager = self
@@ -4102,6 +4424,10 @@ if RequiredScript == REQUIRED_CONTEXT then
         end
     end
 
+    local function cb_vip_buff(self, name)
+        if name == "vip" and self == A._manager and A._mounted then A._vip_buff_dirty = true end
+    end
+
     local function cb_set_control(self, data)
         if type(data) ~= "table" then return end
         local ok_h, h = pcall(function() return data.nr_hostages end)
@@ -4132,6 +4458,7 @@ if RequiredScript == REQUIRED_CONTEXT then
     safe_hook(HUDManager, "sync_end_assault", "KyohHUD_Assault_SyncEnd", cb_sync_end)
     safe_hook(HUDManager, "sync_assault_number", "KyohHUD_Assault_SyncNumber", cb_sync_number)
     safe_hook(HUDManager, "sync_set_assault_mode", "KyohHUD_Assault_SyncMode", cb_sync_mode)
+    safe_hook(HUDManager, "set_buff_enabled", "KyohHUD_Assault_VIPBuff", cb_vip_buff)
     safe_hook(HUDManager, "set_control_info", "KyohHUD_Assault_SetControlInfo", cb_set_control)
     safe_hook(HUDManager, "sync_start_anticipation_music", "KyohHUD_Assault_SyncAnticipation", cb_sync_anticipation_music)
 end

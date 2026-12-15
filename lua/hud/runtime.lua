@@ -160,6 +160,10 @@ function RT:_residual_load()
             assault_verify_light = {count = 0, sum = 0, max = 0},
             assault_native = {count = 0, sum = 0, max = 0},
             assault_animation = {count = 0, sum = 0, max = 0},
+            assault_wave = {count = 0, sum = 0, max = 0},
+            assault_vip = {count = 0, sum = 0, max = 0},
+            assault_variant_transition = {count = 0, sum = 0, max = 0},
+            assault_variant_throttled = {count = 0, sum = 0, max = 0},
             player = {count = 0, sum = 0, max = 0},
             player_capture = {count = 0, sum = 0, max = 0},
             player_render = {count = 0, sum = 0, max = 0},
@@ -1136,7 +1140,8 @@ function RT:_residual_finish()
         label, inconclusive)
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
-        for _, name in ipairs({"local_debt_write", "local_base_write", "weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
+        for _, name in ipairs({"assault_wave", "assault_vip", "assault_variant_transition", "assault_variant_throttled",
+            "local_debt_write", "local_base_write", "weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
             "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds", "backdrop_reuse",
             "gauge_dds", "gauge_rects", "gear_dds", "gear_mesh", "counter_layout",
             "deployable_zero_present", "deployable_zero_throttled", "deployable_color",
@@ -1949,6 +1954,29 @@ function RT:update(manager, t, dt)
         phase_start = self:_residual_stamp()
         self:_coordinate_assault("update", t, dt)
         self:_residual_record("assault", phase_start)
+        -- Inclusive classifications of the existing bounded update, not
+        -- additive timers. Only scalar history; no retained engine handles.
+        if phase_start then
+            local assault = kyohud.hud.assault
+            local wave = assault and assault._wave
+            local vip = assault and assault._vip ~= nil or false
+            local number = wave and wave.number
+            local percent = vip and assault._vip.percent or nil
+            local active = assault and assault._state and assault._state.active
+            local shown = assault and assault._native_acquired
+            if wave then self:_residual_record("assault_wave", phase_start) end
+            if vip then self:_residual_record("assault_vip", phase_start) end
+            if wave or vip or probe.wave_number or probe.vip then
+                if probe.wave_number ~= number or probe.vip ~= vip or probe.wave_active ~= active
+                    or probe.variant_shown ~= shown or probe.vip_percent ~= percent then
+                    self:_residual_record("assault_variant_transition", phase_start)
+                elseif assault and assault._last_counter_time ~= t then
+                    self:_residual_record("assault_variant_throttled", phase_start)
+                end
+            end
+            probe.vip_percent = percent
+            probe.wave_number, probe.vip, probe.wave_active, probe.variant_shown = number, vip, active, shown
+        end
         phase_start = self:_residual_stamp()
         if self._stoic_trace_enabled == true then
             pcall(self._maniac_diag_poll, self, false)

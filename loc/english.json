@@ -105,6 +105,8 @@
   "ky_hud_assault_status": "ASSAULT",
   "ky_hud_assault_title": "POLICE ASSAULT",
   "ky_hud_assault_active_title": "POLICE ASSAULT IN PROGRESS",
+  "ky_hud_assault_vip": "ELIMINATE THE VIP",
+  "ky_hud_assault_reduction": "POLICE DAMAGE REDUCTION:",
   "ky_hud_assault_idle_title": "ASSAULT ENDED",
   "ky_hud_assault_lull": "LULL",
   "ky_hud_assault_endless": "ENDLESS",

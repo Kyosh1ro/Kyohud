@@ -105,6 +105,8 @@
   "ky_hud_assault_status": "ASSAUT",
   "ky_hud_assault_title": "ASSAUT DE LA POLICE",
   "ky_hud_assault_active_title": "ASSAUT POLICIER EN COURS",
+  "ky_hud_assault_vip": "ÉLIMINEZ LE VIP",
+  "ky_hud_assault_reduction": "RÉSISTANCE DE LA POLICE :",
   "ky_hud_assault_idle_title": "ASSAUT TERMINÉ",
   "ky_hud_assault_lull": "ACCALMIE",
   "ky_hud_assault_endless": "SANS FIN",
