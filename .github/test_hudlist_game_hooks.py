@@ -18,6 +18,8 @@ class HUDListGameHookTests(unittest.TestCase):
             Kyosh1roHUD = kyohud
             RequiredScript = "{required_script}"
             Application = {{time = function() return 100 end}}
+            game_t = 100
+            TimerManager = {{game = function() return {{time = function() return game_t end}} end}}
             Hooks = {{installed = {{}}, callbacks = {{}}}}
             function Hooks:PostHook(class, method, id, callback)
                 self.installed[#self.installed + 1] = {{"post", method, id}}
@@ -236,7 +238,7 @@ class HUDListGameHookTests(unittest.TestCase):
             assert(buff ~= nil)
             assert(buff.t == 100 and buff.expire_t == 110 and buff.duration == 10)
 
-            Application.time = function() return 104 end
+            game_t = 104
             Hooks.callbacks.on_morale_boost({})
             local refreshed = kyohud.hudlist:get_buffs().inspire
             assert(refreshed == buff, "refresh must reuse the existing buff entry")
@@ -252,8 +254,10 @@ class HUDListGameHookTests(unittest.TestCase):
             "lib/units/beings/player/states/playerstandard",
             """
             PlayerStandard = {}
+            player_t = 100
             tweak_data = {upgrades = {morale_boost_base_cooldown = 3.5}}
             managers = {player = {
+                player_timer = function() return {time = function() return player_t end} end,
                 upgrade_value = function(self, category, upgrade, default)
                     assert(category == "player")
                     assert(upgrade == "morale_boost_cooldown_multiplier")
@@ -276,13 +280,13 @@ class HUDListGameHookTests(unittest.TestCase):
             assert(buff ~= nil)
             assert(buff.t == 100 and buff.expire_t == 101.75 and buff.duration == 1.75)
 
-            Application.time = function() return 101 end
+            player_t = 101
             Hooks.callbacks._do_action_intimidate({}, 101, "cmd_get_up")
             local refreshed = kyohud.hudlist:get_buffs().inspire_debuff
             assert(refreshed == buff, "refresh must reuse the existing cooldown entry")
             assert(refreshed.t == 101 and refreshed.expire_t == 102.75
                 and refreshed.duration == 1.75,
-                "the current game clock must renew the cooldown deadline")
+                "the player clock must renew the cooldown deadline")
         ''')
 
     def test_contexts_are_explicit_idempotent_and_keep_shared_state(self):

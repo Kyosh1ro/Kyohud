@@ -582,12 +582,18 @@ class StatCardNativeComputationTests(unittest.TestCase):
         lua.execute('''
             tweak_data.player = {damage = {DODGE_INIT = 0}}
             tweak_data.projectiles = {smoke_screen_grenade = {dodge_chance = 0.5}}
+            local pos, bad = {}, 0
             local smoke = {
-                is_in_smoke = function() return true end,
+                alive = function() return true end,
+                is_in_smoke = function(_, p)
+                    if p ~= pos then bad = bad + 1; error('not a position') end
+                    return true, 'smoke_screen_grenade', tweak_data.projectiles.smoke_screen_grenade
+                end,
             }
             local player_unit = {
                 character_damage = function() return {} end,
                 movement = function() return {
+                    m_pos = function() return pos end,
                     running = function() return false end,
                     crouching = function() return false end,
                     zipline_unit = function() return nil end,
@@ -597,12 +603,12 @@ class StatCardNativeComputationTests(unittest.TestCase):
                 player_unit = function() return player_unit end,
                 body_armor_value = function() return 0 end,
                 skill_dodge_chance = function() return 0 end,
-                _smoke_screen_effects = {smoke},
+                smoke_screens = function() return {smoke} end,
             }
             kyohud:RefreshCalculatedBuffValues()
             local buff = kyohud._buffs.total_dodge_chance
-            assert(buff.value_text == "50%",
-                "1-(1-0)*(1-0.5) = 0.5 = 50%, got: " .. tostring(buff.value_text))
+            assert(bad == 0 and buff and buff.value_text == "50%",
+                "1-(1-0)*(1-0.5) = 0.5 = 50%, got: " .. tostring(buff and buff.value_text))
         ''')
 
     def test_dodge_temporary_dodge_added(self):

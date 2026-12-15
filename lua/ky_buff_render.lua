@@ -13,7 +13,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     -- Resolve shared utilities from core.lua (exposed on KH for cross-chunk use).
     local clamp                    = KH.clamp
-    local now                      = KH.now
+    local buff_game_time           = KH.BuffGameTime
     local HUD_ACCENT_COLOR         = KH.HUD_ACCENT_COLOR
     local RENDER_CACHES            = KH.RENDER_CACHES
     local FALLBACK_TEXTURE         = KH.FALLBACK_TEXTURE
@@ -81,14 +81,12 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- Cross-chunk helper used by core.lua's handle_buff_event
     -- ═══════════════════════════════════════════════════
 
-    -- Application:time() is the monotonic clock used to stamp buff source
-    -- activation moments. Exposed on KH so core.lua can call it without
-    -- redefining the wrapper.
+    -- Native properties and some cooldowns use application time, not game time.
+    local function read_app_time() return Application:time() end
     local function application_time()
-        local ok, t = pcall(function()
-            return Application:time()
-        end)
-        return ok and tonumber(t) or nil
+        local ok, t = pcall(read_app_time)
+        t = ok and tonumber(t)
+        return t and t == t and t ~= math.huge and t ~= -math.huge and t or nil
     end
     KH.ApplicationTime = application_time
 
@@ -581,28 +579,13 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- Moved from core.lua: these helpers are only consumed by the autonomous
     -- refresh methods and format_buff_value, both now owned by this module.
 
-    local function source_remaining(data)
-        if type(data) ~= "table" then
-            return nil, false
-        end
-
-        local app_t = application_time()
+    local function source_deadline(data)
         local expire_t = tonumber(data.expire_t)
-        if expire_t then
-            if app_t then
-                return math.max(0, expire_t - app_t), true
-            end
-            local duration = tonumber(data.duration)
-            return duration and math.max(0, duration) or 0, true
-        end
-
         local duration = tonumber(data.duration)
+        if expire_t then return expire_t, duration end
         if duration then
             local start_t = tonumber(data.t)
-            if start_t and app_t then
-                return math.max(0, start_t + duration - app_t), true
-            end
-            return math.max(0, duration), true
+            return start_t and start_t + duration, duration
         end
 
         if type(data.stacks) == "table" then
@@ -613,15 +596,24 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                     latest_expire_t = stack_expire_t
                 end
             end
-            if latest_expire_t then
-                return app_t and math.max(0, latest_expire_t - app_t) or 0, true
-            end
-            if data._timed_stacks then
-                return 0, true
-            end
+            return latest_expire_t, data._timed_stacks and 0 or nil
         end
+    end
 
-        return nil, false
+    -- An untagged deadline was historically converted once from application
+    -- time. Keep that conversion per source, not on the winning HUD card.
+    local function legacy_deadline(source, deadline, duration, game_t, app_t)
+        if source._legacy_deadline ~= deadline then
+            source._legacy_deadline = deadline
+            source._legacy_game_end, source._legacy_hint_end = nil, nil
+        end
+        if source._legacy_game_end then return source._legacy_game_end end
+        if deadline and not app_t then
+            if duration and not source._legacy_hint_end then source._legacy_hint_end = game_t + duration end
+            return source._legacy_hint_end, true
+        end
+        source._legacy_game_end = game_t + (deadline and deadline - app_t or duration)
+        return source._legacy_game_end
     end
 
     local function largest_source_value(sources)
@@ -675,10 +667,147 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         return ok and player_damage or nil
     end
 
-    -- Keep the live query separate from the other bonuses. No per-read closure
-    -- and no cached multiplier: the result can change with the same equipment.
-    function KH.ReadDamageMultiplier(base)
+    -- Private receivers for the read-only stat query. Never patch a game object
+    -- or retain its blueprint, parts, state or multiplier between refreshes.
+    local factory_view, market_view = {}, {}
+
+    function factory_view:_part_data(id, model, overrides)
+        local catalog = tweak_data.weapon.factory
+        local spec, part = catalog[model], catalog.parts[id]
+        -- Stock traversal only reads these tables. Overlays need writable
+        -- copies; let the real factory handle those and nonstandard entries.
+        if spec and type(part) == "table" and getmetatable(part) == nil
+                and not (spec.override and spec.override[id]) and not (overrides and overrides[id]) then
+            return part
+        end
+        return managers.weapon_factory:_part_data(id, model, overrides)
+    end
+
+    function market_view:ignore_damage_upgrades(name, blueprint)
+        local model = managers.weapon_factory:get_factory_id_by_weapon_id(name)
+        local stats = factory_view:get_ammo_data_from_weapon(model, blueprint)
+        if stats and stats.ignore_damage_upgrades ~= nil then return stats.ignore_damage_upgrades end
+        return managers.blackmarket:ignore_damage_upgrades(name, nil)
+    end
+
+    local MARKET_SOURCE = "lib/managers/blackmarketmanager"
+    local FACTORY_SOURCE = "lib/managers/weaponfactorymanager"
+    local methods = {
+        {"damage_multiplier", "lib/units/weapons/newraycastweaponbase", 1, "_alt_fire_data", "_blueprint"},
+        {"damage_multiplier", MARKET_SOURCE, 7},
+        {"ignore_damage_upgrades", MARKET_SOURCE, 3, "get_ammo_data_from_weapon", "ignore_damage_upgrades"},
+        {"is_weapon_modified", MARKET_SOURCE, 3},
+        {"_convert_add_to_mul", MARKET_SOURCE, 2},
+        {"get_factory_id_by_weapon_id", FACTORY_SOURCE, 2},
+        {"get_ammo_data_from_weapon", FACTORY_SOURCE, 3},
+        {"get_assembled_blueprint", FACTORY_SOURCE, 3},
+        {"_get_forbidden_parts", FACTORY_SOURCE, 3},
+        {"_get_override_parts", FACTORY_SOURCE, 3},
+        {"_part_data", FACTORY_SOURCE, 4, "deep_clone", "is_part_valid"},
+        {"is_part_valid", FACTORY_SOURCE, 2},
+        {"deep_clone", "core/lib/utils/coretable", 1},
+    }
+
+    -- Identity alone would accept a replacement installed before HUD init.
+    -- Check origin, shape and the literal dependencies of adapted methods.
+    -- No bytecode is loaded, retained or logged.
+    local function recognized(fn, spec)
+        if type(fn) ~= "function" then return false end
+        local info = debug.getinfo(fn, "Su")
+        if not info or info.what ~= "Lua" or info.nups ~= 0 or info.isvararg
+                or (info.nparams and info.nparams ~= spec[3]) then return false end
+        local path = info.source:lower():gsub("^[@=]", ""):gsub("\\", "/"):gsub("%.lua$", "")
+        if path ~= spec[2] then return false end
+        if spec[4] then
+            local body = string.dump(fn)
+            if not body:find(spec[4], 1, true) or not body:find(spec[5], 1, true) then return false end
+        end
+        return true
+    end
+
+    -- A protected metatable can expose the expected class while dispatching
+    -- elsewhere. Compare identities only; never follow a custom __index.
+    local function class_of(object)
+        if type(object) ~= "table" then return nil end
+        local class = getmetatable(object)
+        if type(class) == "table" and rawequal(rawget(class, "__index"), class)
+                and rawequal(debug.getmetatable(object), class) then return class end
+        return nil
+    end
+
+    local function instance(object, class)
+        return type(class) == "table" and rawequal(class_of(object), class)
+    end
+
+    -- CoreClass subclasses inherit the same reader only while every link
+    -- agrees with its declared super and none shadows the method. Recheck on
+    -- every query: links and methods can change without replacing the object.
+    local function inherits_damage_reader(base)
+        local root = NewRaycastWeaponBase
+        if type(root) ~= "table" then return false end
+        local class = class_of(base)
+        for _ = 1, 8 do
+            if rawequal(class, root) then return true end
+            if not class or rawget(class, "damage_multiplier") ~= nil then return false end
+            local parent = class_of(class)
+            if not parent or not rawequal(rawget(class, "super"), parent) then return false end
+            class = parent
+        end
+        return rawequal(class, root)
+    end
+
+    local function damage_view(base)
+        if not debug or type(debug.getinfo) ~= "function" or type(debug.getmetatable) ~= "function" then
+            return nil, "context", "info"
+        end
+        if not inherits_damage_reader(base) or type(rawget(base, "_blueprint")) ~= "table"
+                or getmetatable(base._blueprint) ~= nil then return nil, "base" end
+        local market, factory = rawget(managers, "blackmarket"), rawget(managers, "weapon_factory")
+        if not instance(market, BlackMarketManager) then return nil, "context", "market" end
+        if not instance(factory, WeaponFactoryManager) then return nil, "context", "factory" end
+        if type(string.dump) ~= "function" then return nil, "context", "dump" end
+
+        for i, spec in ipairs(methods) do
+            local key, source = spec[1], spec[2]
+            local object, class, view
+            if source == FACTORY_SOURCE then
+                object, class, view = factory, WeaponFactoryManager, factory_view
+            elseif source == MARKET_SOURCE then
+                object, class, view = market, BlackMarketManager, market_view
+            elseif i == 1 then
+                object, class = base, NewRaycastWeaponBase
+            else
+                class = _G
+            end
+            if object and rawget(object, key) ~= nil then return nil, "shadow", i end
+            local fn = rawget(class, key)
+            if not spec.fn then
+                if not recognized(fn, spec) then return nil, "source", i end
+                spec.fn = fn
+                if view and not view[key] then view[key] = fn end
+            elseif fn ~= spec.fn then
+                return nil, "changed", i
+            end
+        end
+
+        local user = base._setup and base._setup.user_unit
+        local movement = alive(user) and user:movement()
+        local value = market_view:damage_multiplier(base._name_id, base:categories(), base._silencer,
+            nil, movement and movement._current_state, base._blueprint)
+        local alt = base._alt_fire_active and base._alt_fire_data
+        return alt and value * (alt.damage_mul or 1) or value
+    end
+
+    -- The optional diagnostic observes the refusal and slot at this boundary.
+    -- Never pass diagnostic arguments on to the game.
+    function KH.ReadNativeDamageMultiplier(base)
         return base:damage_multiplier()
+    end
+
+    function KH.ReadDamageMultiplier(base)
+        local ok, value, reason, slot = pcall(damage_view, base)
+        if ok and type(value) == "number" then return value end
+        return KH.ReadNativeDamageMultiplier(base, ok and reason or "error", slot)
     end
 
     local function native_damage_increase_multiplier()
@@ -869,43 +998,58 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     end
 
     local function calculated_base_dodge()
-        local dodge_init = tonumber(tweak_data and tweak_data.player
-            and tweak_data.player.damage and tweak_data.player.damage.DODGE_INIT) or 0
+        local pm = managers.player
+        local player = pm:player_unit()
+        if not alive(player) then return end
+        local movement = player:movement()
+        local damage = player:character_damage()
+        if not movement or not damage then return end
 
-        local ok, value = pcall(function()
-            local pm = managers.player
-            local player = pm:player_unit()
-            local movement = alive(player) and player:movement()
-            local running = movement and movement:running() or false
-            local crouching = movement and movement:crouching() or false
-            local zipline = movement and movement:zipline_unit() or nil
+        local screens
+        if pm.smoke_screens then
+            screens = pm:smoke_screens()
+        else
+            screens = pm._smoke_screen_effects
+        end
+        if type(screens) ~= "table" then return end
+        local position
+        if next(screens) then
+            position = movement:m_pos()
+            if not position then return end
+        end
 
-            local result = dodge_init
-                + (pm:body_armor_value("dodge") or 0)
-                + (pm:skill_dodge_chance(running, crouching, zipline) or 0)
+        -- PlayerManager already accounts for Sicario, personal multipliers and allied bonuses.
+        local armor = pm:body_armor_value("dodge")
+        local skill = pm:skill_dodge_chance(movement:running(), movement:crouching(), movement:zipline_unit())
+        if not armor or not skill then return end
+        local result = (tweak_data.player.damage.DODGE_INIT or 0) + armor + skill
+        if damage._temporary_dodge_t then
+            local now = buff_game_time()
+            if not now then return end
+            if damage._temporary_dodge_t > now then result = result + damage._temporary_dodge end
+        end
 
-            local damage = alive(player) and player:character_damage()
-            if damage and damage._temporary_dodge_t
-                    and damage._temporary_dodge_t > TimerManager:game():time() then
-                result = result + (damage._temporary_dodge or 0)
-            end
-
-            local smoke_dodge = 0
-            for _, smoke_screen in ipairs(pm._smoke_screen_effects or {}) do
-                if smoke_screen:is_in_smoke(player) then
-                    smoke_dodge = tweak_data.projectiles.smoke_screen_grenade.dodge_chance or 0
-                    break
+        -- PlayerDamage uses just the first matching projectile for this separate roll.
+        local smoke_dodge = 0
+        if position then
+            for _, smoke in pairs(screens) do
+                if smoke:alive() then
+                    local inside, _, data = smoke:is_in_smoke(position)
+                    if inside then
+                        if not data or not data.dodge_chance then return end
+                        smoke_dodge = data.dodge_chance
+                        break
+                    end
                 end
             end
-            result = 1 - (1 - result) * (1 - smoke_dodge)
-
-            return math.max(0, result)
-        end)
-        return ok and tonumber(value) or dodge_init
+        end
+        -- Keep the native operation order even at zero: half-point rounding depends on it.
+        return 1 - (1 - result) * (1 - smoke_dodge)
     end
 
     local function total_dodge_chance_text()
-        local value = calculated_base_dodge()
+        local ok, value = pcall(calculated_base_dodge)
+        if not ok or not value or value ~= value or math.abs(value) == math.huge then return end
         return string.format("%.0f%%", math.max(value * 100, 0))
     end
 
@@ -1046,42 +1190,197 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- ═══════════════════════════════════════════════════
     -- These feed KH:draw with presentation data derived from live game state.
 
-    function KH:_refresh_source_target(buff_id)
+    local function await_clock(self, clock, id)
+        local pending = self._pending_buff_clocks or {}
+        pending[clock] = pending[clock] or {}
+        pending[clock][id] = true
+        self._pending_buff_clocks = pending
+    end
+
+    local function clear_pending(self, id)
+        local pending = self._pending_buff_clocks
+        if not pending then return end
+        for clock, ids in pairs(pending) do
+            ids[id] = nil
+            if not next(ids) then pending[clock] = nil end
+        end
+        if not next(pending) then self._pending_buff_clocks = nil end
+    end
+
+    local function player_time()
+        return KH.BuffPlayerTime and KH.BuffPlayerTime() or false
+    end
+
+    local function source_remaining(source, observed)
+        if observed then source._observed = observed end
+        if source._observed and source._end then
+            source._left = source._end - source._observed
+            return source._left
+        end
+    end
+
+    local function longer(a, b)
+        if a and (not b or a._left > b._left or
+            (a._left == b._left and b.is_debuff and not a.is_debuff)) then return a end
+        return b
+    end
+
+    -- Keep one candidate per clock. Offsets can change while the provider
+    -- is silent: the longest game timer need not remain the longest overall.
+    function KH:_refresh_source_target(buff_id, game_t, app_t, player_t, existing)
+        clear_pending(self, buff_id)
         local sources = self._buff_sources and self._buff_sources[buff_id]
         if not sources or not next(sources) then
             self:remove_buff(buff_id)
             return
         end
-
-        local has_persistent_source = false
-        local persistent_sources_are_debuffs = true
-        local max_remaining
-        local max_remaining_is_debuff = false
-        local value_text, stack_text = format_buff_value(buff_id, sources)
-        for _, source in pairs(sources) do
-            local remaining, timed = source_remaining(source)
-            if timed then
-                local source_is_debuff = source.is_debuff == true
-                if remaining > 0 and (not max_remaining
-                    or remaining > max_remaining
-                    or (remaining == max_remaining and max_remaining_is_debuff and not source_is_debuff)) then
-                    max_remaining = remaining
-                    max_remaining_is_debuff = source_is_debuff
-                end
-            else
-                has_persistent_source = true
-                if not source.is_debuff then
-                    persistent_sources_are_debuffs = false
-                end
-            end
+        game_t = game_t or buff_game_time()
+        if not game_t then
+            await_clock(self, "game", buff_id)
+            return
         end
 
-        if has_persistent_source then
-            self:add_buff(buff_id, nil, nil, nil, true, persistent_sources_are_debuffs, value_text, stack_text)
-        elseif max_remaining and max_remaining > 0 then
-            self:add_buff(buff_id, nil, max_remaining, nil, false, max_remaining_is_debuff, value_text, stack_text)
-        else
+        local persistent, debuff = false, true
+        local game, app, player, first_game, first_app, first_player
+        local live, excluded = 0, false
+        for _, source in pairs(sources) do
+            source._live = false
+            local deadline, duration = source_deadline(source)
+            local clock = source.clock
+            if not deadline and not duration then
+                source._live = true
+                persistent = true
+                if not source.is_debuff then debuff = false end
+            else
+                local observed = game_t
+                if clock == "application" then
+                    if app_t == nil then app_t = application_time() or false end
+                    observed = app_t
+                elseif clock == "player" then
+                    if player_t == nil then player_t = player_time() end
+                    observed = player_t
+                elseif not clock then
+                    if deadline and not source._legacy_game_end and app_t == nil then
+                        app_t = application_time() or false
+                    end
+                    local estimated
+                    deadline, estimated = legacy_deadline(source, deadline, duration, game_t, app_t)
+                    if estimated then await_clock(self, "application", buff_id) end
+                end
+                -- An outage freezes a known readout; it cannot start a new one.
+                source._end = deadline
+                local left = source_remaining(source, observed)
+                if deadline and not left then
+                    await_clock(self, clock, buff_id)
+                elseif left and left > 0 then
+                    source._span = clock and duration or source._span or source._left
+                    source._live = true
+                    if clock == "application" then
+                        app = longer(source, app)
+                        first_app = math.min(first_app or deadline, deadline)
+                    elseif clock == "player" then
+                        player = longer(source, player)
+                        first_player = math.min(first_player or deadline, deadline)
+                    else
+                        game = longer(source, game)
+                        first_game = math.min(first_game or deadline, deadline)
+                    end
+                end
+            end
+            if source._live then live = live + 1 else excluded = true end
+        end
+
+        local winner = longer(game, longer(app, player))
+        if not persistent and not winner then
             self:remove_buff(buff_id)
+            return
+        end
+        -- A shorter contribution (e.g. Underdog basic) can expire while the
+        -- merged card remains. Only reformat that target at the next boundary.
+        if excluded then
+            local visible = {}
+            for key, source in pairs(sources) do
+                if source._live then visible[key] = source end
+            end
+            sources = visible
+        end
+        local value_text, stack_text = format_buff_value(buff_id, sources)
+        local timers
+        if app or player or (game and live > 1) then
+            timers = { game=game, application=app, player=player }
+            if live > 1 then
+                timers.first_game, timers.first_app, timers.first_player = first_game, first_app, first_player
+            end
+        end
+        local left, span
+        if not persistent then left, span, debuff = winner._left, winner._span, winner.is_debuff end
+        -- These direct cards have fixed presentation. Keep their row identity on
+        -- renewal, repricing and resync, but always use the freshly resolved timer.
+        if not existing and (buff_id == "sicario_dodge" or buff_id == "sicario_dodge_debuff"
+                or buff_id == "smoke_screen_grenade") and not self._debug_preview_active
+                and self._buffs[buff_id] and self:is_buff_visible(buff_id) then
+            existing = self._buffs[buff_id]
+            existing.start_t = game_t
+        end
+        if existing then
+            existing.value_text, existing.stack_text = value_text, stack_text
+            existing.native_timers, existing.persistent = timers, persistent
+            existing.t_end, existing.duration = left and game_t + left, span
+            if existing.is_debuff ~= debuff then
+                existing.is_debuff, existing.color = debuff, KH.ColorForBuff(buff_id, debuff)
+            end
+        else
+            self:add_buff(buff_id, nil, left, nil, persistent, debuff, value_text, stack_text, game_t, span, timers)
+        end
+    end
+
+    function KH:UpdateBuffTimers(t)
+        local app_t, player_t
+        local pending = self._pending_buff_clocks
+        if pending then
+            if pending.application then app_t = application_time() or false end
+            if pending.player then player_t = player_time() end
+            -- Detach ready queues before callbacks can re-arm another clock.
+            local game, app, player = pending.game, app_t and pending.application, player_t and pending.player
+            pending.game = nil
+            if app then pending.application = nil end
+            if player then pending.player = nil end
+            if not next(pending) then self._pending_buff_clocks = nil end
+            if game then for id in pairs(game) do self:_refresh_source_target(id, t, app_t, player_t) end end
+            if app then for id in pairs(app) do self:_refresh_source_target(id, t, app_t, player_t) end end
+            if player then for id in pairs(player) do
+                if not app or not app[id] then self:_refresh_source_target(id, t, app_t, player_t) end
+            end end
+        end
+
+        -- Reuse the normal purge traversal. Stable draws only compare deadlines.
+        for id, b in pairs(self._buffs) do
+            local timers = b.native_timers
+            if timers then
+                if timers.application and app_t == nil then app_t = application_time() or false end
+                if timers.player and player_t == nil then player_t = player_time() end
+                if (timers.first_game and t >= timers.first_game)
+                        or (timers.first_app and app_t and app_t >= timers.first_app)
+                        or (timers.first_player and player_t and player_t >= timers.first_player) then
+                    self:_refresh_source_target(id, t, app_t, player_t, b)
+                elseif not b.persistent then
+                    local winner = timers.game
+                    if winner then source_remaining(winner, t) end
+                    if timers.application then
+                        source_remaining(timers.application, app_t)
+                        winner = longer(timers.application, winner)
+                    end
+                    if timers.player then
+                        source_remaining(timers.player, player_t)
+                        winner = longer(timers.player, winner)
+                    end
+                    b.t_end, b.duration = t + winner._left, winner._span
+                    if b.is_debuff ~= winner.is_debuff then
+                        b.is_debuff, b.color = winner.is_debuff, KH.ColorForBuff(id, winner.is_debuff)
+                    end
+                end
+            end
+            if b.t_end and b.t_end <= t then self._buffs[id] = nil end
         end
     end
 
@@ -1155,6 +1454,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                     existing.value_text = value_text
                     existing.duration = nil
                     existing.t_end = nil
+                    existing.native_timers = nil
                     existing.persistent = true
                     existing._equipped_skill_counter = true
                 end
@@ -1220,10 +1520,11 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             return
         end
 
-        local t = now()
+        local t = buff_game_time()
+        if not t then return end
         local existing = self._buffs[C.POCKET_ECM_COOLDOWN_ID]
         if not existing then
-            self:add_buff(C.POCKET_ECM_COOLDOWN_ID, nil, remaining, nil, false, true)
+            self:add_buff(C.POCKET_ECM_COOLDOWN_ID, nil, remaining, nil, false, true, nil, nil, t)
             return
         end
 
@@ -1256,14 +1557,16 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         total_dodge_chance = { formatter = total_dodge_chance_text, neutral = "0%" },
     }
 
-    function KH:RefreshCalculatedBuffValues()
+    local DODGE_ONLY = { "total_dodge_chance" }
+    function KH:RefreshCalculatedBuffValues(dodge_only)
         if self._debug_preview_active then return end
+        self._dodge_refresh_due = nil
 
-        for _, buff_id in ipairs(STAT_CARD_BUFF_IDS) do
+        for _, buff_id in ipairs(dodge_only and DODGE_ONLY or STAT_CARD_BUFF_IDS) do
             if self:is_buff_visible(buff_id) then
                 local presentation = STAT_CARD_VALUE_TEXT[buff_id]
                 local value_text = presentation.formatter()
-                if value_text == presentation.neutral then
+                if not value_text or value_text == presentation.neutral then
                     self:remove_buff(buff_id)
                 else
                     local existing = self._buffs[buff_id]

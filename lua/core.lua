@@ -22,6 +22,12 @@ local function now()
 end
 KH.now = now
 
+local function buff_game_time()
+    local ok, t = pcall(now)
+    if ok and type(t) == "number" and t > -math.huge and t < math.huge then return t end
+end
+KH.BuffGameTime = buff_game_time
+
 local FALLBACK_TEXTURE = "guis/textures/pd2/hud_timer"
 KH.FALLBACK_TEXTURE = FALLBACK_TEXTURE
 
@@ -32,6 +38,7 @@ KH._panel       = nil
 KH._buffs       = {}           -- { [id] = {id, icon, color, value_text?, stack_text?, start_t, duration, t_end?, is_debuff} }
 KH._buff_sources = {}          -- { [buff_id] = { [source_key] = source_data } }
 KH._source_targets = {}        -- { [source_key] = { buff_id, ... } }
+KH._pending_buff_clocks = nil
 KH._kills       = {}           -- { {name, score?, score_text?, start_t, t_end?} }
 KH._kill_combo  = { count = 0, last_t = nil, updated_t = nil }
 KH._killfeed_score_total = 0     -- current killfeed burst score
@@ -832,7 +839,7 @@ end
 -- ═══════════════════════════════════════════════════
 -- Public API: add/remove buffs
 -- ═══════════════════════════════════════════════════
-function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, is_debuff, value_text, stack_text)
+function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, is_debuff, value_text, stack_text, game_t, span, timer)
     if not self.settings or not self.settings.enable_buffs then return end
 
     local resolved_id = buff_id
@@ -844,7 +851,8 @@ function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, 
     if not persistent then
         dur = dur or DEFAULT_TEMPORARY_BUFF_DURATION
     end
-    local t = now()
+    local t = game_t or buff_game_time()
+    if not t then return end
     local runtime_definition = self:GetVanillaHUDBuffDefinition(resolved_id)
 
     -- A refreshed buff keeps its row position (original order_t),
@@ -869,8 +877,9 @@ function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, 
         is_debuff = is_debuff == true,
         order_t  = existing and existing.order_t or t,
         start_t  = t,
-        duration = dur,
+        duration = span or dur,
         t_end    = not persistent and dur and (t + dur) or nil,
+        native_timers = timer,
         persistent = persistent == true,
     }
 end
@@ -883,9 +892,14 @@ end
 -- Buff sources and autonomous provider bridge
 -- ═══════════════════════════════════════════════════
 
-function KH:handle_buff_event(event, source_id, data, source_type)
+function KH:handle_buff_event(event, source_id, data, source_type, defer_targets)
     if not source_id or not self._gameinfo_bridge_active then return end
 
+    -- A transition can land between periodic refreshes. Coalesce its sources
+    -- until the next real presentation, without shifting the periodic deadline.
+    if source_id == "smoke_screen_grenade" or source_id == "sicario_dodge" then
+        self._dodge_refresh_due = true
+    end
     local targets = self:GetVanillaHUDBuffTargets(source_id)
     source_type = source_type or "buff"
     local source_key = tostring(source_type) .. ":" .. tostring(source_id)
@@ -918,7 +932,36 @@ function KH:handle_buff_event(event, source_id, data, source_type)
         return
     end
 
-    if old_targets then
+    local same_target = old_targets and #targets == 1 and #old_targets == 1 and targets[1] == old_targets[1]
+    -- The first timed stack emits both public events. Its activation already
+    -- installed this exact list; never skip a changed count or a rerouted ID.
+    if event == "set_stack_count" and type(data) == "table" and data.stacks and data._count_revision == 1
+            and same_target then
+        local sources = self._buff_sources[targets[1]]
+        local seen = sources and sources[source_key]
+        if seen and seen.stacks == data.stacks and seen.stack_count == data.stack_count
+                and seen.expire_t == data.expire_t and seen.clock == data.clock then return end
+    end
+
+    local timing = event == "activate" or event == "set_duration" or
+        (event == "set_stack_count" and type(data) == "table" and data.stacks ~= nil) or
+        (event == "set_data" and type(data) == "table" and
+            (data.duration ~= nil or data.expire_t ~= nil))
+    local start_t
+    if timing and type(data) ~= "table" then data = {} end
+    if timing then
+        start_t = data.t
+        if data.duration and not start_t and not data.expire_t then
+            if data.clock == "game" then start_t = buff_game_time()
+            elseif data.clock == "player" then start_t = KH.BuffPlayerTime and KH.BuffPlayerTime()
+            else start_t = KH.ApplicationTime() end
+            -- Unlike an absolute expiry, a tagged duration has nothing to
+            -- recover later if its start is unknown. Leave the old source intact.
+            if data.clock and not start_t then return end
+        end
+    end
+
+    if old_targets and not same_target then
         local current_targets = {}
         for _, buff_id in ipairs(targets) do
             current_targets[buff_id] = true
@@ -941,16 +984,34 @@ function KH:handle_buff_event(event, source_id, data, source_type)
     for _, buff_id in ipairs(targets) do
         self._buff_sources[buff_id] = self._buff_sources[buff_id] or {}
         local source = self._buff_sources[buff_id][source_key] or {}
+        if event == "activate" then
+            -- Full snapshots can drop fields (e.g. no count after a reactivation).
+            source.value, source.stack_count, source.interval, source.value_kind = nil, nil, nil, nil
+        end
         if type(data) == "table" then
             for key, value in pairs(data) do
-                source[key] = value
+                -- A timestamp on a metadata-only action describes the event,
+                -- not a new origin or clock for an existing duration.
+                if key ~= "t" and key ~= "clock" and key ~= "expire_t" and key ~= "duration" then
+                    source[key] = value
+                end
             end
-            if data.duration and not data.t
-                and (event == "activate" or event == "set_duration") then
-                source.t = KH.ApplicationTime()
+            if timing then
+                -- A duration replacement must not inherit a prior absolute
+                -- deadline (or its clock), even for two untagged messages.
+                if source.clock ~= data.clock or source.expire_t ~= data.expire_t
+                        or source.t ~= start_t or source.duration ~= data.duration then
+                    source._observed, source._span = nil, nil
+                end
+                source.clock, source.t = data.clock, start_t
+                source.expire_t, source.duration = data.expire_t, data.duration
+                if event ~= "set_data" then source.stacks, source._timed_stacks = data.stacks, nil end
+                source._legacy_game_end, source._legacy_deadline, source._legacy_hint_end = nil, nil, nil
             end
         end
-        if event == "set_value" and (not data or data.value == nil) then
+        if event == "set_progress" and (not data or data.progress == nil) then
+            source.progress = nil
+        elseif event == "set_value" and (not data or data.value == nil) then
             source.value = nil
         elseif event == "set_stack_count" and (not data or data.stack_count == nil) then
             source.stack_count = nil
@@ -961,12 +1022,12 @@ function KH:handle_buff_event(event, source_id, data, source_type)
         source.source_id = source_id
         source.is_debuff = string.match(tostring(source_id), "_debuff$") ~= nil
         self._buff_sources[buff_id][source_key] = source
-        self:_refresh_source_target(buff_id)
+        if not defer_targets then self:_refresh_source_target(buff_id) end
     end
 end
 
 -- When nested, the caller refreshes the stat cards once after all sources.
-function KH:SyncGameInfoBuffs(defer_values)
+function KH:SyncGameInfoBuffs(defer_values, defer_targets)
     local provider = self.hudlist
     if self._debug_preview_active or not provider then return end
 
@@ -975,7 +1036,7 @@ function KH:SyncGameInfoBuffs(defer_values)
     end)
     if ok_buffs and type(buffs) == "table" then
         for id, data in pairs(buffs) do
-            self:handle_buff_event("activate", id, data, "gameinfo_buff")
+            self:handle_buff_event("activate", id, data, "gameinfo_buff", defer_targets)
         end
     end
 
@@ -984,7 +1045,7 @@ function KH:SyncGameInfoBuffs(defer_values)
     end)
     if ok_actions and type(actions) == "table" then
         for id, data in pairs(actions) do
-            self:handle_buff_event("activate", id, data, "gameinfo_action")
+            self:handle_buff_event("activate", id, data, "gameinfo_action", defer_targets)
         end
     end
     if not defer_values then self:RefreshCalculatedBuffValues() end
@@ -1029,6 +1090,7 @@ function KH:TryRegisterGameInfoBridge(defer_sync)
     -- manager so that future deactivation leaves nothing blocked.
     self._buff_sources = {}
     self._source_targets = {}
+    self._pending_buff_clocks = nil
     self._buffs = {}
     self._gameinfo_bridge_active = true
     self._gameinfo_bridge_callbacks = { buff_callback, action_callback }
@@ -1039,7 +1101,8 @@ end
 
 function KH:RefreshDetectedBuffs()
     if self._gameinfo_bridge_active then
-        self:SyncGameInfoBuffs(true)
+        -- Import first; the pass below also covers sources not owned by the bridge.
+        self:SyncGameInfoBuffs(true, true)
     end
     for buff_id, _ in pairs(self._buff_sources or {}) do
         self:_refresh_source_target(buff_id)
@@ -1331,6 +1394,8 @@ function KH:ResetHeistCombatState(rearm_bridge_sync)
     self._buffs = {}
     self._buff_sources = {}
     self._source_targets = {}
+    self._pending_buff_clocks = nil
+    self._dodge_refresh_due = nil
     if rearm_bridge_sync and self.hudlist and self.hudlist.reset then
         self.hudlist:reset()
     end
@@ -1873,14 +1938,9 @@ function KH:draw()
     local s = self.settings
     if not s then return end
 
-    local t = now()
-
-    -- Purge expired buffs
-    for id, b in pairs(self._buffs) do
-        if b.t_end and b.t_end <= t then
-            self._buffs[id] = nil
-        end
-    end
+    local t = buff_game_time()
+    if not t then return end
+    self:UpdateBuffTimers(t)
 
     -- Purge expired kills in a single pass (O(n) instead of O(n²) with table.remove)
     local write = 1
@@ -2675,6 +2735,7 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     KH._update_acc = 0
 
     if KH:ensure_panel(false) then
+        if KH._dodge_refresh_due then KH:RefreshCalculatedBuffValues(true) end
         KH:draw()
     end
 end)
