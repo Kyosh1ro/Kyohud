@@ -965,7 +965,8 @@ function KH:handle_buff_event(event, source_id, data, source_type)
     end
 end
 
-function KH:SyncGameInfoBuffs()
+-- When nested, the caller refreshes the stat cards once after all sources.
+function KH:SyncGameInfoBuffs(defer_values)
     local provider = self.hudlist
     if self._debug_preview_active or not provider then return end
 
@@ -986,10 +987,10 @@ function KH:SyncGameInfoBuffs()
             self:handle_buff_event("activate", id, data, "gameinfo_action")
         end
     end
-    self:RefreshCalculatedBuffValues()
+    if not defer_values then self:RefreshCalculatedBuffValues() end
 end
 
-function KH:TryRegisterGameInfoBridge()
+function KH:TryRegisterGameInfoBridge(defer_sync)
     if self._gameinfo_bridge_active then return true end
     if not self:HasVanillaHUDBuffProvider() then
         return false
@@ -1031,14 +1032,14 @@ function KH:TryRegisterGameInfoBridge()
     self._buffs = {}
     self._gameinfo_bridge_active = true
     self._gameinfo_bridge_callbacks = { buff_callback, action_callback }
-    self:SyncGameInfoBuffs()
+    if not defer_sync then self:SyncGameInfoBuffs() end
     log("[KyoHUD] Buff presentation linked to the available provider.")
     return true
 end
 
 function KH:RefreshDetectedBuffs()
     if self._gameinfo_bridge_active then
-        self:SyncGameInfoBuffs()
+        self:SyncGameInfoBuffs(true)
     end
     for buff_id, _ in pairs(self._buff_sources or {}) do
         self:_refresh_source_target(buff_id)
@@ -2630,7 +2631,7 @@ Hooks:PostHook(HUDManager, "init_finalize", "KH_InitHUD", function()
     -- score, banner, or weapon streak from the previous heist must survive.
     KH:ResetHeistCombatState(true)
     KH:ensure_panel(true)
-    KH:TryRegisterGameInfoBridge()
+    KH:TryRegisterGameInfoBridge(true)
     KH:RefreshDetectedBuffs()
     log("[KyoHUD] HUD panel initialized.")
 end)
@@ -2639,22 +2640,26 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     if KH.hudlist and KH.hudlist.update then
         KH.hudlist:update()
     end
+    local sync_due = false
     if not KH._gameinfo_bridge_active then
         KH._bridge_retry_acc = (KH._bridge_retry_acc or 0) + dt
         if KH._bridge_retry_acc >= 1 then
             KH._bridge_retry_acc = 0
-            KH:TryRegisterGameInfoBridge()
+            sync_due = KH:TryRegisterGameInfoBridge(true)
         end
     elseif not KH._debug_preview_active and not KH._bridge_delayed_sync_done then
         KH._bridge_delayed_sync_acc = (KH._bridge_delayed_sync_acc or 0) + dt
         if KH._bridge_delayed_sync_acc >= 2 then
             KH._bridge_delayed_sync_done = true
-            KH:SyncGameInfoBuffs()
+            sync_due = true
         end
     end
 
     KH._value_refresh_acc = (KH._value_refresh_acc or 0) + dt
-    if KH._value_refresh_acc >= 0.5 then
+    local values_due = KH._value_refresh_acc >= 0.5
+    -- A sync between ticks still reads live values without moving the next tick.
+    if sync_due then KH:SyncGameInfoBuffs(values_due) end
+    if values_due then
         KH._value_refresh_acc = 0
         KH:RefreshCalculatedBuffValues()
         KH:RefreshEquippedSkillCounters()

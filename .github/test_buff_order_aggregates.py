@@ -131,6 +131,108 @@ class BuffStaticOrderTests(unittest.TestCase):
         ''')
 
 
+class CalculatedBuffRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.lua = make_runtime()
+        self.lua.execute('''
+            kh = kyohud
+            kh._BUFF_TOGGLE_SET = {damage_increase = true}
+            calls, snapshots, trigger = 0, 0, 1
+            local get_buffs = kh.hudlist.get_buffs
+            function kh.hudlist:get_buffs()
+                snapshots = snapshots + 1
+                return get_buffs(self)
+            end
+            base = {factor = 1.25}
+            function base:weapon_tweak_data() return {categories = {'test'}} end
+            function base:is_category() return false end
+            function base:damage_multiplier()
+                calls = calls + 1
+                return self.factor * trigger
+            end
+            unit = {base = function() return base end}
+            local inventory = {equipped_unit = function() return unit end}
+            local player = {inventory = function() return inventory end,
+                character_damage = function() end}
+            managers.player = {
+                player_unit = function() return player end,
+                get_current_state = function() return {} end,
+                get_property = function(_, id, d) return id == 'trigger_happy' and trigger or d end,
+                temporary_upgrade_value = function(_, c, k, d) return d end,
+            }
+            function displayed()
+                local card = kh._buffs.damage_increase
+                return card and card.value_text
+            end
+        ''')
+
+    def test_one_snapshot_and_live_read_per_init_or_settings_refresh(self):
+        counts = self.lua.execute('''
+            local init = Hooks.callbacks.KH_InitHUD
+            init({})
+            assert(kh._gameinfo_bridge_active and displayed() == '+25%')
+            local first, first_sync = calls, snapshots
+            local listeners = kh._gameinfo_bridge_callbacks
+            calls, trigger = 0, 1.2
+            kh:RefreshHUD()
+            assert(displayed() == '+50%')
+            local menu = calls
+            kh.settings.damage_increase = false
+            kh:RefreshHUD()
+            assert(not displayed() and calls == menu)
+            calls, trigger, base.factor = 0, 1, 1.4
+            kh.settings.damage_increase = true
+            kh:RefreshHUD()
+            assert(displayed() == '+40%')
+            local enabled = calls
+            calls, base.factor = 0, 1.05
+            init({})
+            assert(not displayed() and listeners == kh._gameinfo_bridge_callbacks)
+            return first, first_sync, menu, enabled, calls, snapshots
+        ''')
+        self.assertEqual(counts, (1, 1, 1, 1, 1, 5))
+
+    def test_retry_syncs_pending_sources_without_a_second_periodic_read(self):
+        counts = self.lua.execute('''
+            local update = Hooks.callbacks.KH_UpdateHUD
+            local provider = kh.hudlist
+            kh.hudlist = nil
+            update({}, 1, 1)
+            assert(not kh._gameinfo_bridge_active and calls == 1 and displayed() == '+25%')
+            provider:event('buff', 'activate', 'overkill', {t = 100, duration = 7})
+            kh.hudlist, base.factor = provider, 1.4
+            update({}, 2, 1)
+            assert(kh._gameinfo_bridge_active and kh._buffs.overkill and displayed() == '+40%')
+            local retry = calls - 1
+            unit = nil
+            update({}, 2.5, .5)
+            assert(not displayed() and calls == retry + 1)
+            unit = {base = function() return base end}
+            base.factor = 1.3
+            update({}, 3, .5)
+            assert(displayed() == '+30%')
+            return retry, calls, snapshots
+        ''')
+        self.assertEqual(counts, (1, 3, 1))
+
+    def test_standalone_sync_does_not_consume_the_next_periodic_refresh(self):
+        self.lua.execute('''
+            local update = Hooks.callbacks.KH_UpdateHUD
+            assert(kh:TryRegisterGameInfoBridge() and calls == 1 and displayed() == '+25%')
+            base.factor = 1.3
+            kh:SyncGameInfoBuffs()
+            assert(calls == 2 and snapshots == 2 and displayed() == '+30%')
+            for i = 1, 3 do update({}, i * .625, .625) end
+            assert(calls == 5 and snapshots == 2)
+            trigger = 1.5
+            update({}, 2, .125)  -- delayed sync only, .125 into the next period
+            assert(calls == 6 and snapshots == 3 and displayed() == '+95%')
+            trigger = 1
+            update({}, 2.375, .375)
+            assert(calls == 7 and snapshots == 3 and displayed() == '+30%')
+        ''')
+
+
 class StatCardNativeComputationTests(unittest.TestCase):
     def test_damage_reduction_skips_unsafe_passive_branch_without_player_unit(self):
         lua = make_runtime()

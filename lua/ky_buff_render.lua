@@ -675,6 +675,12 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         return ok and player_damage or nil
     end
 
+    -- Keep the live query separate from the other bonuses. No per-read closure
+    -- and no cached multiplier: the result can change with the same equipment.
+    function KH.ReadDamageMultiplier(base)
+        return base:damage_multiplier()
+    end
+
     local function native_damage_increase_multiplier()
         local ok, multiplier = pcall(function()
             local pm = managers.player
@@ -694,10 +700,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             local trigger_mul = tonumber(pm:get_property("trigger_happy", 1)) or 1
 
             local static_mul = 1
-            local ok_static, base_mul = pcall(function()
-                return base and base:damage_multiplier() or 1
-            end)
-            if ok_static and base_mul then static_mul = static_mul * base_mul end
+            if base then
+                local ok_static, base_mul = pcall(KH.ReadDamageMultiplier, base)
+                if ok_static and base_mul then static_mul = static_mul * base_mul end
+            end
             if trigger_mul ~= 0 then static_mul = static_mul / trigger_mul end
 
             local ignore = tweak and tweak.ignore_damage_multipliers
