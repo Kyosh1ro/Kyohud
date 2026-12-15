@@ -1337,6 +1337,8 @@ function KH:ResetHeistCombatState(rearm_bridge_sync)
         self._equipped_perk_deck_buff.value_text = nil
     end
 
+    if self._killfeed_row then self:clear_killfeed_row() end
+    if self._feed_banner_view or self._feed_medal_view then self:clear_killfeed_announcements() end
     self._kills = {}
     self._killfeed_score_total = 0
     self._killfeed_score_has_value = false
@@ -1660,9 +1662,33 @@ local function get_hud_panel()
     return nil
 end
 
+local function hud_dimensions(parent)
+    return parent:w(), parent:h()
+end
+
 function KH:ensure_panel(force)
     local parent = get_hud_panel()
-    if not parent then return false end
+    if not parent or not alive(parent) then return false end
+
+    -- A replacement HUD or a resize invalidates both child canvases, not the
+    -- heist. Compare the parent, not the previous children's initial sizes.
+    local previous = self._combat_parent
+    if previous and previous ~= parent then
+        local root = self._combat_root
+        if alive(previous) and root and alive(root) and previous:child("kyohud_buff_panel") == root then
+            previous:remove(root)
+        end
+        force = true
+    end
+    local w, h
+    if parent.w and parent.h then
+        local ok, width, height = pcall(hud_dimensions, parent)
+        if ok and type(width) == "number" and type(height) == "number"
+                and width > 0 and width < math.huge and height > 0 and height < math.huge then
+            w, h = width, height
+            if previous and (w ~= self._combat_width or h ~= self._combat_height) then force = true end
+        end
+    end
 
     if force or not (self._panel and alive(self._panel)) then
         local current_panel = parent:child("kyohud_buff_panel")
@@ -1674,10 +1700,23 @@ function KH:ensure_panel(force)
             parent:remove(legacy_panel)
         end
 
-        self._panel = parent:panel({
+        local root = parent:panel({
             name  = "kyohud_buff_panel",
             layer = 100,
         })
+        -- The transient canvas and retained cards share one KyoHUD-owned root.
+        -- Keep the immediate renderer on hosts without child panel support.
+        self._killfeed_row, self._combat_root = nil, nil
+        self._feed_banner_view, self._feed_medal_view = nil, nil
+        self._combat_parent, self._combat_width, self._combat_height = nil, nil, nil
+        self._panel = root
+        if root and root.panel and root.set_position and root.set_alpha and root.remove then
+            local ok, canvas = pcall(root.panel, root, {name = "kyohud_transient", layer = 0})
+            if ok and canvas and canvas ~= root and alive(canvas) then
+                self._combat_root, self._panel = root, canvas
+                self._combat_parent, self._combat_width, self._combat_height = parent, w, h
+            end
+        end
     end
     return true
 end
@@ -2623,7 +2662,11 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     end
 
     KH._update_acc = (KH._update_acc or 0) + dt
-    if KH._update_acc < 0.05 then return end
+    if KH._update_acc < 0.05 then
+        local row = KH._killfeed_row
+        if row and row.moving then KH:animate_killfeed() end
+        return
+    end
     KH._update_acc = 0
 
     if KH:ensure_panel(false) then

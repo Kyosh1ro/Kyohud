@@ -139,14 +139,22 @@ local function measure_killfeed_entries(panel, kills, first_kill, count, font, f
         local kill = kills[first_kill + slot - 1]
         if kill then
             local base_name = kill.display_text or kill.name
-            local label = kill.stealth and not kill.special_kind and not kill.action and stealth_label or nil
+            local label
+            if kill.stealth and not kill.special_kind and not kill.action then
+                stealth_label = stealth_label or (KH.localized_text
+                    and KH.localized_text("ky_hud_stealth_kill_label", "STEALTH")) or "STEALTH"
+                label = stealth_label
+            end
             if kill._display_base_name ~= base_name or kill._display_stealth_label ~= label then
                 kill._display_base_name = base_name
                 kill._display_stealth_label = label
                 kill._full_display_text = label and (label .. " " .. base_name) or base_name
                 kill._measure_font_size = nil
             end
-            if kill._measure_font_size ~= font_size then
+            if kill._measure_font_size ~= font_size or kill._measure_font ~= font
+                    or kill._measure_score ~= kill.score_text then
+                kill._measure_font = font
+                kill._measure_score = kill.score_text
                 kill._measured_name_w = measure(kill._full_display_text)
                 kill._measured_score_w = kill.score_text and measure(kill.score_text) or 0
                 kill._measure_font_size = font_size
@@ -426,9 +434,385 @@ end
 -- Main render function (moved from core.lua lines 2566-3038)
 -- ═══════════════════════════════════════════════════
 
+-- Only the cards and burst score survive the normal canvas clear. The panel
+-- carries the opacity of the whole card, including its gradients and icon.
+function KH:clear_killfeed_row()
+    local row = self._killfeed_row
+    self._killfeed_row = nil
+    if row and row.root == self._combat_root and alive(row.root) and alive(row.panel) then
+        row.root:remove(row.panel)
+    end
+end
+
+local function child_panel(parent, x, y, w, h, name)
+    local ok, child = pcall(parent.panel, parent, {
+        name = name, layer = 0, x = x, y = y, w = w, h = h,
+    })
+    if ok and child and child ~= parent and alive(child) then return child end
+end
+
+-- Allocate the entire row before drawing any of it. If a host rejects a
+-- child, drop only this surface and render directly on the transient canvas.
+local function mount_row(row, kills, first, widths, offsets, x, height, score_w, score_gap)
+    local surface = child_panel(row.root, 0, row.y, row.w, height, "kyohud_cards")
+    if not surface then return end
+    row.panel = surface
+    if row.score_text then
+        row.score = child_panel(surface, x, 0, score_w, height)
+        if not row.score then row.root:remove(surface); return end
+    end
+    local feed_x = x + score_w + score_gap
+    for slot = 1, row.count do
+        local kill = kills[first + slot - 1]
+        local pos = feed_x + offsets[slot]
+        local panel = child_panel(surface, pos, 0, widths[slot], height)
+        if not panel then row.root:remove(surface); return end
+        row[slot] = {kill = kill, panel = panel, x = pos,
+            label = kill.display_text or kill.name, score = kill.score_text}
+    end
+    return row
+end
+
+local function row_matches(row, kills, first, count, score, w, h, size, font)
+    if row.count ~= count or row.score_value ~= score or row.w ~= w or row.h ~= h
+            or row.size ~= size or row.font ~= font or not alive(row.panel)
+            or row.language ~= KH.settings.language or row.localization ~= managers.localization
+            or (row.score and not alive(row.score)) then return false end
+    for slot = 1, count do
+        local kill = kills[first + slot - 1]
+        local card = row[slot]
+        if card.kill ~= kill or card.label ~= (kill.display_text or kill.name)
+                or card.score ~= kill.score_text or not alive(card.panel) then return false end
+    end
+    return true
+end
+
+local function card_opacity(kill, t, alpha)
+    local life = 1
+    if kill.start_t and kill.t_end then
+        local dur = kill.t_end - kill.start_t
+        if dur > 0 then life = clamp(1 - ((t - kill.start_t) / dur), 0, 1) end
+    end
+    return alpha * (0.25 + 0.75 * life)
+end
+
+local function present_row(row, t, full)
+    local newest = row[row.count]
+    local start = newest.kill.start_t
+    local scroll = start and clamp((t - start) / C.KILL_SCROLL_TIME, 0, 1) or 1
+    local x = newest.x + 18 * (1 - scroll)
+    if x ~= row.x then
+        newest.panel:set_position(x, 0)
+        row.x = x
+    end
+    local score_alpha = row.alpha * scroll
+    if row.score and score_alpha ~= row.score_alpha then
+        row.score:set_alpha(score_alpha)
+        row.score_alpha = score_alpha
+    end
+    for slot = full and 1 or row.count, row.count do
+        local card = row[slot]
+        local alpha = card_opacity(card.kill, t, row.alpha)
+        if slot == row.count then alpha = alpha * scroll end
+        if card.alpha ~= alpha then
+            card.panel:set_alpha(alpha)
+            card.alpha = alpha
+        end
+    end
+    local y = row.target_y
+    if row.return_t then
+        local progress = clamp((t - row.return_t) / C.KILL_SCROLL_TIME, 0, 1)
+        if progress < 1 then
+            y = row.from_y + (y - row.from_y) * progress
+        else
+            row.return_t = nil
+        end
+    end
+    if y ~= row.y then
+        row.panel:set_position(0, y)
+        row.y = y
+    end
+    row.moving = scroll < 1 or row.return_t ~= nil
+end
+
+-- Only called between regular draws, during entry or a medal handoff.
+function KH:animate_killfeed()
+    local row = self._killfeed_row
+    if not self.settings or not self.settings.enable_killfeed or not alive(row.root)
+            or not alive(row.panel) or not alive(row[row.count].panel)
+            or (row.score and not alive(row.score)) then
+        self:clear_killfeed_row()
+        return
+    end
+    present_row(row, now(), false)
+end
+
+-- A medal and an announcement have independent queues. Keep at most one
+-- settled surface for each, even if the last kill has already expired.
+local function drop_announcement(self, key)
+    local view = self[key]
+    if not view then return end
+    self[key] = nil
+    local root = view.root
+    if root == self._combat_root and alive(root) and alive(view.panel)
+            and root:child(key) == view.panel then
+        root:remove(view.panel)
+    end
+end
+
+function KH:clear_killfeed_announcements()
+    drop_announcement(self, "_feed_banner_view")
+    drop_announcement(self, "_feed_medal_view")
+end
+
+-- During the scale-in, draw on the regular canvas. Once settled, all
+-- primitives share a single opacity, including gradients and text glow.
+-- An unchanged view returns no drawing target: only its fade may change.
+local function announcement_target(self, key, canvas, card, label, font, color,
+        x, y, w, h, size, intro, alpha)
+    local root = self._combat_root
+    local view = self[key]
+    if intro < 1 or canvas ~= self._panel or not root or not alive(root) or not root.child then
+        if view then drop_announcement(self, key) end
+        return canvas, alpha
+    end
+    local icon = card.icon
+    if view and view.root == root and view.card == card and view.label == label
+            and view.font == font and view.color == color and view.size == size
+            and view.x == x and view.y == y and view.w == w and view.h == h
+            and view.kind == card.kind and view.count == card.count
+            and view.multi == card.multikill_style and view.icon_color == card.icon_color
+            and view.icon == icon and (not icon or (view.texture == icon.texture
+                and view.rect == icon.rect and view.rotation == icon.rotation))
+            and alive(view.panel) then
+        if view.alpha ~= alpha then
+            if not pcall(view.panel.set_alpha, view.panel, alpha) then
+                drop_announcement(self, key)
+                return canvas, alpha
+            end
+            view.alpha = alpha
+        end
+        return
+    end
+    if view then drop_announcement(self, key) end
+    -- Full canvas dimensions preserve overhanging chevrons, glow and brackets.
+    if root:child(key) then return canvas, alpha end
+    local surface = child_panel(root, 0, 0, nil, nil, key)
+    if not surface then return canvas, alpha end
+    if not pcall(surface.set_alpha, surface, alpha) then
+        root:remove(surface)
+        return canvas, alpha
+    end
+    self[key] = {
+        root = root, panel = surface, card = card, label = label, font = font,
+        color = color, size = size, x = x, y = y, w = w, h = h, alpha = alpha,
+        kind = card.kind, count = card.count, multi = card.multikill_style,
+        icon = icon, icon_color = card.icon_color, texture = icon and icon.texture,
+        rect = icon and icon.rect, rotation = icon and icon.rotation,
+    }
+    return surface, 1
+end
+
+function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, banner_w, banner_h)
+    local special_banner, combo = self._special_kill_banner, self._kill_combo
+    local special_banner_active = special_banner ~= nil
+    local remaining = special_banner_active
+        and (special_banner.preview
+            and KH.SPECIAL_KILL_BANNER_DURATION
+            or special_banner.t_end - t)
+        or (combo.preview
+            and KH.KILL_COMBO_WINDOW
+            or combo.last_t + KH.KILL_COMBO_WINDOW - t)
+    if remaining <= 0 then return drop_announcement(self, "_feed_banner_view") end
+    local updated_t = special_banner_active
+        and special_banner.started_t
+        or combo.updated_t
+    local intro = clamp((t - (updated_t or t)) / 0.15, 0, 1)
+    local fade_out = clamp(remaining / 0.35, 0, 1)
+    local banner_alpha = alpha * fade_out
+    local scale = 1 + (1 - intro) * 0.06
+    local bw = banner_w * scale
+    local bh = banner_h * scale
+    local bx = block_center - bw * 0.5
+    local by = block_top - (bh - banner_h) * 0.5
+    local color = special_banner_active
+        and (special_banner.color or KH.HUD_ACCENT_COLOR)
+        or combo_color(combo.count)
+
+    local label = special_banner_active
+        and special_banner.label
+        or combo.label
+        or combo_label(combo.count, combo.label_variant)
+    local font = tweak_data.menu.pd2_large_font or "fonts/font_large_mf"
+    panel, banner_alpha = announcement_target(self, "_feed_banner_view", panel,
+        special_banner or combo, label, font, color, bx, by, bw, bh, size, intro, banner_alpha)
+    if not panel then return end
+
+    KH.DrawTacticalFrame(
+        panel,
+        bx,
+        by,
+        bw,
+        bh,
+        color,
+        banner_alpha,
+        103,
+        KH.BANNER_FRAME_STYLE
+    )
+
+    local multikill_style = not special_banner_active or special_banner.multikill_style == true
+    local arrow_group_w = multikill_style
+        and C.MULTIKILL_CHEVRON_GROUP_W or C.SPECIAL_CHEVRON_GROUP_W
+    local arrow_margin = multikill_style
+        and C.MULTIKILL_CHEVRON_MARGIN or C.SPECIAL_CHEVRON_MARGIN
+    local arrow_reserved = arrow_margin + arrow_group_w + C.BANNER_CHEVRON_TEXT_GAP
+    local arrow_y = by + bh * 0.5
+    local left_arrow_x = bx + arrow_margin
+    local right_arrow_x = bx + bw - arrow_margin - arrow_group_w
+
+    if not multikill_style then
+        draw_chevrons(panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106)
+        draw_chevrons(panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106)
+    else
+        local filled = special_banner_active and C.MULTIKILL_CHEVRON_SLOTS
+            or multikill_chevron_fill(combo.count)
+        draw_multikill_chevrons(
+            panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, filled
+        )
+        draw_multikill_chevrons(
+            panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, filled
+        )
+    end
+
+    local text_x = bx + arrow_reserved
+    local text_w = math.max(1, bw - arrow_reserved * 2)
+    local font_size = clamp(size * 0.65, 17, 27)
+    if special_banner_active and special_banner.multikill_style then
+        font_size = math.min(font_size,
+            text_w / math.max(1, approximate_text_width(label, 1)))
+    end
+    draw_glowing_text(
+        panel,
+        label,
+        font,
+        font_size,
+        color,
+        text_x,
+        by,
+        text_w,
+        bh,
+        banner_alpha,
+        106
+    )
+end
+
+function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base_banner_w, medal_h)
+    local medal_card = self._medal_card
+    local remaining = medal_card.preview
+        and KH.MEDAL_CARD_DURATION
+        or medal_card.t_end - t
+    if remaining <= 0 then return drop_announcement(self, "_feed_medal_view") end
+    local intro = clamp((t - (medal_card.started_t or t)) / 0.15, 0, 1)
+    local fade_out = clamp(remaining / 0.3, 0, 1)
+    local medal_alpha = alpha * fade_out
+    local scale = 1 + (1 - intro) * 0.05
+    local mw = base_banner_w * scale
+    local mh = medal_h * scale
+    local mx = block_center - mw * 0.5
+    local my = medal_y - (mh - medal_h) * 0.5
+    local medal_color = medal_card.color or KH.HUD_ACCENT_COLOR
+
+    local font = tweak_data.menu.pd2_medium_font or "fonts/font_medium_mf"
+    panel, medal_alpha = announcement_target(self, "_feed_medal_view", panel,
+        medal_card, medal_card.label, font, medal_color, mx, my, mw, mh, size, intro, medal_alpha)
+    if not panel then return end
+
+    KH.DrawMedalFrame(
+        panel, mx, my, mw, mh, medal_color, medal_alpha, 101
+    )
+
+    local content_padding = KH.MEDAL_CONTENT_PADDING
+    if medal_card.kind == KH.MEDAL_KIND_WEAPON_STREAK then
+        content_padding = KH.MEDAL_CHEVRON_MARGIN
+            + KH.MEDAL_CHEVRON_GROUP_W
+            + KH.MEDAL_CHEVRON_TEXT_GAP
+        local arrow_y = my + mh * 0.5
+        draw_chevrons(
+            panel,
+            mx + KH.MEDAL_CHEVRON_MARGIN,
+            arrow_y,
+            1,
+            medal_color,
+            medal_alpha,
+            104,
+            KH.MEDAL_CHEVRON_STYLE
+        )
+        draw_chevrons(
+            panel,
+            mx + mw - KH.MEDAL_CHEVRON_MARGIN - KH.MEDAL_CHEVRON_GROUP_W,
+            arrow_y,
+            -1,
+            medal_color,
+            medal_alpha,
+            104,
+            KH.MEDAL_CHEVRON_STYLE
+        )
+    end
+
+    local font_size = clamp(size * 0.48, 15, 21)
+    local text_x = mx + content_padding
+    local text_w = math.max(1, mw - content_padding * 2)
+
+    local icon = medal_card.icon
+    if icon and icon.texture then
+        local icon_size = clamp(
+            mh * KH.MEDAL_ICON_H_RATIO, KH.MEDAL_ICON_MIN, KH.MEDAL_ICON_MAX
+        )
+        local reserved = icon_size + KH.MEDAL_ICON_TEXT_GAP
+        text_x = text_x + reserved
+        text_w = math.max(1, text_w - reserved)
+
+        local label_w = approximate_text_width(medal_card.label, font_size)
+        local params = {
+            layer   = 104,
+            w       = icon_size,
+            h       = icon_size,
+            x       = text_x + (text_w - label_w) * 0.5 - reserved,
+            y       = my + (mh - icon_size) * 0.5,
+            texture = icon.texture,
+        }
+        if icon.rect then
+            params.texture_rect = icon.rect
+        end
+
+        local bmp = panel:bitmap(params)
+        bmp:set_color(medal_card.icon_color or medal_color)
+        bmp:set_alpha(medal_alpha)
+        if icon.rotation then
+            bmp:set_rotation(icon.rotation)
+        end
+    end
+
+    draw_glowing_text(
+        panel,
+        medal_card.label,
+        font,
+        font_size,
+        medal_color,
+        text_x,
+        my,
+        text_w,
+        mh,
+        medal_alpha,
+        104
+    )
+end
+
 function KH:render_killfeed(panel, w, h, size, alpha, radius)
     local s = self.settings
-    local t = now()
+    if self._killfeed_row and (not s.enable_killfeed or #self._kills == 0) then
+        self:clear_killfeed_row()
+    end
 
     -- Killfeed rendering (moved from core.lua lines 2566-3038)
     local combo = self._kill_combo
@@ -439,7 +823,14 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
     local special_banner_active = special_banner ~= nil
     local banner_active = special_banner_active or combo_active
     local medal_card_active = medal_card ~= nil
+    if self._feed_banner_view and not (s.enable_killfeed and banner_active) then
+        drop_announcement(self, "_feed_banner_view")
+    end
+    if self._feed_medal_view and not (s.enable_killfeed and medal_card_active) then
+        drop_announcement(self, "_feed_medal_view")
+    end
     if s.enable_killfeed and (#self._kills > 0 or banner_active or medal_card_active) then
+        local t = now()
         local killfeed_limit = killfeed_size(s)
         local visible_count = math.min(#self._kills, killfeed_limit)
         local item_h = clamp(size * 0.72 + 6, 28, 42)
@@ -450,22 +841,27 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         local text_gap = clamp(size * 0.14, 4, 7)
         local headshot_icon_size = clamp(item_h * 0.52, 15, 20)
         local headshot_icon_gap = clamp(size * 0.1, 3, 5)
-        local score_total_text = visible_count > 0
-            and self._killfeed_score_has_value
-            and format_kill_score(self._killfeed_score_total)
+        local first_kill = #self._kills - visible_count + 1
+        local score_value = visible_count > 0 and self._killfeed_score_has_value and self._killfeed_score_total
+        local row = self._killfeed_row
+        local root = self._combat_root
+        if row and not row_matches(row, self._kills, first_kill, visible_count,
+                score_value, w, h, size, kill_font) then
+            self:clear_killfeed_row()
+            row = nil
+        end
+        local reuse = row ~= nil
         local score_font_size = kill_font_size
-        local score_w = score_total_text
-            and math.max(
-                item_h,
-                math.ceil(
-                    approximate_text_width(score_total_text, score_font_size)
-                        + text_padding * 2
-                )
-            )
-            or 0
+        local score_total_text, score_w
+        if row then
+            score_total_text, score_w = row.score_text, row.score_w
+        else
+            score_total_text = score_value and format_kill_score(score_value)
+            score_w = score_total_text and math.max(item_h, math.ceil(
+                approximate_text_width(score_total_text, score_font_size) + text_padding * 2)) or 0
+        end
         local score_gap = score_total_text and item_gap or 0
         local available_w = math.max(1, w - 16 - score_w - score_gap)
-        local first_kill = #self._kills - visible_count + 1
         local banner_w = math.min(clamp(size * 7.5, 220, 320), math.max(1, w - 16))
         local base_banner_w = banner_w
         if special_banner_active and special_banner.multikill_style then
@@ -475,70 +871,59 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             banner_w = math.min(math.max(1, w - 16), math.max(banner_w, label_w + reserved * 2 + 12))
         end
 
-        local stealth_label = KH.localized_text
-            and KH.localized_text("ky_hud_stealth_kill_label", "STEALTH")
-            or "STEALTH"
-
-        measure_killfeed_entries(
-            panel,
-            self._kills,
-            first_kill,
-            visible_count,
-            kill_font,
-            kill_font_size,
-            stealth_label
-        )
-
-        local item_widths = {}
-        local desired_row_w = 0
-        for slot = 1, visible_count do
-            local kill = self._kills[first_kill + slot - 1]
-            local name_w = kill._measured_name_w
-                or approximate_text_width(kill._full_display_text or kill.display_text or kill.name, kill_font_size)
-            local score_w = kill.score_text
-                and (kill._measured_score_w or approximate_text_width(kill.score_text, kill_font_size))
-                or 0
-            local content_gap = kill.score_text and text_gap or 0
-            local leading_icon = kill.sentry_icon
-                or kill.throw_icon
-                or kill.action_icon
-                or (kill.headshot and kill.headshot_icon)
-            local icon_reserved = leading_icon
-                and (headshot_icon_size + headshot_icon_gap)
-                or 0
-            local item_w = math.ceil(
-                icon_reserved + name_w + score_w + content_gap + text_padding * 2
-            )
-            item_w = math.max(item_h, item_w)
-            item_widths[slot] = item_w
-            desired_row_w = desired_row_w + item_w
-        end
-
-        if visible_count > 1 then
-            item_gap = math.min(
-                item_gap,
-                math.max(0, (available_w - desired_row_w) / (visible_count - 1))
-            )
-        end
-
-        local item_budget = math.max(1, available_w - item_gap * math.max(0, visible_count - 1))
-        if desired_row_w > item_budget and desired_row_w > 0 then
-            local scale = item_budget / desired_row_w
-            desired_row_w = 0
+        local item_widths, item_offsets
+        local feed_row_w = row and row.feed_w or 0
+        if not row and visible_count > 0 then
+            measure_killfeed_entries(panel, self._kills, first_kill, visible_count, kill_font, kill_font_size)
+            item_widths = {}
+            local desired_row_w = 0
             for slot = 1, visible_count do
-                item_widths[slot] = math.max(1, item_widths[slot] * scale)
-                desired_row_w = desired_row_w + item_widths[slot]
+                local kill = self._kills[first_kill + slot - 1]
+                local name_w = kill._measured_name_w
+                    or approximate_text_width(kill._full_display_text or kill.display_text or kill.name, kill_font_size)
+                local score_w = kill.score_text
+                    and (kill._measured_score_w or approximate_text_width(kill.score_text, kill_font_size))
+                    or 0
+                local content_gap = kill.score_text and text_gap or 0
+                local leading_icon = kill.sentry_icon
+                    or kill.throw_icon
+                    or kill.action_icon
+                    or (kill.headshot and kill.headshot_icon)
+                local icon_reserved = leading_icon
+                    and (headshot_icon_size + headshot_icon_gap)
+                    or 0
+                local item_w = math.ceil(
+                    icon_reserved + name_w + score_w + content_gap + text_padding * 2
+                )
+                item_w = math.max(item_h, item_w)
+                item_widths[slot] = item_w
+                desired_row_w = desired_row_w + item_w
             end
-        end
 
-        local feed_row_w = visible_count > 0
-            and desired_row_w + item_gap * (visible_count - 1)
-            or 0
-        local item_offsets = {}
-        local next_offset = 0
-        for slot = 1, visible_count do
-            item_offsets[slot] = next_offset
-            next_offset = next_offset + item_widths[slot] + item_gap
+            if visible_count > 1 then
+                item_gap = math.min(
+                    item_gap,
+                    math.max(0, (available_w - desired_row_w) / (visible_count - 1))
+                )
+            end
+
+            local item_budget = math.max(1, available_w - item_gap * math.max(0, visible_count - 1))
+            if desired_row_w > item_budget and desired_row_w > 0 then
+                local scale = item_budget / desired_row_w
+                desired_row_w = 0
+                for slot = 1, visible_count do
+                    item_widths[slot] = math.max(1, item_widths[slot] * scale)
+                    desired_row_w = desired_row_w + item_widths[slot]
+                end
+            end
+
+            feed_row_w = desired_row_w + item_gap * (visible_count - 1)
+            item_offsets = {}
+            local next_offset = 0
+            for slot = 1, visible_count do
+                item_offsets[slot] = next_offset
+                next_offset = next_offset + item_widths[slot] + item_gap
+            end
         end
         local banner_h = math.max(38, size + 8)
         local banner_feed_gap = KH.BANNER_FRAME_EXTENSION
@@ -562,7 +947,28 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         local block_center = block_x + block_w * 0.5
         local card_row_x = block_center - card_row_w * 0.5
 
-        if score_total_text then
+        if not row and root and alive(root) and visible_count > 0 and panel == self._panel then
+            row = mount_row({root = root, count = visible_count, score_text = score_total_text,
+                score_value = score_value, score_w = score_w,
+                w = w, h = h, size = size, font = kill_font, y = feed_y, feed_w = feed_row_w,
+                language = s.language, localization = managers.localization},
+                self._kills, first_kill, item_widths, item_offsets, card_row_x, item_h, score_w, score_gap)
+            self._killfeed_row = row
+        end
+        if row then
+            row.alpha = alpha
+            -- Reserve a new medal immediately. When the slot empties, move
+            -- back without snapping or restarting the tween at each draw.
+            if row.target_y ~= feed_y then
+                -- A late draw must not replay a return that already elapsed.
+                row.return_t = row.medal_end and not medal_card_active and math.min(t, row.medal_end) or nil
+                row.from_y, row.target_y = row.y, feed_y
+            end
+            row.medal_end = medal_card and (medal_card.preview and math.huge or medal_card.t_end)
+            feed_y = 0
+        end
+
+        if score_total_text and not reuse then
             local newest = self._kills[#self._kills]
             local score_intro = newest and newest.start_t
                 and clamp((t - newest.start_t) / C.KILL_SCROLL_TIME, 0, 1)
@@ -571,6 +977,10 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 and KH.KILLFEED_SCORE_PENALTY_COLOR
                 or KH.KILLFEED_SCORE_COLOR
             local score_alpha = alpha * score_intro
+            local panel, card_row_x = panel, card_row_x
+            if row then
+                panel, card_row_x, score_alpha = row.score, 0, 1
+            end
             draw_killfeed_card_frame(
                 panel,
                 card_row_x,
@@ -598,187 +1008,15 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         end
 
         if banner_active then
-            local remaining = special_banner_active
-                and (special_banner.preview
-                    and KH.SPECIAL_KILL_BANNER_DURATION
-                    or special_banner.t_end - t)
-                or (combo.preview
-                    and KH.KILL_COMBO_WINDOW
-                    or combo.last_t + KH.KILL_COMBO_WINDOW - t)
-            if remaining > 0 then
-                local updated_t = special_banner_active
-                    and special_banner.started_t
-                    or combo.updated_t
-                local intro = clamp((t - (updated_t or t)) / 0.15, 0, 1)
-                local fade_out = clamp(remaining / 0.35, 0, 1)
-                local banner_alpha = alpha * fade_out
-                local scale = 1 + (1 - intro) * 0.06
-                local bw = banner_w * scale
-                local bh = banner_h * scale
-                local bx = block_center - bw * 0.5
-                local by = block_top - (bh - banner_h) * 0.5
-                local color = special_banner_active
-                    and (special_banner.color or KH.HUD_ACCENT_COLOR)
-                    or combo_color(combo.count)
-
-                KH.DrawTacticalFrame(
-                    panel,
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    color,
-                    banner_alpha,
-                    103,
-                    KH.BANNER_FRAME_STYLE
-                )
-
-                local multikill_style = not special_banner_active or special_banner.multikill_style == true
-                local arrow_group_w = multikill_style
-                    and C.MULTIKILL_CHEVRON_GROUP_W or C.SPECIAL_CHEVRON_GROUP_W
-                local arrow_margin = multikill_style
-                    and C.MULTIKILL_CHEVRON_MARGIN or C.SPECIAL_CHEVRON_MARGIN
-                local arrow_reserved = arrow_margin + arrow_group_w + C.BANNER_CHEVRON_TEXT_GAP
-                local arrow_y = by + bh * 0.5
-                local left_arrow_x = bx + arrow_margin
-                local right_arrow_x = bx + bw - arrow_margin - arrow_group_w
-
-                if not multikill_style then
-                    draw_chevrons(panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106)
-                    draw_chevrons(panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106)
-                else
-                    local filled = special_banner_active and C.MULTIKILL_CHEVRON_SLOTS
-                        or multikill_chevron_fill(combo.count)
-                    draw_multikill_chevrons(
-                        panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, filled
-                    )
-                    draw_multikill_chevrons(
-                        panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, filled
-                    )
-                end
-
-                local text_x = bx + arrow_reserved
-                local text_w = math.max(1, bw - arrow_reserved * 2)
-                local font_size = clamp(size * 0.65, 17, 27)
-                local label = special_banner_active
-                    and special_banner.label
-                    or combo.label
-                    or combo_label(combo.count, combo.label_variant)
-                if special_banner_active and special_banner.multikill_style then
-                    font_size = math.min(font_size,
-                        text_w / math.max(1, approximate_text_width(label, 1)))
-                end
-                draw_glowing_text(
-                    panel,
-                    label,
-                    tweak_data.menu.pd2_large_font or "fonts/font_large_mf",
-                    font_size,
-                    color,
-                    text_x,
-                    by,
-                    text_w,
-                    bh,
-                    banner_alpha,
-                    106
-                )
-            end
+            self:render_feed_banner(panel, t, alpha, size, block_center, block_top, banner_w, banner_h)
+        end
+        if medal_card_active then
+            self:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base_banner_w, medal_h)
         end
 
-        if medal_card_active then
-            local remaining = medal_card.preview
-                and KH.MEDAL_CARD_DURATION
-                or medal_card.t_end - t
-            if remaining > 0 then
-                local intro = clamp((t - (medal_card.started_t or t)) / 0.15, 0, 1)
-                local fade_out = clamp(remaining / 0.3, 0, 1)
-                local medal_alpha = alpha * fade_out
-                local scale = 1 + (1 - intro) * 0.05
-                local mw = base_banner_w * scale
-                local mh = medal_h * scale
-                local mx = block_center - mw * 0.5
-                local my = medal_y - (mh - medal_h) * 0.5
-                local medal_color = medal_card.color or KH.HUD_ACCENT_COLOR
-
-                KH.DrawMedalFrame(
-                    panel, mx, my, mw, mh, medal_color, medal_alpha, 101
-                )
-
-                local content_padding = KH.MEDAL_CONTENT_PADDING
-                if medal_card.kind == KH.MEDAL_KIND_WEAPON_STREAK then
-                    content_padding = KH.MEDAL_CHEVRON_MARGIN
-                        + KH.MEDAL_CHEVRON_GROUP_W
-                        + KH.MEDAL_CHEVRON_TEXT_GAP
-                    local arrow_y = my + mh * 0.5
-                    draw_chevrons(
-                        panel,
-                        mx + KH.MEDAL_CHEVRON_MARGIN,
-                        arrow_y,
-                        1,
-                        medal_color,
-                        medal_alpha,
-                        104,
-                        KH.MEDAL_CHEVRON_STYLE
-                    )
-                    draw_chevrons(
-                        panel,
-                        mx + mw - KH.MEDAL_CHEVRON_MARGIN - KH.MEDAL_CHEVRON_GROUP_W,
-                        arrow_y,
-                        -1,
-                        medal_color,
-                        medal_alpha,
-                        104,
-                        KH.MEDAL_CHEVRON_STYLE
-                    )
-                end
-
-                local font_size = clamp(size * 0.48, 15, 21)
-                local text_x = mx + content_padding
-                local text_w = math.max(1, mw - content_padding * 2)
-
-                local icon = medal_card.icon
-                if icon and icon.texture then
-                    local icon_size = clamp(
-                        mh * KH.MEDAL_ICON_H_RATIO, KH.MEDAL_ICON_MIN, KH.MEDAL_ICON_MAX
-                    )
-                    local reserved = icon_size + KH.MEDAL_ICON_TEXT_GAP
-                    text_x = text_x + reserved
-                    text_w = math.max(1, text_w - reserved)
-
-                    local label_w = approximate_text_width(medal_card.label, font_size)
-                    local params = {
-                        layer   = 104,
-                        w       = icon_size,
-                        h       = icon_size,
-                        x       = text_x + (text_w - label_w) * 0.5 - reserved,
-                        y       = my + (mh - icon_size) * 0.5,
-                        texture = icon.texture,
-                    }
-                    if icon.rect then
-                        params.texture_rect = icon.rect
-                    end
-
-                    local bmp = panel:bitmap(params)
-                    bmp:set_color(medal_card.icon_color or medal_color)
-                    bmp:set_alpha(medal_alpha)
-                    if icon.rotation then
-                        bmp:set_rotation(icon.rotation)
-                    end
-                end
-
-                draw_glowing_text(
-                    panel,
-                    medal_card.label,
-                    tweak_data.menu.pd2_medium_font or "fonts/font_medium_mf",
-                    font_size,
-                    medal_color,
-                    text_x,
-                    my,
-                    text_w,
-                    mh,
-                    medal_alpha,
-                    104
-                )
-            end
+        if reuse then
+            present_row(row, t, true)
+            return
         end
 
         local newest = self._kills[#self._kills]
@@ -793,16 +1031,11 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             local item_w = item_widths[slot]
             local item_x = feed_x + item_offsets[slot]
 
-            local life = 1
-            if kill.start_t and kill.t_end then
-                local dur = kill.t_end - kill.start_t
-                if dur > 0 then
-                    life = clamp(1 - ((t - kill.start_t) / dur), 0, 1)
-                end
-            end
-
-            local item_alpha = alpha * (0.25 + 0.75 * life)
-            if slot == visible_count then
+            local item_alpha = card_opacity(kill, t, alpha)
+            local panel = panel
+            if row then
+                panel, item_x, item_alpha = row[slot].panel, 0, 1
+            elseif slot == visible_count then
                 item_alpha = item_alpha * scroll
                 item_x = item_x + 18 * (1 - scroll)
             end
@@ -919,6 +1152,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 })
             end
         end
+        if row then present_row(row, t, true) end
     end
 end
 
