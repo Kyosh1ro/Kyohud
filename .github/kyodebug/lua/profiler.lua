@@ -1,0 +1,501 @@
+-- The diagnostic mod is the opt-in. No file flags, native UI changes or global timers.
+if RequiredScript ~= "lib/managers/hudmanagerpd2" or not HUDManager or not Hooks then return end
+local KD = rawget(_G, "KyoDebug") or { _kyodebug = true }
+if type(KD) ~= "table" or KD._kyodebug ~= true or KD.profiler then return end
+_G.KyoDebug = KD
+KD.profiler = true
+
+local WARMUP, WINDOW, MAX_FRAMES, MAX_CAPTURES = 3, 20, 12000, 12
+local current, owner, warm, last, serial = nil, nil, nil, nil, 0
+local PERIOD, COMBAT_INTERVAL, MAX_COMBAT = 120, 60, 2
+local used = {}
+local anchor, last_count, combat_windows
+local blocked, next_check
+
+local function finite(x)
+    return type(x) == "number" and x > -math.huge and x < math.huge
+end
+
+local function read_number(fn, ...)
+    if type(fn) ~= "function" then return end
+    local ok, x = pcall(fn, ...)
+    if ok and finite(x) and x >= 0 then return x end
+end
+
+-- ModPath is shared and changes with the loader. Verify each callable separately.
+local function owned(fn, file)
+    if type(fn) ~= "function" or not debug or type(debug.getinfo) ~= "function" then return false end
+    local ok, info = pcall(debug.getinfo, fn, "S")
+    if not ok or not info or type(info.source) ~= "string" then return false end
+    local path = "/" .. info.source:lower():gsub("^[@=]", ""):gsub("\\", "/"):gsub("/+", "/")
+    local suffix = "/mods/kyodev/lua/" .. file .. ".lua"
+    return path:sub(-#suffix) == suffix and not path:find("/../", 1, true)
+        and path:find("/mods/", 1, true) == #path - #suffix + 1
+end
+
+local function emit(kind, c, data)
+    pcall(log, "[KyoDebug] PERF " .. kind .. " mods/kyodev/ id=" .. c.id .. " " .. data)
+end
+
+local function memory(c)
+    local kb = read_number(collectgarbage, "count")
+    if kb then c.peak = math.max(c.peak or kb, kb) end
+    return kb
+end
+
+-- A temporary per-function bracket measures just kyodev, not all HUDManager hooks.
+-- No pcall around the original: errors propagate, and nil holes/arity survive.
+local function bucket(c, name)
+    local row = { name = name, n = 0, valid = 0, sum = 0, peak = 0, slow = 0, slow5 = 0, slow10 = 0 }
+    c.phases[#c.phases+1] = row
+    return row
+end
+
+-- Attribute a whole draw to its newest visible card, not to the current
+-- mission mode. Mixed rows still count once. No game manager queries here.
+local function feed_kind(kh)
+    local kills = kh._kills
+    local last = type(kills) == "table" and kills[#kills]
+    if type(last) ~= "table" or not kh.settings or not kh.settings.enable_killfeed then return "idle" end
+    if last.action == "pager_answered" then return "pager" end
+    return last.stealth and "stealth" or "other"
+end
+
+local function feed_trigger(kh)
+    if type(kh) ~= "table" or kh.hud or kh._debug_preview_active or (used.stealth and used.pager) then return end
+    local kind = feed_kind(kh)
+    if (kind == "stealth" or kind == "pager") and not used[kind] then return kind end
+end
+
+local function record(row, ms)
+    row.n = row.n + 1
+    if not ms or not finite(ms) then return end
+    row.valid = row.valid + 1
+    row.sum = row.sum + ms
+    row.peak = math.max(row.peak, ms)
+    if ms >= 2 - 1e-7 then row.slow = row.slow + 1 end
+    if ms >= 5 - 1e-7 then row.slow5 = row.slow5 + 1 end
+    if ms >= 10 - 1e-7 then row.slow10 = row.slow10 + 1 end
+end
+
+-- Classic only. Inspect method slots at the existing query, never call them.
+-- Keep functions, not game objects. Resolve source tags after the timing window.
+local MARKET = "lib/managers/blackmarketmanager"
+local FACTORY = "lib/managers/weaponfactorymanager"
+local SOURCES = {
+    {"base", "damage_multiplier"},
+    {"market", "damage_multiplier", MARKET},
+    {"ignore", "ignore_damage_upgrades", MARKET},
+    {"modified", "is_weapon_modified", MARKET},
+    {"convert", "_convert_add_to_mul", MARKET},
+    {"factory_id", "get_factory_id_by_weapon_id", FACTORY},
+    {"ammo", "get_ammo_data_from_weapon", FACTORY},
+    {"assembled", "get_assembled_blueprint", FACTORY},
+    {"forbidden", "_get_forbidden_parts", FACTORY},
+    {"override", "_get_override_parts", FACTORY},
+    {"part", "_part_data", FACTORY},
+    {"valid_part", "is_part_valid", FACTORY},
+    {"clone", "deep_clone", "core/lib/utils/coretable"}
+}
+
+-- Do not invoke a custom __index. False = missing, true = opaque.
+local function method(object, key)
+    for _ = 1, 8 do
+        if object == nil then return false end
+        if type(object) ~= "table" then return true end
+        local value = rawget(object, key)
+        if value ~= nil then return type(value) == "function" and value or true end
+        local mt = getmetatable(object)
+        if mt == nil then return false end
+        if type(mt) ~= "table" then return true end
+        object = rawget(mt, "__index")
+    end
+    return true
+end
+
+local function inspect_sources(probe, base)
+    if type(base) == "table" and type(rawget(base, "_blueprint")) == "table" then
+        probe.bp = probe.bp + 1
+    end
+    local m = rawget(_G, "managers")
+    for i, spec in ipairs(SOURCES) do
+        local owner = _G
+        if not spec[3] then owner = base
+        elseif spec[3] == MARKET then owner = m and rawget(m, "blackmarket")
+        elseif spec[3] == FACTORY then owner = m and rawget(m, "weapon_factory") end
+        local fn = method(owner, spec[2])
+        if probe[i] == nil then
+            probe[i] = fn
+        elseif fn ~= probe[i] and probe.changed[i] == nil then
+            probe.changed[i] = fn
+        end
+    end
+end
+
+local function source_tag(fn, expected)
+    if fn == false then return "missing" end
+    if type(fn) ~= "function" or not debug then return "unknown" end
+    local ok, info = pcall(debug.getinfo, fn, "S")
+    if not ok or not info or info.what ~= "Lua" or type(info.source) ~= "string"
+            or #info.source > 256 then return "unknown" end
+    local path = info.source:lower():gsub("^[@=]", ""):gsub("\\", "/"):gsub("%.lua$", "")
+    if expected then return path == expected and "file" or "other" end
+    if path == "lib/units/weapons/newraycastweaponbase" then return "new" end
+    if path == "lib/units/weapons/raycastweaponbase" then return "ray" end
+    return "other"
+end
+
+local function source_summary(probe)
+    local fields = {string.format(" compat_n=%d compat_err=%d bp_table=%d compat_cap=%d",
+        probe.n, probe.errors, probe.bp, probe.capped and 1 or 0)}
+    if probe.n > 0 and probe.errors == 0 then
+        for i, spec in ipairs(SOURCES) do
+            local tag = source_tag(probe[i], spec[3])
+            if probe.changed[i] ~= nil then tag = tag .. ">" .. source_tag(probe.changed[i], spec[3]) end
+            fields[#fields+1] = "src_" .. spec[1] .. "=" .. tag
+        end
+    end
+    return table.concat(fields, " ")
+end
+
+local function attach(c, object, key, original, name, split)
+    local p = bucket(c, name)
+    p.object, p.key, p.original = object, key, original
+    local short = split and bucket(c, name .. "_short")
+    local feed
+    if name == "killfeed" and not c.rt then
+        feed = {}
+        for _, kind in ipairs({"idle", "other", "stealth", "pager", "build", "reuse"}) do
+            feed[kind] = bucket(c, "feed_" .. kind)
+        end
+    end
+    local function completed(start, previous, ...)
+        if current == c then
+            local stop = read_number(c.clock)
+            local ms = start and stop and stop >= start and (stop - start) * 1000
+            record(short and object._update_ran_now == false and short or p, ms)
+            if feed then
+                record(feed[feed_kind(object)], ms)
+                local row = object._killfeed_row
+                if row then record(previous == row and feed.reuse or feed.build, ms) end
+            end
+        end
+        return ...
+    end
+    function p.wrapper(...)
+        if current ~= c then return original(...) end
+        local previous = feed and object._killfeed_row
+        local start = read_number(c.clock)
+        return completed(start, previous, original(...))
+    end
+    if name == "damage_native" and not c.rt then
+        local timed = p.wrapper
+        c.sources = {n = 0, errors = 0, bp = 0, changed = {}}
+        function p.wrapper(...)
+            local probe = c.sources
+            if current == c and not probe.capped then
+                if probe.n < 96 then
+                    probe.n = probe.n + 1
+                    if not pcall(inspect_sources, probe, ...) then probe.errors = probe.errors + 1 end
+                else
+                    probe.capped = true
+                end
+            end
+            return timed(...)
+        end
+    end
+    rawset(object, key, p.wrapper)
+    return p.wrapper
+end
+
+local function watch(c, object, key, file, name, split)
+    if type(object) ~= "table" then return end
+    local original = rawget(object, key)
+    if owned(original, file) then return attach(c, object, key, original, name, split) end
+end
+
+-- Only inspect upvalues of the verified original, once per window.
+-- No global debug hook, and no partial breakdown for stripped or unfamiliar chunks.
+local STAT_IDS = { "passive_health_regen", "damage_increase", "damage_reduction",
+    "melee_damage_increase", "total_dodge_chance" }
+
+local function stat_cards(refresh)
+    if not debug or type(debug.getupvalue) ~= "function" then return end
+    local ids, cards
+    for i = 1, 16 do
+        local ok, key, value = pcall(debug.getupvalue, refresh, i)
+        if not ok or not key then break end
+        if key == "STAT_CARD_BUFF_IDS" then ids = value end
+        if key == "STAT_CARD_VALUE_TEXT" then cards = value end
+    end
+    if type(ids) ~= "table" or type(cards) ~= "table" or #ids ~= #STAT_IDS then return end
+    local seen, count = {}, 0
+    for _ in next, cards do
+        count = count + 1
+        if count > #STAT_IDS then return end
+    end
+    for i, id in ipairs(STAT_IDS) do
+        local card = rawget(cards, id)
+        if rawget(ids, i) ~= id or type(card) ~= "table" or seen[card]
+                or type(rawget(card, "neutral")) ~= "string"
+                or not owned(rawget(card, "formatter"), "ky_buff_render") then return end
+        seen[card] = true
+    end
+    return cards
+end
+
+local function watch_stats(c, kh)
+    local refresh = rawget(kh, "RefreshCalculatedBuffValues")
+    if not watch(c, kh, "RefreshCalculatedBuffValues", "ky_buff_render", "buff_values") then
+        return "unavailable"
+    end
+    local cards = stat_cards(refresh)
+    if not cards then return "aggregate" end
+    c.cards = cards
+    watch(c, kh, "ReadDamageMultiplier", "ky_buff_render", "damage_native")
+    for _, id in ipairs(STAT_IDS) do
+        local card = rawget(cards, id)
+        attach(c, card, "formatter", rawget(card, "formatter"), id)
+    end
+    return "detail"
+end
+
+local function finish(reason)
+    local c = current
+    if not c then return end
+    current = nil
+    for _, p in ipairs(c.phases) do
+        -- Never undo a subsequent redefinition or overwrite someone else's wrapper.
+        if p.object then
+            local ours = rawget(p.object, p.key) == p.wrapper
+            if (p.key == "formatter" and (not ours or rawget(c.cards, p.name) ~= p.object))
+                    or ((p.key == "RefreshCalculatedBuffValues" or p.key == "ReadDamageMultiplier") and not ours) then
+                c.stats = "partial"
+            end
+            if ours then rawset(p.object, p.key, p.original) end
+        end
+    end
+    local kb = memory(c)
+    local delta = kb and c.heap and string.format("%.0f", kb - c.heap) or "?"
+    local sources = ""
+    if c.sources then
+        local ok, tags = pcall(source_summary, c.sources)
+        c.sources = nil
+        sources = ok and tags or " compat=unavailable"
+    end
+    emit("SUMMARY", c, string.format("triggers=%s stop=%s frames=%d gap33=%d gap50=%d gap_max_ms=%.2f heap_delta_kb=%s heap_peak_kb=%s",
+        c.triggers, reason, c.frames, c.gap33, c.gap50, c.max_gap, delta,
+        c.peak and string.format("%.0f", c.peak) or "?") .. " " .. c.context .. " stats=" .. c.stats .. sources)
+    for _, p in ipairs(c.phases) do
+        local avg = p.valid > 0 and string.format("%.3f", p.sum / p.valid) or "?"
+        local peak = p.valid > 0 and string.format("%.3f", p.peak) or "?"
+        emit("PHASE", c, string.format("phase=%s n=%d valid=%d avg_ms=%s max_ms=%s slow2=%d slow5=%d slow10=%d",
+            p.name, p.n, p.valid, avg, peak, p.slow, p.slow5, p.slow10))
+    end
+end
+
+-- A failed ownership check is not a measurement. Never log the rejected path.
+local reported_refusal = false
+local function source_problem(kh, rt)
+    if not debug or type(debug.getinfo) ~= "function" then return "source_api_unavailable" end
+    if not owned(kh.draw, "core") then return "draw_unverified" end
+    if rt then
+        if not owned(rt.update, "hud/runtime") then return "runtime_unverified" end
+    else
+        if not owned(kh.ensure_panel, "core") then return "panel_unverified" end
+        if not owned(kh.hudlist.update, "hudlist") then return "provider_unverified" end
+    end
+end
+
+local function start(kh, t, trigger)
+    if used[trigger] or blocked or (not current and serial >= MAX_CAPTURES) then return end
+    if current then
+        -- Simultaneous events share one bracket; each can extend it only once.
+        used[trigger] = true
+        current.triggers = current.triggers .. "+" .. trigger
+        current.until_t = t + WINDOW
+        return
+    end
+    local rt = kh.hud and kh.hud.runtime
+    local problem = source_problem(kh, rt)
+    if problem then
+        blocked = true
+        if not reported_refusal then
+            reported_refusal = true
+            pcall(log, "[KyoDebug] CHECK reason=" .. problem)
+        end
+        return
+    end
+    if rt and rt._residual_probe then
+        blocked = true
+        emit("SKIP", {id = 0}, "reason=manual_probe")
+        return
+    end
+    if trigger == "combat" then combat_windows = combat_windows + 1 end
+    if trigger ~= "periodic" and trigger ~= "combat" then used[trigger] = true end
+    anchor = t
+    serial = serial + 1
+    local c = { id = serial, kh = kh, rt = rt, triggers = trigger, until_t = t + WINDOW,
+        frames = 0, gap33 = 0, gap50 = 0, max_gap = 0, next_heap = t + 1,
+        phases = {}, clock = os and os.clock }
+    current = c
+    if rt then
+        c.update = watch(c, rt, "update", "hud/runtime", "runtime")
+        watch(c, kh.hud.player, "update", "hud/player", "player", true)
+        watch(c, kh.hud.crew, "update", "hud/crew", "crew", true)
+        watch(c, kh.team_tab_view, "create", "hud/team_tab_view", "tab_build")
+        watch(c, kh.team_tab_view, "update", "hud/team_tab_view", "tab_update")
+        watch(c, kh.team_tab_data, "close", "hud/team_tab_data", "tab_data_close")
+    end
+    c.draw = watch(c, kh, "draw", "core", "draw")
+    c.provider = kh.hudlist
+    c.poll = watch(c, c.provider, "update", "hudlist", "buff_provider")
+    c.stats = watch_stats(c, kh)
+    watch(c, c.provider, "_notify", "hudlist", "buff_notify")
+    watch(c, kh, "_refresh_source_target", "ky_buff_render", "buff_target")
+    watch(c, kh, "RefreshEquippedSkillCounters", "ky_buff_render", "buff_counters")
+    watch(c, kh, "RefreshHackerPocketECMStatus", "ky_buff_render", "buff_hacker")
+    watch(c, kh, "SyncGameInfoBuffs", "core", "buff_sync")
+    watch(c, kh, "ensure_panel", "core", "panel")
+    watch(c, kh, "DrawBuffCellFrame", "ky_buff_render", "buff_frame")
+    watch(c, kh, "DrawTimedBuffProgress", "ky_buff_render", "buff_progress")
+    watch(c, kh, "RecordScoredKill", "ky_killfeed", "kill_score")
+    watch(c, kh, "_record_heist_score", "core", "score_event")
+    watch(c, kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
+    watch(c, kh, "MakeKillMedalCard", "ky_combat_medals", "medal_kill")
+    watch(c, kh, "MakeSentryKillMedalCard", "ky_combat_medals", "medal_sentry")
+    watch(c, kh, "MakeEventMedalCard", "ky_combat_medals", "medal_event")
+    watch(c, kh, "_show_medal_card", "core", "medal_queue")
+    watch(c, kh, "DrawMedalFrame", "ky_combat_medals", "medal_draw")
+    watch(c, kh, "_show_special_banner", "core", "banner_queue")
+    watch(c, kh, "DrawTacticalFrame", "ky_hud_banners", "banner_draw")
+    watch(c, kh, "render_killfeed", "ky_killfeed_render", "killfeed")
+    watch(c, kh, "animate_killfeed", "ky_killfeed_render", "feed_motion")
+    watch(c, kh, "render_feed_banner", "ky_killfeed_render", "feed_banner")
+    watch(c, kh, "render_feed_medal", "ky_killfeed_render", "feed_medal")
+    watch(c, kh, "add_kill", "core", "kill_event")
+    c.context = (KD.context and KD.context() or "state=? role=?")
+        .. (rt and " profile=redesign" or " profile=classic")
+    emit("BEGIN", c, "trigger=" .. trigger .. " " .. c.context .. " stats=" .. c.stats)
+    c.heap = memory(c)
+end
+
+local function live()
+    local unit = managers.player:player_unit()
+    return unit and alive(unit)
+end
+
+local function target(hud)
+    local kh = rawget(_G, "kyohud")
+    if type(kh) ~= "table" or kh._debug_preview_active then return end
+    -- Both versions can declare 1.1.0. Never downgrade a partial redesign to classic.
+    local rt
+    if kh.hud ~= nil then
+        if type(kh.hud) ~= "table" then return end
+        rt = kh.hud.runtime
+        if type(rt) ~= "table" or rt._manager ~= hud then return end
+    elseif kh._draw_unprofiled or type(kh.hudlist) ~= "table" then
+        return
+    end
+    if current and (kh ~= current.kh or rt ~= current.rt) then return end
+    local ok, ready = pcall(live)
+    if ok and ready then return kh end
+end
+
+local function tab(hud)
+    if blocked or used.tab or hud ~= owner or not last or not managers or managers.hud ~= hud then return end
+    local kh = target(hud)
+    if kh and kh.hud and kh.settings and kh.settings.enable_team_tab and kh.team_tab_view then
+        start(kh, last, "tab")
+    end
+end
+
+local function update(hud, t)
+    if not managers or managers.hud ~= hud then
+        if hud == owner then finish("manager_changed") end
+        return
+    end
+    if hud ~= owner then
+        finish("manager_changed")
+        owner, warm, last, next_check = hud, nil, nil, nil
+        used, blocked = {}, false
+        anchor, last_count, combat_windows = nil, nil, 0
+    end
+    if blocked or (not current and serial >= MAX_CAPTURES) then return end
+    if not finite(t) or (last and t < last) then
+        finish("time_reset")
+        last, warm, next_check = nil, nil, nil
+        anchor, last_count = nil, nil
+        return
+    end
+    last = t
+    if current and t >= current.until_t then finish("elapsed") end
+    if current and current.frames >= MAX_FRAMES then finish("frame_limit") end
+    if not current then
+        if serial >= MAX_CAPTURES then return end
+        -- Waiting for a live player or a later combat event: no profiling clocks.
+        if next_check and t < next_check and (not warm or used.start or t < warm + WARMUP) then
+            -- The normal idle period exceeds a card intro. Wake on a new
+            -- stealth/pager entry, then still validate target and provenance.
+            if not warm or not used.start or not feed_trigger(rawget(_G, "kyohud")) then return end
+        end
+        next_check = t + .25
+    end
+    local kh = target(hud)
+    if not kh then
+        finish("player_lost")
+        warm = nil
+        return
+    end
+    if current and (kh.draw ~= current.draw or (current.rt and current.rt.update ~= current.update)
+            or (current.poll and (kh.hudlist ~= current.provider or current.provider.update ~= current.poll))) then
+        finish("target_changed")
+        blocked = true
+        return
+    end
+    if current and current.rt and current.rt._residual_probe then
+        finish("manual_probe")
+        blocked = true
+        return
+    end
+    warm = warm or t
+    if not used.start and (not kh.hud or t - warm >= WARMUP) then start(kh, t, "start") end
+    if not used.assault and kh._event_assault_active == true then start(kh, t, "assault") end
+    local kills = (tonumber(kh._heist_kill_count) or 0) + (tonumber(kh._sentry_kill_count) or 0)
+    if not used.kill and kills > 0 then start(kh, t, "kill") end
+    local trigger = feed_trigger(kh)
+    if trigger then start(kh, t, trigger) end
+    -- One deadline per window, never catch up missed periods or extend on every kill.
+    anchor = anchor or t
+    if not current then
+        if t - anchor >= PERIOD then
+            start(kh, t, "periodic")
+        elseif combat_windows < MAX_COMBAT and t - anchor >= COMBAT_INTERVAL
+                and last_count and kills > last_count then
+            start(kh, t, "combat")
+        end
+    end
+    last_count = kills
+    local c = current
+    if not c then return end
+    if c.last then
+        local gap = (t - c.last) * 1000
+        c.max_gap = math.max(c.max_gap, gap)
+        -- Subtracting game timestamps can put an exact boundary just above it.
+        if gap > 33.3 + 1e-7 then c.gap33 = c.gap33 + 1 end
+        if gap > 50 + 1e-7 then c.gap50 = c.gap50 + 1 end
+    end
+    c.last, c.frames = t, c.frames + 1
+    if t >= c.next_heap then memory(c); c.next_heap = t + 1 end
+end
+
+local function destroy(hud)
+    if owner ~= hud then return end
+    finish("destroy")
+    owner, warm, last = nil, nil, nil
+end
+
+Hooks:PreHook(HUDManager, "update", "KyoDebug_Update", update)
+Hooks:PreHook(HUDManager, "show_stats_screen", "KyoDebug_Tab", tab)
+Hooks:PreHook(HUDManager, "destroy", "KyoDebug_Destroy", destroy)
+pcall(log, "[KyoDebug] PROFILER version=0.3.4")
