@@ -8,6 +8,8 @@ KyoHUD adds a killfeed, kill streak announcements, a combat score, and optional 
 - Kill streak and special enemy announcements.
 - Combat score and medals.
 - Active buffs displayed in a horizontal row.
+- Adaptive HUD positioning around subtitles and selected in-game notifications.
+- Optimized rendering for killfeed cards, combat score and buff timers.
 - English and French menus.
 
 ## Installation
