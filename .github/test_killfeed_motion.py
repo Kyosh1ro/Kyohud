@@ -99,14 +99,16 @@ class KillfeedMotionTests(unittest.TestCase):
             local first=find_label('STEALTH Guard')
             assert(first and first.color==kh.STEALTH_KILLFEED_COLOR)
             local start=full
+            local draws,draw=0,kh.draw
+            function kh:draw() draws=draws+1;return draw(self) end
             local x,y,a=location('STEALTH Guard')
             step(.06,.01)
             local u,v,b=location('STEALTH Guard')
-            assert(full==start and first==find_label('STEALTH Guard'))
+            assert(draws==0 and full==start and first==find_label('STEALTH Guard'))
             assert(math.abs(x-u-.9)<1e-6 and y==v and b>a, 'static during throttle')
             step(.06,.01)
             assert(location('STEALTH Guard')==u,'motion during pause')
-            step(.2,.14)
+            step(.2,.14);assert(draws==1)
             local final_x,_,final_a=location('STEALTH Guard')
             assert(math.abs(x-final_x-13.5)<1e-6)
             assert(math.abs(final_a-.8*(1-.75*.2/5))<1e-6)

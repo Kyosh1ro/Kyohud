@@ -25,20 +25,19 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         HEIST_SCORE_EDGE_MARGIN = 6,
     }
 
-    -- Labels resolved once and cached. The cache is populated only when
-    -- managers.localization is available, matching the original behavior.
-    local heist_score_labels_cache = nil
-    local function heist_score_labels()
-        if heist_score_labels_cache then return heist_score_labels_cache end
-
+    -- Do not carry translated labels across a localization or language change.
+    local labels_cache
+    local function heist_score_labels(language)
+        local loc = managers and managers.localization
+        if labels_cache and labels_cache.loc == loc and labels_cache.language == language then
+            return labels_cache
+        end
         local labels = {
+            loc = loc, language = language,
             total = localized_text("ky_hud_score_total", "TOTAL SCORE"),
-            best_streak = localized_text("ky_hud_score_best_streak", "BEST STREAK"),
             best_short = localized_text("ky_hud_score_best_short", "BEST"),
         }
-        if managers and managers.localization then
-            heist_score_labels_cache = labels
-        end
+        if loc then labels_cache = labels end
         return labels
     end
 
@@ -111,10 +110,15 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         })
     end
 
+    local function score_offset(hud, w, h, x, y, width, height)
+        if not hud.ClassicOffset then return 0 end
+        return hud:ClassicOffset("score", w, h, x, y + 1, width, height - 2)
+    end
+
     -- Renders the full heist score widget: total score, best streak (if enabled),
     -- and all supporting text elements. Called from KH:draw when the score is recorded.
-    local function draw_heist_score_widget(hud, panel, panel_w, panel_h, size, alpha, settings)
-        local labels = heist_score_labels()
+    local function paint_widget(hud, panel, panel_w, panel_h, size, alpha, settings)
+        local labels = heist_score_labels(settings.language)
         local total = hud._heist_score_total or 0
         local best_streak = hud._heist_score_best_streak or 0
         local show_best_streak = settings.show_best_streak ~= false
@@ -164,6 +168,13 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             C.HEIST_SCORE_EDGE_MARGIN,
             math.max(C.HEIST_SCORE_EDGE_MARGIN, panel_h - C.HEIST_SCORE_EDGE_MARGIN - block_h)
         )
+        local offset = score_offset(hud, panel_w, panel_h, x, y, block_w, block_h)
+        if panel == hud._heist_score_view then
+            panel.left, panel.top, panel.width, panel.height = x, y, block_w, block_h
+            if not panel:translate(offset) then error("HUD score translation refused") end
+        else
+            y = y + offset
+        end
         local total_color = total < 0
             and KILLFEED_SCORE_PENALTY_COLOR
             or KILLFEED_SCORE_COLOR
@@ -258,6 +269,41 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 alpha = alpha * 0.85,
             })
         end
+    end
+
+    -- A score change can affect every text width, the frame and the penalty
+    -- tint. Repaint the owned widget as a unit, never the killfeed's score.
+    local function draw_heist_score_widget(hud, panel, w, h, size, alpha, settings)
+        if hud._combat_root and panel == hud._panel then
+            local view = hud._heist_score_view
+            local best = settings.show_best_streak ~= false and (hud._heist_score_best_streak or 0)
+            local font = tweak_data.menu.pd2_small_font
+            local loc = managers and managers.localization
+            if view and view.total == hud._heist_score_total and view.best == best
+                    and view.w == w and view.h == h and view.size == size and view.alpha == alpha
+                    and view.x == settings.score_position_x and view.y == settings.score_position_y
+                    and view.loc == loc and view.language == settings.language and view.font == font
+                    and view:intact() and view:translate(score_offset(hud, w, h,
+                        view.left, view.top, view.width, view.height)) then return end
+            if not view or not alive(view.panel) then
+                view = hud:CreateCombatView("kyohud_heist_score")
+                hud._heist_score_view = view
+            end
+            if view then
+                if (#view == 0 or pcall(view.reset, view))
+                        and pcall(paint_widget, hud, view, w, h, size, alpha, settings) then
+                    view.total, view.best = hud._heist_score_total, best
+                    view.w, view.h, view.size, view.alpha = w, h, size, alpha
+                    view.x, view.y = settings.score_position_x, settings.score_position_y
+                    view.loc, view.language, view.font = loc, settings.language, font
+                    return
+                end
+                if not view:release() then view.size = nil; return end
+                hud._heist_score_view = nil
+            end
+        end
+        if panel == hud._panel then hud._transient_dirty = true end
+        paint_widget(hud, panel, w, h, size, alpha, settings)
     end
     KH.DrawHeistScoreWidget = draw_heist_score_widget
 

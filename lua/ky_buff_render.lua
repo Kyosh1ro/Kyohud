@@ -133,7 +133,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         b3[alpha_key] = value
     end
 
-    local function draw_buff_cell_frame(panel, x, y, w, h, alpha, layer, color)
+    local function draw_buff_cell_frame(panel, x, y, w, h, alpha, layer, color, reuse)
         local left, top, width, height = align_buff_cell_rect(x, y, w, h)
         local has_custom_outline = color ~= nil
         color = color or HUD_ACCENT_COLOR
@@ -150,16 +150,6 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             RENDER_CACHES.buff_cell_bg[bg_key] = bg_gradient
         end
 
-        panel:gradient({
-            x = left,
-            y = top,
-            w = width,
-            h = height,
-            orientation = "vertical",
-            gradient_points = bg_gradient,
-            layer = layer,
-        })
-
         -- Risers share the same gradient points table; `panel:gradient` accepts the
         -- same reference for both without modification.
         local edge_points = color_alpha_get(RENDER_CACHES.edge_points, color, bg_key)
@@ -171,6 +161,38 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             }
             color_alpha_set(RENDER_CACHES.edge_points, color, bg_key, edge_points)
         end
+        local footer_gradient = color_alpha_get(RENDER_CACHES.buff_cell_footer, color, bg_key)
+        if not footer_gradient then
+            footer_gradient = {
+                0,   color:with_alpha(alpha * C.BUFF_CELL_FOOTER_ALPHA_END),
+                0.5, color:with_alpha(alpha * C.BUFF_CELL_EDGE_ALPHA_BOTTOM),
+                1,   color:with_alpha(alpha * C.BUFF_CELL_FOOTER_ALPHA_END),
+            }
+            color_alpha_set(RENDER_CACHES.buff_cell_footer, color, bg_key, footer_gradient)
+        end
+
+        if reuse then
+            -- Only standard frames are retained. The accent is constant, and
+            -- the three immutable gradients use the same rounded alpha key.
+            if reuse.fill ~= bg_gradient then
+                if reuse[1]:set_gradient_points(bg_gradient) == false
+                        or reuse[2]:set_gradient_points(edge_points) == false
+                        or reuse[3]:set_gradient_points(edge_points) == false
+                        or reuse[4]:set_gradient_points(footer_gradient) == false then return false end
+                reuse.fill = bg_gradient
+            end
+            return true
+        end
+        panel:gradient({
+            x = left,
+            y = top,
+            w = width,
+            h = height,
+            orientation = "vertical",
+            gradient_points = bg_gradient,
+            layer = layer,
+        })
+
         panel:gradient({
             x = left,
             y = top,
@@ -189,16 +211,6 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             gradient_points = edge_points,
             layer = layer + 1,
         })
-
-        local footer_gradient = color_alpha_get(RENDER_CACHES.buff_cell_footer, color, bg_key)
-        if not footer_gradient then
-            footer_gradient = {
-                0,   color:with_alpha(alpha * C.BUFF_CELL_FOOTER_ALPHA_END),
-                0.5, color:with_alpha(alpha * C.BUFF_CELL_EDGE_ALPHA_BOTTOM),
-                1,   color:with_alpha(alpha * C.BUFF_CELL_FOOTER_ALPHA_END),
-            }
-            color_alpha_set(RENDER_CACHES.buff_cell_footer, color, bg_key, footer_gradient)
-        end
 
         panel:gradient({
             x = left,
@@ -251,6 +263,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 layer = outline_layer,
             })
         end
+        return bg_gradient
     end
     KH.DrawBuffCellFrame = draw_buff_cell_frame
 
@@ -263,27 +276,25 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- recedes continuously as the timer approaches zero.
     -- Generic static frames stay at three sides. A buff with an explicit frame
     -- color may use a complete static outline instead.
-    local function append_progress_segment(points, remaining_length, x1, y1, x2, y2, segment_length)
-        if remaining_length <= 0 or segment_length <= 0 then return remaining_length end
-
-        local visible_length = math.min(remaining_length, segment_length)
-        local ratio = visible_length / segment_length
-        if #points == 0 then
-            points[1] = Vector3(x1, y1, 0)
+    local function append_progress_segment(points, corners, remaining, x1, y1, x2, y2, length)
+        if remaining <= 0 or length <= 0 then return remaining end
+        local index = #points + 1
+        if remaining >= length then
+            local corner = corners and corners[index]
+            if not corner then
+                corner = Vector3(x2, y2, 0)
+                if corners then corners[index] = corner end
+            end
+            points[index] = corner
+            return remaining - length
         end
-        points[#points + 1] = Vector3(
-            x1 + (x2 - x1) * ratio,
-            y1 + (y2 - y1) * ratio,
-            0
-        )
-        return remaining_length - visible_length
+        -- Never move a vector that may still belong to an earlier polyline.
+        local ratio = remaining / length
+        points[index] = Vector3(x1 + (x2 - x1) * ratio, y1 + (y2 - y1) * ratio, 0)
+        return 0
     end
 
-    -- Shared progress-points buffer. `append_progress_segment` only reads/writes
-    -- `points[n]` for n up to the current count, and `draw_timed_buff_progress`
-    -- is the sole consumer. A per-draw clear is achieved by resetting the length
-    -- to zero in-place without allocating a new table.
-    local function draw_timed_buff_progress(panel, x, y, w, h, progress, color, alpha, layer)
+    local function draw_timed_buff_progress(panel, x, y, w, h, progress, color, alpha, layer, slot, reuse)
         progress = clamp(tonumber(progress) or 0, 0, 1)
         if progress <= 0 then return end
 
@@ -294,28 +305,43 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         local remaining_length = (w * 2 + h * 2) * progress
         local half_w = w * 0.5
 
-        -- Reuse the buffer in place: clear it without allocating a new table.
-        local points = RENDER_CACHES.progress
-        for i = #points, 1, -1 do
-            points[i] = nil
+        -- One immutable start and at most five complete endpoints per visible
+        -- slot. Keep the fractional endpoint live, including during a pulse.
+        local corners = slot and slot.corners
+        if slot and (not corners or corners.x ~= x or corners.y ~= y or corners.w ~= w or corners.h ~= h) then
+            corners = { x = x, y = y, w = w, h = h, Vector3(x + half_w, y, 0) }
+            slot.corners = corners
         end
+        local points = slot and slot.points or RENDER_CACHES.progress
+        for i = #points, 2, -1 do points[i] = nil end
+        points[1] = corners and corners[1] or Vector3(x + half_w, y, 0)
         remaining_length = append_progress_segment(
-            points, remaining_length, x + half_w, y, x + w, y, half_w
+            points, corners, remaining_length, x + half_w, y, x + w, y, half_w
         )
         remaining_length = append_progress_segment(
-            points, remaining_length, x + w, y, x + w, y + h, h
+            points, corners, remaining_length, x + w, y, x + w, y + h, h
         )
         remaining_length = append_progress_segment(
-            points, remaining_length, x + w, y + h, x, y + h, w
+            points, corners, remaining_length, x + w, y + h, x, y + h, w
         )
         remaining_length = append_progress_segment(
-            points, remaining_length, x, y + h, x, y, h
+            points, corners, remaining_length, x, y + h, x, y, h
         )
         append_progress_segment(
-            points, remaining_length, x, y, x + half_w, y, half_w
+            points, corners, remaining_length, x, y, x + half_w, y, half_w
         )
 
-        -- Only two polylines per buff: a subtle halo and the crisp stroke.
+        if reuse then
+            local halo, stroke = reuse[5], reuse[6]
+            if halo:set_points(points) == false or stroke:set_points(points) == false then return false end
+            if reuse.tint ~= color then
+                if halo:set_color(color) == false or stroke:set_color(color) == false then return false end
+            end
+            if reuse.tint ~= color or reuse.opacity ~= alpha then
+                if halo:set_alpha(alpha * 0.2) == false or stroke:set_alpha(alpha) == false then return false end
+            end
+            return true
+        end
         panel:polyline({
             points = points,
             line_width = line_width + 2,
