@@ -78,6 +78,10 @@ class ModVersionValidationTests(unittest.TestCase):
         ok, _ = self.validator.validate_mod_version("1.0.0-rc1")
         self.assertFalse(ok)
 
+    def test_rejects_final_line_feed(self):
+        ok, _ = self.validator.validate_mod_version("1.2.0\n")
+        self.assertFalse(ok)
+
     def test_rejects_build_metadata(self):
         ok, _ = self.validator.validate_mod_version("1.0.0+build")
         self.assertFalse(ok)
@@ -146,6 +150,12 @@ class TagValidationTests(unittest.TestCase):
     def test_rejects_leading_zero_in_tag(self):
         # v01.0.0 — required rejection case.
         ok, _ = self.validator.validate_tag("v01.0.0", "01.0.0")
+        self.assertFalse(ok)
+
+    def test_matching_line_feeds_cannot_bypass_tag_validation(self):
+        ok, _ = self.validator.validate_tag("v1.2.0\n", "1.2.0\n")
+        self.assertFalse(ok)
+        ok, _ = self.validator.validate_pair("v1.2.0\n", "1.2.0\n")
         self.assertFalse(ok)
 
     def test_rejects_empty_tag(self):
