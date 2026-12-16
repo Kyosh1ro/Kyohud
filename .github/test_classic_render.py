@@ -1,0 +1,394 @@
+"""Classic HUD: run the real manifest and inspect the resulting owned tree."""
+import json
+from pathlib import Path
+import unittest
+
+from lupa.luajit21 import LuaRuntime
+
+from test_buff_order_aggregates import LUA_STUBS
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# The shared stubs omit RGB. A colorless double aliases every gradient cache key.
+COLORS = r"""
+local color={};color.__index=color
+local function rgba(r,g,b,a)return setmetatable({r=r,g=g,b=b,a=a or 1},color) end
+function color:with_alpha(a)return rgba(self.r,self.g,self.b,a) end
+Color=setmetatable({white=rgba(1,1,1),black=rgba(0,0,0),red=rgba(1,0,0)}, {__call=function(_,r,g,b,a)if a then return rgba(g,b,a,r)end;return rgba(r,g,b)end})
+"""
+
+PANELS = r"""
+kh, hooks = kyohud, Hooks.callbacks
+assert(kh == Kyosh1roHUD and hooks.KH_InitHUD and hooks.KH_UpdateHUD)
+clock = 100
+local timer = {time=function() return clock end}
+TimerManager.game = function() return timer end
+Application.time = function() return clock + 900 end
+PlayerBase = {PLAYER_INFO_HUD_PD2=1, PLAYER_INFO_HUD_FULLSCREEN_PD2=2}
+tweak_data.menu = {}
+kh.settings = {enable_buffs=true, enable_killfeed=true, opacity=.9, icon_size=32}
+game_state_machine = {last_queued_state_name=function() return 'menu_main' end}
+function alive(p) return p and not p.dead end
+local node = {}
+node.__index = node
+function node:w() assert(alive(self)); return self.width end
+function node:h() assert(alive(self)); return self.height end
+function node:child(name)
+    assert(alive(self))
+    for _, child in ipairs(self.kids) do if child.name==name then return child end end
+end
+function retire(p)
+    assert(alive(p) and not p.foreign)
+    p.dead=true
+    for _, k in ipairs(p.kids) do retire(k) end
+end
+function node:remove(p)
+    assert(alive(self) and alive(p) and p.parent==self)
+    if p.foreign then violations=violations+1; error('foreign remove') end
+    for i, k in ipairs(self.kids) do
+        if p==k then table.remove(self.kids,i); retire(p); return end
+    end
+    error('wrong parent')
+end
+function node:clear()
+    if self.foreign then violations=violations+1; error('foreign clear') end
+    assert(alive(self)); clears=clears+1
+    for _, k in ipairs(self.kids) do retire(k) end
+    self.kids={}
+end
+function node:set_position(x,y) assert(alive(self)); self.x,self.y=x,y end
+function node:set_alpha(v) assert(alive(self)); self.alpha=v; setters=setters+1 end
+function node:set_color(v) assert(alive(self)); self.color=v; setters=setters+1 end
+function node:set_rotation(v) assert(alive(self)); self.rotation=v; setters=setters+1 end
+function node:set_text(v) assert(alive(self)); self.label=v; setters=setters+1 end
+function node:text_rect() return 0,0,#self.label*7,16 end
+for _, kind in ipairs({'panel','text','bitmap','rect','gradient','polygon','polyline'}) do
+    node[kind]=function(self,p)
+        if self.foreign and kind~='panel' then violations=violations+1 end
+        assert(alive(self) and self.kind=='panel' and (not self.foreign or kind=='panel'))
+        if kind=='panel' and reject and reject(p.name) then return nil end
+        if kind~='panel' then builds=builds+1 end
+        local child=setmetatable({kind=kind,kids={},parent=self,name=p.name,label=p.text,
+            x=p.x or 0,y=p.y or 0,width=p.w or self.width,height=p.h or self.height,
+            alpha=p.alpha or 1,color=p.color,texture=p.texture,rotation=p.rotation,
+            rect=p.texture_rect,layer=p.layer,font=p.font,font_size=p.font_size,
+            gradient_points=p.gradient_points},node)
+        if p.points then child.points={unpack(p.points)} end
+        self.kids[#self.kids+1]=child
+        return child
+    end
+end
+function host()
+    return setmetatable({kind='panel',kids={},width=1280,height=720,foreign=true},node)
+end
+function leaves(kind,root,out)
+    root,out=root or native,out or {}
+    for _,p in ipairs(root.kids) do
+        assert(alive(p))
+        if p.kind=='panel' then leaves(kind,p,out)
+        elseif not kind or p.kind==kind then out[#out+1]=p end
+    end
+    return out
+end
+function label(s)
+    for _,p in ipairs(leaves('text')) do if p.label==s then return p end end
+end
+native, hud = host(), {}
+function hud:script(id) if id==1 then return {panel=native} end end
+managers.hud=hud
+function reset_counts() draws,clears,builds,setters,layouts=0,0,0,0,0 end
+violations=0; reset_counts()
+local draw,layout=kh.draw,kh.compute_buff_row_layout
+function kh:draw() draws=draws+1; return draw(self) end
+function kh.compute_buff_row_layout(...) layouts=layouts+1; return layout(...) end
+function init() hooks.KH_InitHUD(hud); assert(kh._gameinfo_bridge_active) end
+function tick(t,dt) clock=t; hooks.KH_UpdateHUD(hud,t,dt or .05) end
+function sequence() for i=1,120 do tick(100+i/60,1/60) end end
+"""
+
+
+def runtime():
+    lua = LuaRuntime(unpack_returned_tuples=True)
+    lua.globals().ModPath = ROOT.as_posix() + '/'
+    lua.execute(LUA_STUBS)
+    lua.execute(COLORS)
+    lua.globals().RequiredScript = 'lib/managers/hudmanagerpd2'
+    for entry in json.loads((ROOT / 'mod.txt').read_bytes())['hooks']:
+        if entry['hook_id'] == lua.globals().RequiredScript:
+            lua.eval('dofile')((ROOT / entry['script_path']).as_posix())
+    lua.execute(PANELS)
+    return lua
+
+
+class ClassicRenderTests(unittest.TestCase):
+    def test_flat_host_without_remove_clears_its_surface_on_rebind(self):
+        runtime().execute(r"""
+            local make=native.panel; native.child=function() end; native.remove=false
+            function native:panel(p)
+                local surface=make(self,p); surface.panel=false; return surface
+            end
+            init(); kh:add_kill('Guard',25,true); tick(100)
+            local old=native; native=host(); tick(100.1)
+            assert(#leaves(nil,old)==0 and label('Guard') and kh._combat_root and violations==0)
+        """)
+
+    def test_returning_an_unrelated_indexed_panel_never_confers_ownership(self):
+        runtime().execute(r"""
+            local other=native:panel({name='other'})
+            other.foreign=true
+            native.panel=function() return other end
+            assert(not kh:ensure_panel(true) and not kh._panel and not kh._combat_root)
+            assert(#other.kids==0 and violations==0)
+        """)
+
+    def test_transient_and_slot_refuse_unrelated_handles(self):
+        runtime().execute(r"""
+            init(); local root=kh._combat_root
+            local other=root:panel({name='other'}); other.foreign=true
+            root.panel=function() return other end
+            kh:add_buff('a',{texture='a'},nil,nil,true,false,'new')
+            kh:_record_heist_score(8); tick(100)
+            assert(#other.kids==0 and violations==0 and label('new').parent==kh._panel)
+            assert(label('+8').parent==kh._panel and #leaves()==14)
+            root.panel=nil; tick(100.1)
+            assert(#other.kids==0 and #leaves(nil,kh._panel)==0 and #leaves()==14)
+        """)
+
+    def test_mid_build_failure_leaves_one_complete_copy_then_recovers(self):
+        runtime().execute(r"""
+            init(); local root=kh._combat_root; local create=root.panel
+            function root:panel(params)
+                local child=create(self,params)
+                child.bitmap=function() error('bitmap refused') end
+                child.text=function() return nil end
+                return child
+            end
+            kh:add_buff('a',{texture='a'},nil,nil,true,false,'new'); kh:_record_heist_score(8)
+            tick(100); assert(#leaves()==14 and #leaves(nil,kh._panel)==14 and #root.kids==1)
+            root.panel=nil; tick(100.1)
+            assert(label('new') and label('+8') and #leaves()==14 and #leaves(nil,kh._panel)==0)
+        """)
+
+    def test_perimeter_reuses_only_fixed_vertices_and_matches_every_segment(self):
+        runtime().execute(r"""
+            init(); kh:add_buff('timed',{texture='a'},10,nil,false,false,'bonus')
+            tick(100); local start=leaves('polyline')[2].points[1]
+            local make,allocations=Vector3,0
+            function Vector3(...) allocations=allocations+1; return make(...) end
+            sequence(); assert(draws==41 and allocations<=40, 'vectors '..allocations)
+            assert(start==leaves('polyline')[2].points[1])
+            kh.settings.buff_position_x=12; tick(102.1)
+            local moved=leaves('polyline')[2].points[1]
+            assert(moved~=start and moved[1]<start[1])
+            local slot,lines={},{}
+            local p={polyline=function(_,params) lines[params.layer]={unpack(params.points)} end}
+            for i=1,200 do
+                local ratio=i/200
+                kh.DrawTimedBuffProgress(p,5,10,40,60,ratio,Color.white,.9,99,slot)
+                local pts=lines[100]; local distance=0
+                assert(pts[1][1]==25 and pts[1][2]==10 and #pts==#lines[99])
+                for j=2,#pts do
+                    local x,y=pts[j][1],pts[j][2]
+                    assert(x>=5 and x<=45 and y>=10 and y<=70)
+                    local dx,dy=x-pts[j-1][1],y-pts[j-1][2]
+                    assert(dx*dy==0); distance=distance+math.abs(dx)+math.abs(dy)
+                end
+                assert(math.abs(distance-i)<1e-8)
+            end
+        """)
+
+    def test_score_is_retained_and_invalidation_preserves_heist(self):
+        runtime().execute(r"""
+            init(); tick(100); assert(#leaves()==0)
+            kh:_record_heist_score(125); tick(100.1)
+            local total=assert(label('+125')); assert(label('BEST') and #leaves()==8)
+            reset_counts(); sequence(); assert(draws==40 and builds==0 and clears==0 and total==label('+125'))
+            kh:_record_heist_score(-140); tick(102.1)
+            local neg=assert(label('-15')); assert(neg.color==kh.KILLFEED_SCORE_PENALTY_COLOR)
+            assert(not label('+125') and #leaves()==8)
+            neg.parent:remove(neg); tick(102.2); assert(label('-15') and #leaves()==8)
+            kh.settings.show_best_streak=false; tick(102.3); assert(not label('BEST') and #leaves()==6)
+            kh.settings.show_total_score=false; tick(102.4); assert(#leaves()==0)
+            kh.settings.show_best_streak=true; kh.settings.show_total_score=true
+            kh.settings.score_position_x=10; kh.settings.opacity=.6; tick(102.5)
+            local moved=assert(label('-15')); assert(moved.x<300 and moved.alpha==.6 and #leaves()==8)
+            kh._heist_score_best_streak=275; tick(102.6); assert(label('+275') and label('-15'))
+            kh:ResetWeaponStreaks(); tick(102.7); assert(label('+275') and label('-15'))
+            kh.settings.enable_killfeed=false; tick(102.8); assert(#leaves()==0)
+            kh.settings.enable_killfeed=true; tick(102.9); assert(label('-15') and #leaves()==8)
+            kh:ResetHeistCombatState(); assert(#leaves()==0 and not kh._heist_score_recorded)
+        """)
+
+    def test_new_localization_and_score_fallback(self):
+        runtime().execute(r"""
+            managers.localization={text=function(self,id) return id=='ky_hud_score_total' and 'Total' or 'Best' end}
+            init(); kh:_record_heist_score(8); reject=function() return true end
+            tick(100); assert(label('Best') and label('+8').parent==kh._panel)
+            reject=nil; tick(100.1); assert(label('Total') and label('+8').parent~=kh._panel)
+            assert(#leaves()==8 and #leaves(nil,kh._panel)==0)
+            managers.localization={text=function(self,id) return id=='ky_hud_score_total' and 'Somme' or 'Record' end}
+            tick(100.2); assert(label('Somme') and label('Record') and not label('Total'))
+            managers.localization.text=function() return 'Rechargé' end
+            kh.settings.language=3; tick(100.3); assert(label('Rechargé') and not label('Record'))
+            native.width=90; tick(100.4); assert(label('+8') and #leaves()==8)
+            for _,p in ipairs(leaves('text')) do assert(p.x>=0 and p.x+p.width<=90) end
+        """)
+
+    def test_idle_cells_have_no_builds_and_in_place_changes_are_local(self):
+        runtime().execute(r"""
+            init()
+            for i=1,5 do kh:add_buff('b'..i,{texture='t'..i,rect={0,0,8,8}},nil,nil,true,false,'v'..i) end
+            tick(100); local first=assert(label('v1')); local second=assert(label('v2'))
+            assert(#leaves('bitmap')==5 and #leaves('gradient')==20)
+            reset_counts(); sequence()
+            assert(draws==40 and builds==0 and clears==0 and setters==0, 'rebuilt '..builds)
+            assert(first==label('v1') and second==label('v2'))
+            local b=kh._buffs.b2
+            b.value_text='new'; b.stack_text='x3'; b.icon.rect[1]=7; b.icon.rotation=45
+            tick(102.1); assert(first==label('v1') and not label('v2') and label('new') and label('x3'))
+            local icon=assert(leaves('bitmap')[2]); assert(icon.rect[1]==7 and icon.rotation==45)
+            b.icon.rect[1]=9; tick(102.2); assert(leaves('bitmap')[2]~=icon)
+            b.icon.texture='alt'; b.stack_text=nil; b.label_text='top'; b.color=Color.black
+            tick(102.3); icon=leaves('bitmap')[2]
+            assert(icon.texture=='alt' and icon.color==Color.black and label('top') and not label('x3'))
+            kh.settings.opacity=.4; kh.settings.icon_size=40; kh:RefreshHUD()
+            assert(label('new').alpha==.4 and leaves('bitmap')[2].width==40)
+            tweak_data.menu.pd2_small_font='other'; tick(102.4); assert(label('v1').font=='other')
+            kh.settings.enable_buffs=false; tick(102.5); assert(#leaves()==0)
+            kh.settings.enable_buffs=true; tick(102.6); assert(#leaves('bitmap')==5)
+            kh:ResetHeistCombatState(); assert(#leaves()==0)
+        """)
+
+    def test_live_timer_keeps_face_and_changes_perimeter_and_alpha(self):
+        runtime().execute(r"""
+            init(); kh:add_buff('timed',{texture='a'},10,nil,false,false,'bonus','x2')
+            tick(100); local icon=assert(leaves('bitmap')[1]); local text=assert(label('10.0'))
+            local line=assert(leaves('polyline')[2]); local points=line.points
+            local opacity=icon.alpha; reset_counts(); tick(100.01,.01)
+            assert(draws==0 and icon.alpha==opacity)
+            tick(100.04,.04); local path=leaves('polyline')[2].points
+            assert(icon==leaves('bitmap')[1] and text==label('10.0') and icon.alpha<opacity)
+            assert(path[#path][1]~=points[#points][1] and #leaves('polyline')==2)
+            tick(100.1); assert(text==label('9.9') and text.label=='9.9')
+            assert(icon.alpha==label('bonus').alpha and icon.alpha==label('x2').alpha)
+            assert(math.abs(leaves('rect')[1].alpha-icon.alpha*.78)<1e-8)
+            tick(109.3); assert(label('0.7')==text and text.color~=Color.white)
+            assert(#leaves('polyline')==2 and #leaves('bitmap')==1)
+            tick(110); assert(#leaves()==0 and not alive(icon) and not alive(text))
+        """)
+
+    def test_frame_animation_does_not_rebuild_the_icon(self):
+        runtime().execute(r"""
+            init(); kh:add_buff('sixth_sense',{texture='sense'},nil,nil,true,false,'value')
+            tick(100); local bmp=assert(leaves('bitmap')[1]); local a=leaves('rect')[1].color
+            tick(100.3); assert(a.r~=leaves('rect')[1].color.r and bmp==leaves('bitmap')[1])
+            assert(#leaves('rect')==4 and #leaves('gradient')==4)
+        """)
+
+    def test_dead_primitive_and_refused_slot_recover_without_duplicates(self):
+        runtime().execute(r"""
+            init(); kh:add_buff('a',{texture='a'},nil,nil,true,false,'value'); tick(100)
+            local txt=assert(label('value')); txt.parent:remove(txt); tick(100.1)
+            local bmp=assert(leaves('bitmap')[1]); assert(label('value') and #leaves('text')==1)
+            assert(bmp.parent~=kh._panel); local owner=bmp.parent
+            owner.parent:remove(owner); reject=function() return true end
+            tick(100.2); assert(label('value').parent==kh._panel and #leaves('bitmap')==1)
+            reject=nil; tick(100.3); assert(label('value').parent~=kh._panel and #leaves('bitmap')==1)
+            assert(#leaves(nil,kh._panel)==0 and #leaves('gradient')==4)
+        """)
+
+    def test_overflow_is_retained_and_unwinds_on_resize(self):
+        runtime().execute(r"""
+            native.width=174; init()
+            for i=1,20 do kh:add_buff('i'..i,{texture='t'..i},nil,nil,true,false,'v'..i) end
+            tick(100); local plus=assert(label('+15')); reset_counts(); tick(100.1)
+            assert(plus==label('+15') and builds==0 and #leaves('bitmap')==5)
+            native.width=1920; tick(100.2)
+            assert(not alive(plus) and #leaves('bitmap')==20 and not label('+15'))
+            kh:DebugSimulate(4); tick(100.3); assert(#leaves()>0)
+            kh:DebugClear(); assert(#leaves()==0 and violations==0)
+        """)
+
+    def test_idle_clears_and_layout_are_independent_of_draw_cadence(self):
+        runtime().execute(r"""
+            init(); reset_counts(); sequence()
+            assert(draws==40 and #leaves()==0)
+            assert(clears==0 and layouts==0, 'idle work: '..clears..' clears, '..layouts..' layouts')
+            kh.settings.enable_buffs=false; kh.settings.enable_killfeed=false
+            tick(102.05); assert(clears==0 and draws==41)
+        """)
+
+    def test_retained_feed_clears_only_the_transient_intro(self):
+        runtime().execute(r"""
+            init(); kh:add_kill('Guard',25,true); kh.settings.show_total_score=false
+            kh:_start_special_banner(clock,{label='Alert'},false)
+            tick(100); assert(#leaves(nil,kh._panel)>0)
+            tick(100.2); assert(#leaves(nil,kh._panel)==0 and label('Alert'))
+            local card=assert(label('Guard')); reset_counts(); tick(100.3)
+            assert(clears==0 and label('Guard')==card and draws==1)
+            tick(106); assert(not label('Guard') and not label('Alert') and #leaves()==0)
+        """)
+
+    def test_layout_cache_tracks_real_inputs_at_constant_count(self):
+        runtime().execute(r"""
+            init(); kh:add_buff('a',{texture='a'},nil,nil,true,false,'+10%')
+            kh.settings.buff_position_y=0; tick(100); local top=assert(label('+10%')).y
+            tick(100.1); assert(layouts==1)
+            kh._buffs.a.label_text='extra'; tick(100.2)
+            assert(layouts==2 and label('extra') and leaves('bitmap')[1].y>top+17)
+            kh._buffs.a.label_text=nil; tick(100.3); assert(label('+10%').y==top and layouts==3)
+            kh.settings.buff_position_x=10; tick(100.4); assert(label('+10%').x<200 and layouts==4)
+        """)
+
+    def test_foreign_names_are_never_adopted_or_removed(self):
+        runtime().execute(r"""
+            local a=native:panel({name='kyohud_buff_panel'})
+            local b=native:panel({name='kyosh1ro_buff_panel'})
+            a.foreign,b.foreign=true,true
+            init(); tick(100); init(); tick(100.1)
+            assert(violations==0 and alive(a) and alive(b))
+            assert(kh._panel~=a and kh._panel~=b and #a.kids==0 and #b.kids==0)
+            native:remove(kh._combat_root); tick(100.2)
+            assert(alive(kh._panel) and violations==0)
+        """)
+
+    def test_root_refusal_is_not_success_and_recovers(self):
+        runtime().execute(r"""
+            local make=native.panel
+            for _,refuse in ipairs({function() end,function() error('refused') end,
+                    function(self) return self end}) do
+                native.panel=refuse
+                assert(not kh:ensure_panel(true) and not kh._panel and #native.kids==0)
+            end
+            native.panel=make; init(); tick(100)
+            assert(alive(kh._panel) and kh._panel~=native and violations==0)
+        """)
+
+    def test_transient_refusal_preserves_parent_and_state_through_rebind(self):
+        runtime().execute(r"""
+            reject=function(name) return name=='kyohud_transient' end
+            init(); kh:add_kill('Guard',25,true); tick(100)
+            local old=native
+            assert(label('Guard') and not kh._combat_root)
+            native=host(); native.width=960; tick(100.1)
+            assert(#leaves(nil,old)==0 and label('Guard') and kh._panel:w()==960)
+            reject=nil; native.width=800; tick(100.2)
+            assert(kh._combat_root and kh._panel:w()==800 and label('Guard'))
+            local r=kh._combat_root; r:remove(kh._panel); tick(100.3)
+            assert(not alive(r) and label('Guard') and #kh._kills==1 and kh._heist_score_total==25)
+            assert(violations==0 and #native.kids==1)
+        """)
+
+    def test_immediate_only_host_without_child_index(self):
+        runtime().execute(r"""
+            local make=native.panel
+            native.child=function() end
+            function native:panel(p)
+                local surface=make(self,p); surface.panel=false; return surface
+            end
+            init(); kh:add_kill('Guard',25,true); tick(100)
+            assert(label('Guard') and not kh._combat_root and #native.kids==1)
+            local old=kh._panel; native.width=720; tick(100.1)
+            assert(not alive(old) and #native.kids==1 and kh._panel:w()==720 and label('Guard'))
+        """)
