@@ -58,6 +58,9 @@ def classic(root='@mods/kyodev/', debug_first=True):
             if entry['hook_id'] == HUD or (folder == TOOL and entry['hook_id'] == MENU):
                 vm.globals().RequiredScript = entry['hook_id']
                 path = entry['script_path']
+                # Exercise the published standalone profile, in manifest order.
+                if folder == ROOT and path.startswith('lua/hud/'):
+                    continue
                 vm.execute((folder / path).read_text('utf-8-sig'), name=source+path)
     vm.execute('''
         kh=kyohud; kh.settings={enable_buffs=true,enable_killfeed=true}
@@ -88,7 +91,10 @@ class ClassicTests(unittest.TestCase):
                 self.assertNotIn('phase=runtime ', text)
 
     def test_reject_incomplete_redesign_preview_and_wrong_sources(self):
+        # Foundation off in the integrated manifest is not a standalone install:
+        # never downgrade an unbound redesign runtime to the classic profiler.
         for path, setup in [('@mods/kyodev/', 'kh.hud={}'),
+                            ('@mods/kyodev/', 'kh.settings.enable_hud_foundation=false; kh.hud={runtime={}}'),
                             ('@mods/kyodev/', 'kh._draw_unprofiled=kh.draw'),
                             ('@mods/kyodev/', 'kh._debug_preview_active=true'),
                             ('@mods/kyodev/', 'function kh.hudlist:update() end'),

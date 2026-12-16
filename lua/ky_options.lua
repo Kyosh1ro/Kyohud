@@ -79,6 +79,20 @@ KH._defaults = {
     total_dodge_chance = true,
     melee_damage_increase = true,
     passive_health_regen = true,
+    enable_hud_foundation = false,
+    enable_interaction_bar = true,
+    enable_player = false,
+    enable_weapons = false,
+    enable_equipment = false,
+    enable_crew = false,
+    enable_team_tab = false,
+    player_value_mode = 1,
+    hud_scale = 1,
+    enable_mission = false,
+    enable_objectives = false,
+    objectives_visible_limit = 1,
+    enable_assault = false,
+    enable_alerts = false,
 }
 
 local HUD_DEFAULT_LAYOUTS = {
@@ -209,11 +223,42 @@ function KH.Load()
                 )
             )
             KH.settings.circle_radius = normalized_radius
-            -- Rewrite old saved settings to remove obsolete buff filters and
-            -- `buff_duration`, and normalize the old vertical offset range.
+
+            local saved_scale = KH.settings.hud_scale
+            local normalized_scale = saved_scale
+            if type(saved_scale) ~= "number" or saved_scale ~= saved_scale
+                    or saved_scale == math.huge or saved_scale == -math.huge then
+                normalized_scale = KH._defaults.hud_scale
+            else
+                normalized_scale = math.max(0.95, math.min(1.05, saved_scale))
+            end
+            KH.settings.hud_scale = normalized_scale
+
+            local saved_limit = KH.settings.objectives_visible_limit
+            local normalized_limit = saved_limit
+            if type(saved_limit) ~= "number" or saved_limit ~= saved_limit
+                    or saved_limit == math.huge or saved_limit == -math.huge then
+                normalized_limit = KH._defaults.objectives_visible_limit
+            else
+                normalized_limit = math.max(1, math.min(3, math.floor(saved_limit)))
+            end
+            KH.settings.objectives_visible_limit = normalized_limit
+
+            local saved_mode = KH.settings.player_value_mode
+            local normalized_mode = 1
+            if type(saved_mode) == "number" and saved_mode == saved_mode
+                    and saved_mode ~= math.huge and saved_mode ~= -math.huge
+                    and (saved_mode == 1 or saved_mode == 2) then
+                normalized_mode = saved_mode
+            end
+            KH.settings.player_value_mode = normalized_mode
+
             if loaded_legacy_settings or data.buff_duration ~= nil
                     or data.buff_categories ~= nil or data.buff_toggles ~= nil
-                    or saved_radius ~= normalized_radius then
+                    or saved_radius ~= normalized_radius
+                    or saved_scale ~= normalized_scale
+                    or saved_limit ~= normalized_limit
+                    or saved_mode ~= normalized_mode then
                 KH.Save()
             end
         end
@@ -229,6 +274,12 @@ function KH.ResetDefaults()
     update_best_streak_menu_enabled()
     if update_buff_position_menu_enabled then update_buff_position_menu_enabled() end
     if KH.RefreshHUD then KH:RefreshHUD() end
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+    if managers and managers.hud and kyohud.hud and kyohud.hud.mission and kyohud.hud.mission.refresh_settings then
+        kyohud.hud.mission:refresh_settings(managers.hud)
+    end
 end
 
 -- ═══════════════════════════════════════════════════
@@ -249,6 +300,10 @@ local function make_slider_cb(key, is_int)
 end
 
 MenuCallbackHandler.KY_ToggleKillfeed = make_toggle_cb("enable_killfeed")
+MenuCallbackHandler.KY_ToggleTeamTab = function(self, item)
+    KH.settings.enable_team_tab = (item:value() == "on")
+    KH.Save()
+end
 MenuCallbackHandler.KY_ToggleTotalScore = function(self, item)
     KH.settings.show_total_score = (item:value() == "on")
     update_best_streak_menu_enabled()
@@ -290,6 +345,129 @@ end
 MenuCallbackHandler.KY_SetIconSize    = make_slider_cb("icon_size", true)
 MenuCallbackHandler.KY_ResetDefaults  = function() KH.ResetDefaults() end
 MenuCallbackHandler.KY_BackCallback   = function() end
+
+MenuCallbackHandler.KY_ToggleHudFoundation = function(self, item)
+    KH.settings.enable_hud_foundation = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleInteractionBar = function(self, item)
+    KH.settings.enable_interaction_bar = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and KH.hud and KH.hud.runtime then
+        KH.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_TogglePlayer = function(self, item)
+    KH.settings.enable_player = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleWeapons = function(self, item)
+    KH.settings.enable_weapons = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleEquipment = function(self, item)
+    KH.settings.enable_equipment = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleCrew = function(self, item)
+    KH.settings.enable_crew = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_SetPlayerValueMode = function(self, item)
+    local v = tonumber(item:value())
+    if v ~= 1 and v ~= 2 then
+        v = KH._defaults.player_value_mode
+    end
+    KH.settings.player_value_mode = v
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleMission = function(self, item)
+    KH.settings.enable_mission = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+    if managers and managers.hud and kyohud.hud and kyohud.hud.mission and kyohud.hud.mission.refresh_settings then
+        kyohud.hud.mission:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleObjectives = function(self, item)
+    KH.settings.enable_objectives = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleAssault = function(self, item)
+    KH.settings.enable_assault = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_ToggleAlerts = function(self, item)
+    KH.settings.enable_alerts = (item:value() == "on")
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_SetHudScale = function(self, item)
+    local v = tonumber(item:value()) or KH._defaults.hud_scale
+    if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
+        v = math.max(0.95, math.min(1.05, v))
+    else
+        v = KH._defaults.hud_scale
+    end
+    KH.settings.hud_scale = v
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
+
+MenuCallbackHandler.KY_SetObjectivesVisibleLimit = function(self, item)
+    local v = tonumber(item:value())
+    if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then
+        v = KH._defaults.objectives_visible_limit
+    else
+        v = math.max(1, math.min(3, math.floor(v)))
+    end
+    KH.settings.objectives_visible_limit = v
+    KH.Save()
+    if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
+        kyohud.hud.runtime:refresh_settings(managers.hud)
+    end
+end
 
 -- Buff toggle callbacks. Each one sets KH.settings[buff_id] explicitly,
 -- preserving false, then saves and optionally refreshes the HUD.

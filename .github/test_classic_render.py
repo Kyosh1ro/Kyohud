@@ -170,19 +170,45 @@ class ClassicRenderTests(unittest.TestCase):
             assert(label('new') and label('+8') and #leaves()==14 and #leaves(nil,kh._panel)==0)
         """)
 
+    def test_tab_visibility_contract_preserves_score_buffs_and_live_cards(self):
+        for retained in (True, False):
+            with self.subTest(retained=retained):
+                vm = runtime()
+                vm.globals().retained = retained
+                vm.execute("""
+                    if not retained then getmetatable(native).set_position=nil end
+                    init(); assert((kh._combat_root~=nil)==retained)
+                    kh:add_buff('a',{texture='a'},nil,nil,true,false,'+10%')
+                    kh:_record_heist_score(125); kh:add_kill('Guard',5,false); tick(100.2)
+                    assert(label('Guard') and label('+10%') and label('+130'))
+                    local saved,first=kh.settings.enable_killfeed,kh._kills[1]
+                    local open=true
+                    function kh:team_tab_hides_cards() return open end
+                    kh:draw(); assert(not kh._killfeed_row and not label('Guard'))
+                    kh:add_kill('Second',5,false); tick(100.3)
+                    assert(not label('Guard') and not label('Second') and label('+10%') and label('+135'))
+                    open=false; kh:draw()
+                    assert(kh._kills[1]==first and kh.settings.enable_killfeed==saved)
+                    assert(label('Guard') and label('Second') and label('+10%') and label('+135'))
+                """)
+
     def test_perimeter_reuses_only_fixed_vertices_and_matches_every_segment(self):
         runtime().execute(r"""
             init(); kh:add_buff('timed',{texture='a'},10,nil,false,false,'bonus')
-            tick(100); local start=leaves('polyline')[2].points[1]
+            tick(100); local first=leaves('polyline')[2]; local start=first.points[1]
             local make,allocations=Vector3,0
             function Vector3(...) allocations=allocations+1; return make(...) end
             sequence(); assert(draws==41 and allocations<=40, 'vectors '..allocations)
             assert(start==leaves('polyline')[2].points[1])
             kh.settings.buff_position_x=12; tick(102.1)
-            local moved=leaves('polyline')[2].points[1]
-            assert(moved~=start and moved[1]<start[1])
+            local line=leaves('polyline')[2]; local moved=line.points[1]
+            assert(moved~=start and line.x+moved[1]<first.x+start[1])
             local slot,lines={},{}
-            local p={polyline=function(_,params) lines[params.layer]={unpack(params.points)} end}
+            local p={polyline=function(_,params)
+                local world={}
+                for j,v in ipairs(params.points) do world[j]={params.x+v[1],params.y+v[2]} end
+                lines[params.layer]=world
+            end}
             for i=1,200 do
                 local ratio=i/200
                 kh.DrawTimedBuffProgress(p,5,10,40,60,ratio,Color.white,.9,99,slot)

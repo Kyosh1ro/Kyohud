@@ -255,6 +255,19 @@ class BuffClockDomainTests(unittest.TestCase):
             game_t=110; provider:update(); assert(provider:get_buff('inspire'))
         ''')
 
+    def test_sicario_native_cooldown_expires_only_on_game_time(self):
+        self.lua.execute('''
+            tweak_data.upgrades.values={player={dodge_shot_gain={{.2,4}}}}
+            local pm={_dodge_shot_gain_value=.2,upgrade_value=function() return 1 end}
+            hook.KyoHUD_HUDList_UpdateSicario(pm,.2)
+            app_t=1200; game_t=103; hook.KyoHUD_HUDList_UpdateSicario(pm); provider:update()
+            assert(provider:get_buff('sicario_dodge_debuff').expire_t == 104)
+            hook.KyoHUD_HUDList_UpdateSicario(pm,.2)
+            assert(provider:get_buff('sicario_dodge_debuff').expire_t == 107)
+            game_t=104; app_t=1400; provider:update(); assert(provider:get_buff('sicario_dodge_debuff'))
+            game_t=107; provider:update(); assert(not provider:get_buff('sicario_dodge_debuff'))
+        ''')
+
     def test_stack_deadlines_survive_an_aggregate_duration_message(self):
         for id_, clock, explicit in (('grinder', 'game', False), ('biker', 'application', False),
                                       ('grinder', 'game', True), ('biker', 'application', True)):

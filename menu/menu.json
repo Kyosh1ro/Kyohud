@@ -181,6 +181,158 @@
       "size": 15
     },
     {
+      "type": "toggle",
+      "id": "ky_enable_hud_foundation",
+      "title": "ky_opt_enable_hud_foundation",
+      "description": "ky_opt_enable_hud_foundation_desc",
+      "callback": "KY_ToggleHudFoundation",
+      "value": "enable_hud_foundation",
+      "default_value": false
+    },
+    {
+      "type": "slider",
+      "id": "ky_hud_scale",
+      "title": "ky_opt_hud_scale",
+      "description": "ky_opt_hud_scale_desc",
+      "callback": "KY_SetHudScale",
+      "value": "hud_scale",
+      "default_value": 1,
+      "min": 0.95,
+      "max": 1.05,
+      "step": 0.05,
+      "display_precision": 2
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_mission",
+      "title": "ky_opt_enable_mission",
+      "description": "ky_opt_enable_mission_desc",
+      "callback": "KY_ToggleMission",
+      "value": "enable_mission",
+      "default_value": false
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_objectives",
+      "title": "ky_opt_enable_objectives",
+      "description": "ky_opt_enable_objectives_desc",
+      "callback": "KY_ToggleObjectives",
+      "value": "enable_objectives",
+      "default_value": false
+    },
+    {
+      "type": "slider",
+      "id": "ky_objectives_visible_limit",
+      "title": "ky_opt_objectives_visible_limit",
+      "description": "ky_opt_objectives_visible_limit_desc",
+      "callback": "KY_SetObjectivesVisibleLimit",
+      "value": "objectives_visible_limit",
+      "default_value": 1,
+      "min": 1,
+      "max": 3,
+      "step": 1,
+      "display_precision": 0,
+      "enabled_by": "enable_objectives"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_assault",
+      "title": "ky_opt_enable_assault",
+      "description": "ky_opt_enable_assault_desc",
+      "callback": "KY_ToggleAssault",
+      "value": "enable_assault",
+      "default_value": false,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_alerts",
+      "title": "ky_opt_enable_alerts",
+      "description": "ky_opt_enable_alerts_desc",
+      "callback": "KY_ToggleAlerts",
+      "value": "enable_alerts",
+      "default_value": false,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_interaction_bar",
+      "title": "ky_opt_enable_interaction_bar",
+      "description": "ky_opt_enable_interaction_bar_desc",
+      "callback": "KY_ToggleInteractionBar",
+      "value": "enable_interaction_bar",
+      "default_value": true,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_player",
+      "title": "ky_opt_enable_player",
+      "description": "ky_opt_enable_player_desc",
+      "callback": "KY_TogglePlayer",
+      "value": "enable_player",
+      "default_value": false,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_weapons",
+      "title": "ky_opt_enable_weapons",
+      "description": "ky_opt_enable_weapons_desc",
+      "callback": "KY_ToggleWeapons",
+      "value": "enable_weapons",
+      "default_value": false,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_equipment",
+      "title": "ky_opt_enable_equipment",
+      "description": "ky_opt_enable_equipment_desc",
+      "callback": "KY_ToggleEquipment",
+      "value": "enable_equipment",
+      "default_value": false,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "multiple_choice",
+      "id": "ky_player_value_mode",
+      "title": "ky_opt_player_value_mode",
+      "description": "ky_opt_player_value_mode_desc",
+      "callback": "KY_SetPlayerValueMode",
+      "items": [
+        "ky_opt_player_value_percentage",
+        "ky_opt_player_value_real"
+      ],
+      "item_values": [1, 2],
+      "value": "player_value_mode",
+      "default_value": 1,
+      "localized_items": true
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_crew",
+      "title": "ky_opt_enable_crew",
+      "description": "ky_opt_enable_crew_desc",
+      "callback": "KY_ToggleCrew",
+      "value": "enable_crew",
+      "default_value": false,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_team_tab",
+      "title": "ky_opt_enable_team_tab",
+      "description": "ky_opt_enable_team_tab_desc",
+      "callback": "KY_ToggleTeamTab",
+      "value": "enable_team_tab",
+      "default_value": false
+    },
+    {
+      "type": "divider",
+      "size": 15
+    },
+    {
       "type": "button",
       "id": "ky_reset_defaults",
       "title": "ky_opt_reset",

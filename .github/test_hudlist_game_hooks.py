@@ -280,7 +280,7 @@ class HUDListGameHookTests(unittest.TestCase):
             assert(buff ~= nil)
             assert(buff.t == 100 and buff.expire_t == 101.75 and buff.duration == 1.75)
 
-            player_t = 101
+            game_t, player_t = 120, 101
             Hooks.callbacks._do_action_intimidate({}, 101, "cmd_get_up")
             local refreshed = kyohud.hudlist:get_buffs().inspire_debuff
             assert(refreshed == buff, "refresh must reuse the existing cooldown entry")

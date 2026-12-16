@@ -82,6 +82,11 @@ KH.KILLFEED_SCORE_COLOR = KILLFEED_SCORE_COLOR
 KH.KILLFEED_SCORE_PENALTY_COLOR = KILLFEED_SCORE_PENALTY_COLOR
 KH.STEALTH_KILLFEED_COLOR = Color(0.45, 0.78, 0.55)
 dofile(MY_MOD_PATH .. "lua/ky_buff_presentation.lua")
+if RequiredScript == "lib/managers/hudmanagerpd2" and HUDManager and HUDManager._setup_stats_screen
+    and not _G.IS_VR and not KH._team_tab_installed then
+    dofile(MY_MOD_PATH .. "lua/hud/team_tab.lua")
+    KH._team_tab_installed = true
+end
 local KYO_BUFF_CONFIG = assert(KH.KYO_BUFF_CONFIG, "KyoHUD buff presentation config is missing")
 local KYO_BUFF_COLORS = assert(KYO_BUFF_CONFIG.colors, "KyoHUD buff colors are missing")
 local KYO_BUFF_PRESENTATION = assert(KYO_BUFF_CONFIG.buffs, "KyoHUD buff presentation is missing")
@@ -1726,7 +1731,17 @@ local function get_hud_panel()
 end
 
 local function hud_dimensions(parent)
+    if not parent.w and not parent.h then return end
     return parent:w(), parent:h()
+end
+
+-- Immediate hosts can retain their single canvas on a resize. Retained
+-- surfaces instead need a coordinated rebuild of all their sibling panels.
+local function sync_canvas(panel, w, h)
+    if type(panel.x) ~= "function" or type(panel.y) ~= "function" then return nil end
+    if panel:x() == 0 and panel:y() == 0 and panel:w() == w and panel:h() == h then return true end
+    if not panel.set_shape or panel:set_shape(0, 0, w, h) == false then return false end
+    return panel:x() == 0 and panel:y() == 0 and panel:w() == w and panel:h() == h
 end
 
 -- A name is a collision check, never proof that we created a panel.
@@ -1735,7 +1750,9 @@ local function new_child(parent, name, layer, alternate)
         if not alternate or parent:child(alternate) then return end
         name = alternate
     end
-    local child = parent:panel({name = name, layer = layer})
+    -- Explicit dimensions also cover hosts whose panels default to zero.
+    local w, h = hud_dimensions(parent)
+    local child = parent:panel({name = name, layer = layer, w = w, h = h})
     if not child or child == parent or not alive(child) then return end
     local indexed = parent:child(name)
     if indexed == child then return child, name end
@@ -1852,18 +1869,23 @@ function KH:ensure_panel(force)
     if not parent then return false end
 
     local previous = self._combat_parent
-    local w, h
-    if parent.w and parent.h then
-        local ok, width, height = pcall(hud_dimensions, parent)
-        if ok and type(width) == "number" and type(height) == "number"
-                and width > 0 and width < math.huge and height > 0 and height < math.huge then
-            w, h = width, height
-            if previous and (w ~= self._combat_width or h ~= self._combat_height) then force = true end
-        end
+    local ok, w, h = pcall(hud_dimensions, parent)
+    if not ok then return false end
+    if w ~= nil or h ~= nil or self._combat_width then
+        if type(w) ~= "number" or type(h) ~= "number" or not (w > 0 and w < math.huge
+                and h > 0 and h < math.huge) then return false end
     end
     if not force and (not previous or previous == parent) and self._panel and alive(self._panel)
             and (not self._combat_root or alive(self._combat_root)) then
-        return true
+        if not self._combat_root and w then
+            local synced, result = pcall(sync_canvas, self._panel, w, h)
+            if not synced or result == false then return false end
+            if result then
+                self._combat_width, self._combat_height = w, h
+                return true
+            end
+        end
+        if not previous or (w == self._combat_width and h == self._combat_height) then return true end
     end
 
     -- A resize/rebind retires only the graphical tree, never the heist.
@@ -2347,9 +2369,55 @@ local function present_timer(hud, idx, x, y, w, h, intensity, progress, tint, al
     return not (removed or cleared)
 end
 
+-- Resolve only our buff row against at most three nominal owned card bounds.
+-- Crew never follows the buff row, including while its overlap fallback is hidden.
+function KH:_yield_buffs_to_crew(layout, panel, label_height)
+    if layout.slot_count == 0 then return end
+    local crew = self.hud and self.hud.crew
+    if not crew or type(crew.get_buff_exclusions) ~= "function" then return end
+    local ok, exclusions = pcall(crew.get_buff_exclusions, crew, panel)
+    if not ok or not exclusions then return end
+    local positions = layout.positions
+    local scale = layout.scale
+    local left = positions[1].x - layout.cell_w * 0.5 - 2
+    local right = positions[layout.slot_count].x + layout.cell_w * 0.5 + 2
+    local top_extent = layout.effective_size * 0.5 + layout.frame_pad_y
+        + label_height * scale + BUFF_ROW_EDGE_MARGIN
+    local bottom_extent = layout.effective_size * 0.5 + 22 * scale + 2
+    local y = positions[1].y
+    local band = exclusions.band
+    for _ = 1, 3 do
+        local next_y = y
+        if band and band.valid then
+            -- Yield against the same full-width union band scanned by
+            -- _combat_conflict, not the individual card rows.
+            if left < band.x + band.w and right > band.x
+                and y - top_extent < band.y + band.h and y + bottom_extent > band.y then
+                next_y = math.min(next_y, band.y - band.gap - bottom_extent)
+            end
+        else
+            for i = 1, 3 do
+                local r = exclusions[i]
+                if r and r.valid and left < r.x + r.w and right > r.x
+                    and y - top_extent < r.y + r.h and y + bottom_extent > r.y then
+                    next_y = math.min(next_y, r.y - r.gap - bottom_extent)
+                end
+            end
+        end
+        if next_y == y then break end
+        -- An impossible layout yields to the existing conservative overlap guard.
+        if next_y < top_extent then return end
+        y = next_y
+    end
+    -- The classic layout is cached. Never move its nominal anchor.
+    return y - positions[1].y, band
+end
+
 -- Include only the value/label/timer lines actually occupied by visible slots.
 local function buff_offset(hud, list, layout, w, h)
-    if not hud.ClassicOffset then return 0 end
+    local clearance, band = hud:_yield_buffs_to_crew(layout, hud._combat_root or hud._panel, layout.top_height)
+    clearance = clearance or 0
+    if not hud.ClassicOffset then return clearance end
     local pos = layout.positions[1]
     local x = pos.x - layout.cell_w * .5
     local width = layout.cell_w + layout.pitch * (layout.slot_count - 1)
@@ -2367,7 +2435,7 @@ local function buff_offset(hud, list, layout, w, h)
     local half = layout.effective_size * .5
     local y = pos.y - half - layout.frame_pad_y - top * 17 * scale
     local bottom = pos.y + half + (timer and (2 * scale + math.max(10, 16 * scale)) or layout.frame_pad_y)
-    return hud:ClassicOffset("buffs", w, h, x, y, width, bottom - y)
+    return clearance + hud:ClassicOffset("buffs", w, h, x, y + clearance, width, bottom - y, band)
 end
 
 -- A card can change in place. Snapshot the displayed scalars, including the
@@ -2376,7 +2444,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
     local offset = layout.offset
     local views = hud._buff_views
     local view = views and views[idx]
-    local font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf"
+    local font = (tweak_data.menu and tweak_data.menu.pd2_small_font) or "fonts/font_small_mf"
     local icon = buff and buff.icon
     local rect = icon and icon.rect
     local label, placement, timer_text, timer_color, timer_alpha
@@ -2439,7 +2507,7 @@ end
 -- ══════════════════════════════════════════════════
 -- Dessin du HUD
 -- ═══════════════════════════════════════════════════
-function KH:draw()
+local function draw_unprofiled(self)
     if not (self._panel and alive(self._panel)) then return end
 
     local s = self.settings
@@ -2673,6 +2741,21 @@ function KH:draw()
         if self._heist_score_view and self._heist_score_view:release() then self._heist_score_view = nil end
         if self._placement then self._placement.score.target, self._placement.score.start = nil, nil end
     end
+end
+
+function KH:draw()
+    local hud = self.hud
+    local rt = hud and hud.runtime
+    local probe = rt and rt._residual_probe
+    if not rt or not probe or probe.done or not probe.active
+            or type(rt._residual_stamp) ~= "function"
+            or type(rt._residual_record) ~= "function" then
+        return draw_unprofiled(self)
+    end
+    local start = rt:_residual_stamp()
+    local result = draw_unprofiled(self)
+    rt:_residual_record("combat_draw", start)
+    return result
 end
 
 -- ═══════════════════════════════════════════════════
@@ -2989,7 +3072,12 @@ end)
 
 Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     if KH.hudlist and KH.hudlist.update then
+        local rt = KH.hud and KH.hud.runtime
+        local probe = rt and rt._residual_probe
+        local start = probe and probe.active and not probe.done and type(rt._residual_stamp) == "function"
+            and type(rt._residual_record) == "function" and rt:_residual_stamp()
         KH.hudlist:update()
+        if start then rt:_residual_record("buff_provider_update", start) end
     end
     local sync_due = false
     if not KH._gameinfo_bridge_active then
@@ -3017,6 +3105,7 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
         KH:RefreshHackerPocketECMStatus()
     end
 
+    if KH._pending_subtitle_layout then KH._pending_subtitle_layout(self) end
     KH._update_acc = (KH._update_acc or 0) + dt
     if KH._update_acc < 0.05 then
         local row = KH._killfeed_row

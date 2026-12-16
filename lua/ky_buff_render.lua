@@ -302,6 +302,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         x, y, w, h = align_buff_cell_rect(x, y, w, h)
 
         local line_width = clamp(math.min(w, h) * 0.055, 2, 3)
+        -- A full-canvas polyline would obstruct every teammate. Keep the
+        -- rounded world bounds as the cache key, but draw in local space.
+        local padding = (line_width + 2) * 0.5
+        local origin_x, origin_y = x - padding, y - padding
         local remaining_length = (w * 2 + h * 2) * progress
         local half_w = w * 0.5
 
@@ -309,11 +313,12 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         -- slot. Keep the fractional endpoint live, including during a pulse.
         local corners = slot and slot.corners
         if slot and (not corners or corners.x ~= x or corners.y ~= y or corners.w ~= w or corners.h ~= h) then
-            corners = { x = x, y = y, w = w, h = h, Vector3(x + half_w, y, 0) }
+            corners = { x = x, y = y, w = w, h = h, Vector3(padding + half_w, padding, 0) }
             slot.corners = corners
         end
         local points = slot and slot.points or RENDER_CACHES.progress
         for i = #points, 2, -1 do points[i] = nil end
+        x, y = padding, padding
         points[1] = corners and corners[1] or Vector3(x + half_w, y, 0)
         remaining_length = append_progress_segment(
             points, corners, remaining_length, x + half_w, y, x + w, y, half_w
@@ -343,6 +348,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             return true
         end
         panel:polyline({
+            x = origin_x, y = origin_y, w = w + 2 * padding, h = h + 2 * padding,
             points = points,
             line_width = line_width + 2,
             color = color,
@@ -350,6 +356,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             layer = layer,
         })
         panel:polyline({
+            x = origin_x, y = origin_y, w = w + 2 * padding, h = h + 2 * padding,
             points = points,
             line_width = line_width,
             color = color,
