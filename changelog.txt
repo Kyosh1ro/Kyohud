@@ -1,3 +1,12 @@
+v1.2.0 (16.12.2026):
+- Optimized rendering of killfeed cards, announcements, buffs and combat score.
+- Improved killfeed animations and adaptive HUD positioning around subtitles, suspicion indicators and achievement notifications.
+- Improved readability and layout across different screen sizes and resolutions.
+- Fixed buff timing, duration updates and expiration handling.
+- Fixed Sicario dodge and smoke screen calculations.
+- Improved damage bonus calculations and compatibility with other mods.
+- Improved HUD recovery after layout and resolution changes.
+
 v1.1.0 (20.10.2026):
 - Added stealth kill medals and confirmed pager rewards.
 - Added throwing kill medals, killfeed icons and stealth throw announcements.

@@ -192,6 +192,7 @@ class CombatStateTests(unittest.TestCase):
             tweak_data.player = {damage = {DODGE_INIT = 0}}
             tweak_data.projectiles = {smoke_screen_grenade = {dodge_chance = 0.5}}
 
+            local pos, bad = {}, 0
             local base_dodge = 0
             local skill_dodge = 0
             local running = false
@@ -205,6 +206,7 @@ class CombatStateTests(unittest.TestCase):
                 end,
                 player_unit = function()
                     return {movement = function() return {
+                        m_pos = function() return pos end,
                         running = function() return running end,
                         crouching = function() return false end,
                         zipline_unit = function() return nil end,
@@ -231,7 +233,11 @@ class CombatStateTests(unittest.TestCase):
                 running = false
                 if case.smoke then
                     managers.player._smoke_screen_effects = {{
-                        is_in_smoke = function() return true end,
+                        alive = function() return true end,
+                        is_in_smoke = function(_, p)
+                            if p ~= pos then bad = bad + 1; error('expected position') end
+                            return true, 'smoke_screen_grenade', tweak_data.projectiles.smoke_screen_grenade
+                        end,
                     }}
                 else
                     managers.player._smoke_screen_effects = {}
@@ -240,7 +246,7 @@ class CombatStateTests(unittest.TestCase):
                 kyohud:RefreshCalculatedBuffValues()
                 local actual = kyohud._buffs.total_dodge_chance
                     and kyohud._buffs.total_dodge_chance.value_text
-                assert(actual == case.expected,
+                assert(bad == 0 and actual == case.expected,
                     case.name .. ': expected ' .. case.expected .. ', got ' .. tostring(actual))
             end
         ''')

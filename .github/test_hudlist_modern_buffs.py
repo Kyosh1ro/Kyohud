@@ -102,7 +102,7 @@ class HUDListModernBuffTests(unittest.TestCase):
             Hooks.post._dodge_shot_gain(manager, 0.2)
             local dodge = kyohud.hudlist:get_buff("sicario_dodge")
             local cooldown = kyohud.hudlist:get_buff("sicario_dodge_debuff")
-            assert(dodge and dodge.value == 0.4)
+            assert(dodge and dodge.value == 0.2, "no personal smoke is active")
             assert(cooldown and cooldown.duration == 4 and cooldown.expire_t == 104)
             local first = kyohud.hudlist:get_buffs().sicario_dodge_debuff
             app_time = 101
@@ -304,18 +304,24 @@ class HUDListModernBuffTests(unittest.TestCase):
                 scans = scans + 1
                 return scans == 1 and {} or nil
             end}
-            local unit = {position = function() return {} end}
+            local pos, bad = {}, 0
+            local unit = {position = function() return {} end,
+                movement = function() return {m_pos = function() return pos end} end}
+            local function inside(_, p)
+                if p ~= pos then bad = bad + 1; error('not the movement position') end
+                return true
+            end
             local smoke1 = {
                 _timer = 5,
                 alive = function() return true end,
-                is_in_smoke = function() return true end,
+                is_in_smoke = inside,
                 dodge_bonus = function() return 0.1 end,
                 mine = function() return false end,
             }
             local smoke2 = {
                 _timer = 8,
                 alive = function() return true end,
-                is_in_smoke = function() return true end,
+                is_in_smoke = inside,
                 dodge_bonus = function() return 0.2 end,
                 mine = function() return false end,
             }
@@ -330,7 +336,7 @@ class HUDListModernBuffTests(unittest.TestCase):
             assert(scans == 1 and kyohud.hudlist:get_buff("uppers") ~= nil)
             local smoke = kyohud.hudlist:get_buff("smoke_screen_grenade")
             assert(smoke and smoke.source_count == 2 and math.abs(smoke.value - 0.3) < 0.000001)
-            assert(smoke.expire_t == 108)
+            assert(smoke.expire_t == 108 and bad == 0)
             assert(kyohud.hudlist_catalog.definitions.smoke_screen_grenade.show_stack_count ~= true)
             Hooks.post.update(manager, 100.1, 0.1)
             assert(scans == 1)

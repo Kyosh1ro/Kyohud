@@ -28,7 +28,7 @@ def validate_mod_version(version: str) -> tuple[bool, str]:
     """Return (ok, message). Message is empty on success."""
     if not isinstance(version, str):
         return False, f"mod.txt version is not a string (got {type(version).__name__})."
-    if not SEMVER_RE.match(version):
+    if not SEMVER_RE.fullmatch(version):
         return False, (
             f"mod.txt version '{version}' is not a valid SemVer "
             f"(must be MAJOR.MINOR.PATCH with no leading zeros and no suffix)."
@@ -46,7 +46,7 @@ def validate_tag(tag: str, mod_version: str) -> tuple[bool, str]:
             f"Release tag '{tag}' does not match mod.txt version "
             f"'{mod_version}'. Expected '{expected}'."
         )
-    if not TAG_RE.match(tag):
+    if not TAG_RE.fullmatch(tag):
         return False, (
             f"Release tag '{tag}' is not a valid SemVer tag "
             f"(must be vMAJOR.MINOR.PATCH without leading zeros or suffix)."

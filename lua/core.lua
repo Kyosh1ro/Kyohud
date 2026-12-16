@@ -22,6 +22,12 @@ local function now()
 end
 KH.now = now
 
+local function buff_game_time()
+    local ok, t = pcall(now)
+    if ok and type(t) == "number" and t > -math.huge and t < math.huge then return t end
+end
+KH.BuffGameTime = buff_game_time
+
 local FALLBACK_TEXTURE = "guis/textures/pd2/hud_timer"
 KH.FALLBACK_TEXTURE = FALLBACK_TEXTURE
 
@@ -32,6 +38,7 @@ KH._panel       = nil
 KH._buffs       = {}           -- { [id] = {id, icon, color, value_text?, stack_text?, start_t, duration, t_end?, is_debuff} }
 KH._buff_sources = {}          -- { [buff_id] = { [source_key] = source_data } }
 KH._source_targets = {}        -- { [source_key] = { buff_id, ... } }
+KH._pending_buff_clocks = nil
 KH._kills       = {}           -- { {name, score?, score_text?, start_t, t_end?} }
 KH._kill_combo  = { count = 0, last_t = nil, updated_t = nil }
 KH._killfeed_score_total = 0     -- current killfeed burst score
@@ -832,7 +839,7 @@ end
 -- ═══════════════════════════════════════════════════
 -- Public API: add/remove buffs
 -- ═══════════════════════════════════════════════════
-function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, is_debuff, value_text, stack_text)
+function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, is_debuff, value_text, stack_text, game_t, span, timer)
     if not self.settings or not self.settings.enable_buffs then return end
 
     local resolved_id = buff_id
@@ -844,7 +851,8 @@ function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, 
     if not persistent then
         dur = dur or DEFAULT_TEMPORARY_BUFF_DURATION
     end
-    local t = now()
+    local t = game_t or buff_game_time()
+    if not t then return end
     local runtime_definition = self:GetVanillaHUDBuffDefinition(resolved_id)
 
     -- A refreshed buff keeps its row position (original order_t),
@@ -869,8 +877,9 @@ function KH:add_buff(buff_id, icon_data, duration, _raw_upgrade_id, persistent, 
         is_debuff = is_debuff == true,
         order_t  = existing and existing.order_t or t,
         start_t  = t,
-        duration = dur,
+        duration = span or dur,
         t_end    = not persistent and dur and (t + dur) or nil,
+        native_timers = timer,
         persistent = persistent == true,
     }
 end
@@ -883,9 +892,14 @@ end
 -- Buff sources and autonomous provider bridge
 -- ═══════════════════════════════════════════════════
 
-function KH:handle_buff_event(event, source_id, data, source_type)
+function KH:handle_buff_event(event, source_id, data, source_type, defer_targets)
     if not source_id or not self._gameinfo_bridge_active then return end
 
+    -- A transition can land between periodic refreshes. Coalesce its sources
+    -- until the next real presentation, without shifting the periodic deadline.
+    if source_id == "smoke_screen_grenade" or source_id == "sicario_dodge" then
+        self._dodge_refresh_due = true
+    end
     local targets = self:GetVanillaHUDBuffTargets(source_id)
     source_type = source_type or "buff"
     local source_key = tostring(source_type) .. ":" .. tostring(source_id)
@@ -918,7 +932,36 @@ function KH:handle_buff_event(event, source_id, data, source_type)
         return
     end
 
-    if old_targets then
+    local same_target = old_targets and #targets == 1 and #old_targets == 1 and targets[1] == old_targets[1]
+    -- The first timed stack emits both public events. Its activation already
+    -- installed this exact list; never skip a changed count or a rerouted ID.
+    if event == "set_stack_count" and type(data) == "table" and data.stacks and data._count_revision == 1
+            and same_target then
+        local sources = self._buff_sources[targets[1]]
+        local seen = sources and sources[source_key]
+        if seen and seen.stacks == data.stacks and seen.stack_count == data.stack_count
+                and seen.expire_t == data.expire_t and seen.clock == data.clock then return end
+    end
+
+    local timing = event == "activate" or event == "set_duration" or
+        (event == "set_stack_count" and type(data) == "table" and data.stacks ~= nil) or
+        (event == "set_data" and type(data) == "table" and
+            (data.duration ~= nil or data.expire_t ~= nil))
+    local start_t
+    if timing and type(data) ~= "table" then data = {} end
+    if timing then
+        start_t = data.t
+        if data.duration and not start_t and not data.expire_t then
+            if data.clock == "game" then start_t = buff_game_time()
+            elseif data.clock == "player" then start_t = KH.BuffPlayerTime and KH.BuffPlayerTime()
+            else start_t = KH.ApplicationTime() end
+            -- Unlike an absolute expiry, a tagged duration has nothing to
+            -- recover later if its start is unknown. Leave the old source intact.
+            if data.clock and not start_t then return end
+        end
+    end
+
+    if old_targets and not same_target then
         local current_targets = {}
         for _, buff_id in ipairs(targets) do
             current_targets[buff_id] = true
@@ -941,16 +984,34 @@ function KH:handle_buff_event(event, source_id, data, source_type)
     for _, buff_id in ipairs(targets) do
         self._buff_sources[buff_id] = self._buff_sources[buff_id] or {}
         local source = self._buff_sources[buff_id][source_key] or {}
+        if event == "activate" then
+            -- Full snapshots can drop fields (e.g. no count after a reactivation).
+            source.value, source.stack_count, source.interval, source.value_kind = nil, nil, nil, nil
+        end
         if type(data) == "table" then
             for key, value in pairs(data) do
-                source[key] = value
+                -- A timestamp on a metadata-only action describes the event,
+                -- not a new origin or clock for an existing duration.
+                if key ~= "t" and key ~= "clock" and key ~= "expire_t" and key ~= "duration" then
+                    source[key] = value
+                end
             end
-            if data.duration and not data.t
-                and (event == "activate" or event == "set_duration") then
-                source.t = KH.ApplicationTime()
+            if timing then
+                -- A duration replacement must not inherit a prior absolute
+                -- deadline (or its clock), even for two untagged messages.
+                if source.clock ~= data.clock or source.expire_t ~= data.expire_t
+                        or source.t ~= start_t or source.duration ~= data.duration then
+                    source._observed, source._span = nil, nil
+                end
+                source.clock, source.t = data.clock, start_t
+                source.expire_t, source.duration = data.expire_t, data.duration
+                if event ~= "set_data" then source.stacks, source._timed_stacks = data.stacks, nil end
+                source._legacy_game_end, source._legacy_deadline, source._legacy_hint_end = nil, nil, nil
             end
         end
-        if event == "set_value" and (not data or data.value == nil) then
+        if event == "set_progress" and (not data or data.progress == nil) then
+            source.progress = nil
+        elseif event == "set_value" and (not data or data.value == nil) then
             source.value = nil
         elseif event == "set_stack_count" and (not data or data.stack_count == nil) then
             source.stack_count = nil
@@ -961,11 +1022,12 @@ function KH:handle_buff_event(event, source_id, data, source_type)
         source.source_id = source_id
         source.is_debuff = string.match(tostring(source_id), "_debuff$") ~= nil
         self._buff_sources[buff_id][source_key] = source
-        self:_refresh_source_target(buff_id)
+        if not defer_targets then self:_refresh_source_target(buff_id) end
     end
 end
 
-function KH:SyncGameInfoBuffs()
+-- When nested, the caller refreshes the stat cards once after all sources.
+function KH:SyncGameInfoBuffs(defer_values, defer_targets)
     local provider = self.hudlist
     if self._debug_preview_active or not provider then return end
 
@@ -974,7 +1036,7 @@ function KH:SyncGameInfoBuffs()
     end)
     if ok_buffs and type(buffs) == "table" then
         for id, data in pairs(buffs) do
-            self:handle_buff_event("activate", id, data, "gameinfo_buff")
+            self:handle_buff_event("activate", id, data, "gameinfo_buff", defer_targets)
         end
     end
 
@@ -983,13 +1045,13 @@ function KH:SyncGameInfoBuffs()
     end)
     if ok_actions and type(actions) == "table" then
         for id, data in pairs(actions) do
-            self:handle_buff_event("activate", id, data, "gameinfo_action")
+            self:handle_buff_event("activate", id, data, "gameinfo_action", defer_targets)
         end
     end
-    self:RefreshCalculatedBuffValues()
+    if not defer_values then self:RefreshCalculatedBuffValues() end
 end
 
-function KH:TryRegisterGameInfoBridge()
+function KH:TryRegisterGameInfoBridge(defer_sync)
     if self._gameinfo_bridge_active then return true end
     if not self:HasVanillaHUDBuffProvider() then
         return false
@@ -1028,17 +1090,19 @@ function KH:TryRegisterGameInfoBridge()
     -- manager so that future deactivation leaves nothing blocked.
     self._buff_sources = {}
     self._source_targets = {}
+    self._pending_buff_clocks = nil
     self._buffs = {}
     self._gameinfo_bridge_active = true
     self._gameinfo_bridge_callbacks = { buff_callback, action_callback }
-    self:SyncGameInfoBuffs()
+    if not defer_sync then self:SyncGameInfoBuffs() end
     log("[KyoHUD] Buff presentation linked to the available provider.")
     return true
 end
 
 function KH:RefreshDetectedBuffs()
     if self._gameinfo_bridge_active then
-        self:SyncGameInfoBuffs()
+        -- Import first; the pass below also covers sources not owned by the bridge.
+        self:SyncGameInfoBuffs(true, true)
     end
     for buff_id, _ in pairs(self._buff_sources or {}) do
         self:_refresh_source_target(buff_id)
@@ -1318,6 +1382,7 @@ end
 --- re-registering listeners. A simple preview clear instead preserves the current latch
 --- to avoid injecting real buffs into demo cells.
 function KH:ResetHeistCombatState(rearm_bridge_sync)
+    self._placement = nil
     self._debug_preview_active = false
     self._event_assault_active = false
     self._event_assault_number = nil
@@ -1330,6 +1395,8 @@ function KH:ResetHeistCombatState(rearm_bridge_sync)
     self._buffs = {}
     self._buff_sources = {}
     self._source_targets = {}
+    self._pending_buff_clocks = nil
+    self._dodge_refresh_due = nil
     if rearm_bridge_sync and self.hudlist and self.hudlist.reset then
         self.hudlist:reset()
     end
@@ -1337,6 +1404,10 @@ function KH:ResetHeistCombatState(rearm_bridge_sync)
         self._equipped_perk_deck_buff.value_text = nil
     end
 
+    if self._buff_views then self:TrimBuffViews(0) end
+    if self._heist_score_view and self._heist_score_view:release() then self._heist_score_view = nil end
+    if self._killfeed_row then self:clear_killfeed_row() end
+    if self._feed_banner_view or self._feed_medal_view then self:clear_killfeed_announcements() end
     self._kills = {}
     self._killfeed_score_total = 0
     self._killfeed_score_has_value = false
@@ -1640,44 +1711,184 @@ end
 -- ═══════════════════════════════════════════════════
 -- HUD Panel
 -- ═══════════════════════════════════════════════════
+local function read_hud_panel(hud, id)
+    local script = hud:script(id)
+    return script and script.panel
+end
+
 local function get_hud_panel()
-    if not managers.hud then return nil end
+    local hud = managers.hud
+    if not hud or not PlayerBase then return end
+    local ok, panel = pcall(read_hud_panel, hud, PlayerBase.PLAYER_INFO_HUD_PD2)
+    if ok and panel and alive(panel) then return panel, "saferect" end
+    ok, panel = pcall(read_hud_panel, hud, PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2)
+    if ok and panel and alive(panel) then return panel, "workspace" end
+end
 
-    local ok, script = pcall(function()
-        return managers.hud:script(PlayerBase.PLAYER_INFO_HUD_PD2)
-    end)
-    if ok and script and script.panel then
-        return script.panel
+local function hud_dimensions(parent)
+    return parent:w(), parent:h()
+end
+
+-- A name is a collision check, never proof that we created a panel.
+local function new_child(parent, name, layer, alternate)
+    if parent:child(name) then
+        if not alternate or parent:child(alternate) then return end
+        name = alternate
     end
-
-    local ok2, script2 = pcall(function()
-        return managers.hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2)
-    end)
-    if ok2 and script2 and script2.panel then
-        return script2.panel
+    local child = parent:panel({name = name, layer = layer})
+    if not child or child == parent or not alive(child) then return end
+    local indexed = parent:child(name)
+    if indexed == child then return child, name end
+    -- Some immediate-only hosts return a drawing surface without indexing
+    -- it. Never take that shortcut for a tree or a retained child.
+    if alternate and not indexed and not (child.panel and child.child and child.remove) then
+        return child, name, true
     end
+end
 
-    return nil
+local function remove_child(parent, name, child, unindexed)
+    local indexed = parent:child(name)
+    if unindexed and not indexed and not parent.remove then
+        -- A flat host may only support clearing our own drawing surface.
+        child:clear()
+        return true
+    end
+    if indexed == child or (unindexed and not indexed) then
+        parent:remove(child)
+        return parent:child(name) ~= child and (not unindexed or not alive(child))
+    end
+    return true
+end
+
+-- Short-lived construction adapter for retained cells and the total score.
+-- Keep actual handles (not their parameter tables) so a dead leaf invalidates
+-- its slot. Immediate mode still calls the same painters on the canvas itself.
+local View = {}
+View.__index = View
+for _, kind in ipairs({"gradient", "rect", "bitmap", "text", "polyline"}) do
+    View[kind] = function(self, params)
+        local leaf = self.panel[kind](self.panel, params)
+        if not leaf or not alive(leaf) then error("HUD primitive refused") end
+        self[#self + 1] = leaf
+        return leaf
+    end
+end
+
+function KH:CreateCombatView(name)
+    local root = self._combat_root
+    if not root or not alive(root) then return end
+    local ok, panel = pcall(new_child, root, name, 0)
+    if ok and panel then
+        return setmetatable({root = root, name = name, panel = panel}, View)
+    end
+end
+
+function View:intact()
+    if not alive(self.panel) then return false end
+    for i = 1, #self do
+        if not alive(self[i]) then return false end
+    end
+    return true
+end
+
+function View:release()
+    if not alive(self.root) or not alive(self.panel) then return true end
+    local ok, removed = pcall(remove_child, self.root, self.name, self.panel)
+    return ok and removed
+end
+
+function View:translate(offset)
+    if (self.offset or 0) == offset then return true end
+    if not alive(self.root) or not alive(self.panel) or self.root:child(self.name) ~= self.panel then return false end
+    local ok, result = pcall(self.panel.set_position, self.panel, 0, offset)
+    if not ok or result == false then return false end
+    self.offset = offset
+    return true
+end
+
+function View:reset()
+    if self.panel:clear() == false then error("HUD clear refused") end
+    for i = #self, 1, -1 do self[i] = nil end
+end
+
+-- An indexed timer can be cleared even when the host declines removal.
+-- Never clear the replacement if the slot has changed hands in the meantime.
+local function clear_timer(view)
+    if not alive(view.root) or not alive(view.panel) or view.root:child(view.name) ~= view.panel then return false end
+    view:reset()
+    return true
+end
+
+local function drop_timer(views, idx)
+    local view = views.timed[idx]
+    if view and not view:release() then
+        local ok, cleared = pcall(clear_timer, view)
+        return false, ok and cleared
+    end
+    views.timed[idx] = nil
+    return true
+end
+
+function KH:TrimBuffViews(count)
+    local views = self._buff_views
+    if not views then return end
+    -- Keep refused handles reachable for the next cleanup, without stranding
+    -- other slots or their icons when the row shrinks or a heist ends.
+    local keep = count
+    for i = views.count, count + 1, -1 do
+        if not drop_timer(views, i) then keep = math.max(keep, i) end
+        local view = views[i]
+        if view and not view:release() then
+            keep = math.max(keep, i)
+        else
+            views[i] = nil
+        end
+    end
+    views.count = keep
 end
 
 function KH:ensure_panel(force)
-    local parent = get_hud_panel()
+    local parent, space = get_hud_panel()
     if not parent then return false end
 
-    if force or not (self._panel and alive(self._panel)) then
-        local current_panel = parent:child("kyohud_buff_panel")
-        local legacy_panel = parent:child("kyosh1ro_buff_panel")
-        if current_panel then
-            parent:remove(current_panel)
+    local previous = self._combat_parent
+    local w, h
+    if parent.w and parent.h then
+        local ok, width, height = pcall(hud_dimensions, parent)
+        if ok and type(width) == "number" and type(height) == "number"
+                and width > 0 and width < math.huge and height > 0 and height < math.huge then
+            w, h = width, height
+            if previous and (w ~= self._combat_width or h ~= self._combat_height) then force = true end
         end
-        if legacy_panel and legacy_panel ~= current_panel then
-            parent:remove(legacy_panel)
-        end
+    end
+    if not force and (not previous or previous == parent) and self._panel and alive(self._panel)
+            and (not self._combat_root or alive(self._combat_root)) then
+        return true
+    end
 
-        self._panel = parent:panel({
-            name  = "kyohud_buff_panel",
-            layer = 100,
-        })
+    -- A resize/rebind retires only the graphical tree, never the heist.
+    -- In immediate mode the owned root itself is the drawing surface.
+    local old = self._combat_root or self._panel
+    if previous and alive(previous) and old and alive(old) then
+        local ok, removed = pcall(remove_child, previous, self._combat_name, old, self._combat_unindexed)
+        if not ok or not removed then return false end
+    end
+    self._killfeed_row, self._combat_root, self._panel = nil, nil, nil
+    self._feed_banner_view, self._feed_medal_view = nil, nil
+    self._combat_parent, self._transient_dirty, self._buff_views = nil, nil, nil
+    self._heist_score_view = nil
+
+    local created, root, name, unindexed = pcall(new_child, parent, "kyohud_buff_panel", 100, "kyohud_classic_panel")
+    if not created or not root then return false end
+    self._placement, self._combat_space = nil, space
+    self._combat_parent, self._combat_name, self._combat_unindexed = parent, name, unindexed
+    self._combat_width, self._combat_height = w, h
+    self._panel = root
+    if root.panel and root.child and root.set_position and root.set_alpha and root.remove then
+        local mounted, canvas = pcall(new_child, root, "kyohud_transient", 0)
+        if mounted and canvas then
+            self._combat_root, self._panel = root, canvas
+        end
     end
     return true
 end
@@ -1824,6 +2035,407 @@ function KH.compute_buff_row_layout(
 end
 
 
+-- Only permanent, non-animated frames can join the retained face. The
+-- time-varying frame and its two perimeter strokes stay in paint order.
+local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alpha, font,
+        dynamic, label_text, label_placement, timer_text, timer_color, timer_alpha)
+    local buff_size = layout.effective_size
+    local buff_text_scale = layout.scale
+    local buff_text_h = math.max(10, 16 * buff_text_scale)
+    local buff_text_gap = 2 * buff_text_scale
+    local frame_x = pos.x - buff_size * 0.5 - layout.frame_pad_x
+    local frame_y = pos.y - buff_size * 0.5 - layout.frame_pad_y
+    local frame_w = buff_size + layout.frame_pad_x * 2
+    local frame_h = buff_size + layout.frame_pad_y * 2
+    if not buff then
+        KH.DrawBuffCellFrame(panel, frame_x, frame_y, frame_w, frame_h, alpha, 98)
+        panel:text({
+            text = layout.overflow_text,
+            font = font,
+            font_size = math.max(9, 16 * buff_text_scale),
+            color = HUD_ACCENT_COLOR,
+            align = "center",
+            vertical = "center",
+            x = frame_x,
+            y = frame_y,
+            w = frame_w,
+            h = frame_h,
+            layer = 102,
+            alpha = alpha,
+        })
+        return
+    end
+    if not dynamic then
+        KH.DrawBuffCellFrame(panel, frame_x, frame_y, frame_w, frame_h, buff_alpha * 0.72, 98, buff.frame_color)
+    end
+    if view then view.first = #view + 1 end
+    local params = {
+        layer = 101,
+        w = buff_size,
+        h = buff_size,
+        x = pos.x - buff_size / 2,
+        y = pos.y - buff_size / 2,
+    }
+
+    if buff.icon.rect then
+        params.texture = buff.icon.texture
+        params.texture_rect = buff.icon.rect
+    else
+        params.texture = buff.icon.texture
+        params.texture_rect = nil
+    end
+
+    local bmp = panel:bitmap(params)
+    bmp:set_color(buff.color or Color.white)
+    bmp:set_alpha(buff_alpha)
+
+    if buff.icon.rotation then
+        bmp:set_rotation(buff.icon.rotation)
+    end
+
+    -- A top label occupies the line just above the frame and
+    -- shifts the value down by an additional line. A placement
+    -- label « timer » drops below the icon: the value then keeps
+    -- its single line above the frame.
+    local top_label = label_text and label_placement == KH.BUFF_LABEL_TOP and label_text or nil
+    local timer_label = label_text and label_placement == KH.BUFF_LABEL_TIMER and label_text or nil
+    if buff.value_text and buff.value_text_split then
+        -- Underdog: draw the "+X%|-Y%" line as colored segments —
+        -- bonus in the damage-increase tint, reduction in the
+        -- damage-reduction tint — laid out centered on the frame.
+        local vt_font = font
+        local vt_font_size = math.max(8, clamp(size * 0.38, 11, 15) * buff_text_scale)
+        local vt_y = frame_y - (top_label and 34 or 17) * buff_text_scale
+        local sep = "|"
+        local bonus_part, reduction_part =
+            string.match(buff.value_text, "^(.-)%" .. sep .. "(.+)$")
+        if bonus_part and reduction_part then
+            -- approximate_text_width assumes a generic 0.58*em glyph
+            -- advance; the digits, sign and "%" here are narrower and
+            -- "|" is narrower still. Use calibrated per-glyph advances
+            -- so the two halves sit tight around the separator instead
+            -- of drifting to the card edges.
+            local seg_adv = vt_font_size * 0.46
+            local sep_adv = vt_font_size * 0.22
+            local bonus_w = #bonus_part * seg_adv
+            local reduction_w = #reduction_part * seg_adv
+            local total_w = bonus_w + sep_adv + reduction_w
+            local seg_x = frame_x + (frame_w - total_w) * 0.5
+            panel:text({
+                text = bonus_part, font = vt_font, font_size = vt_font_size,
+                color = RENDER_CACHES.underdog_bonus_color, align = "left",
+                vertical = "center", x = seg_x, y = vt_y,
+                w = bonus_w, h = buff_text_h, layer = 102, alpha = buff_alpha,
+            })
+            panel:text({
+                text = sep, font = vt_font, font_size = vt_font_size,
+                color = Color.white, align = "center",
+                vertical = "center", x = seg_x + bonus_w, y = vt_y,
+                w = sep_adv, h = buff_text_h, layer = 102, alpha = buff_alpha,
+            })
+            panel:text({
+                text = reduction_part, font = vt_font, font_size = vt_font_size,
+                color = RENDER_CACHES.underdog_reduction_color, align = "left",
+                vertical = "center", x = seg_x + bonus_w + sep_adv, y = vt_y,
+                w = reduction_w, h = buff_text_h, layer = 102, alpha = buff_alpha,
+            })
+        else
+            -- Only one half owned: a lone "+X%" is damage bonus,
+            -- a lone "-Y%" is damage reduction.
+            local lone_color = string.sub(buff.value_text, 1, 1) == "-"
+                and RENDER_CACHES.underdog_reduction_color
+                or RENDER_CACHES.underdog_bonus_color
+            panel:text({
+                text = buff.value_text, font = vt_font, font_size = vt_font_size,
+                color = lone_color, align = "center", vertical = "center",
+                x = frame_x, y = vt_y, w = frame_w, h = buff_text_h,
+                layer = 102, alpha = buff_alpha,
+            })
+        end
+    elseif buff.value_text then
+        panel:text({
+            text      = buff.value_text,
+            font      = font,
+            font_size = math.max(8, clamp(size * 0.38, 11, 15) * buff_text_scale),
+            color     = buff.color or Color.white,
+            align     = "center",
+            vertical  = "center",
+            x         = frame_x,
+            y         = frame_y - (top_label and 34 or 17) * buff_text_scale,
+            w         = frame_w,
+            h         = buff_text_h,
+            layer     = 102,
+            alpha     = buff_alpha,
+        })
+    end
+
+    if top_label then
+        panel:text({
+            text      = top_label,
+            font      = font,
+            font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
+            color     = HUD_ACCENT_COLOR,
+            align     = "center",
+            vertical  = "center",
+            x         = frame_x,
+            y         = frame_y - 17 * buff_text_scale,
+            w         = frame_w,
+            h         = buff_text_h,
+            layer     = 102,
+            alpha     = buff_alpha,
+        })
+    end
+
+    if buff.stack_text then
+        local badge_w = clamp(size * 0.55, 15, 26) * buff_text_scale
+        local badge_h = clamp(size * 0.36, 10, 16) * buff_text_scale
+        local badge_x = pos.x + buff_size * 0.5 - badge_w
+        local badge_y = pos.y + buff_size * 0.5 - badge_h
+        local badge = panel:rect({
+            x = badge_x,
+            y = badge_y,
+            w = badge_w,
+            h = badge_h,
+            color = Color.black,
+            alpha = buff_alpha * 0.78,
+            layer = 102,
+        })
+        if view then view.badge = badge end
+        panel:text({
+            text = buff.stack_text,
+            font = font,
+            font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
+            color = Color.white,
+            align = "center",
+            vertical = "center",
+            x = badge_x,
+            y = badge_y,
+            w = badge_w,
+            h = badge_h,
+            layer = 103,
+            alpha = buff_alpha,
+        })
+    end
+
+    -- Below the icon: a placement label « timer » occupies alone
+    -- the slot and replaces the countdown, whose duration
+    -- contributes nothing to these composite indicators. Otherwise, timer
+    -- text is tinted by the emergency state.
+    if timer_label then
+        panel:text({
+            text      = timer_label,
+            font      = font,
+            font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
+            color     = HUD_ACCENT_COLOR,
+            align     = "center",
+            vertical  = "center",
+            x         = frame_x,
+            y         = pos.y + buff_size / 2 + buff_text_gap,
+            w         = frame_w,
+            h         = buff_text_h,
+            layer     = 102,
+            alpha     = buff_alpha,
+        })
+    elseif timer_text then
+        local timer = panel:text({
+            text      = timer_text,
+            font      = font,
+            font_size = math.max(8, 14 * buff_text_scale),
+            color     = timer_color,
+            align     = "center",
+            x         = pos.x - buff_size / 2,
+            y         = pos.y + buff_size / 2 + buff_text_gap,
+            w         = buff_size,
+            h         = buff_text_h,
+            layer     = 102,
+            alpha     = timer_alpha,
+        })
+        if view then view.timer = timer end
+    end
+end
+
+local function update_face(view, alpha, text, color, timer_alpha)
+    if view.buff_alpha ~= alpha then
+        for i = view.first, #view do
+            local leaf = view[i]
+            if leaf ~= view.timer and leaf:set_alpha(leaf == view.badge and alpha * 0.78 or alpha) == false then
+                error("HUD buff alpha refused")
+            end
+        end
+        view.buff_alpha = alpha
+    end
+    local timer = view.timer
+    if timer then
+        if view.timer_text ~= text then
+            if timer:set_text(text) == false then error("HUD timer text refused") end
+            view.timer_text = text
+        end
+        if view.timer_color ~= color then
+            if timer:set_color(color) == false then error("HUD timer color refused") end
+            view.timer_color = color
+        end
+        if view.timer_alpha ~= timer_alpha then
+            if timer:set_alpha(timer_alpha) == false then error("HUD timer alpha refused") end
+            view.timer_alpha = timer_alpha
+        end
+    end
+end
+
+-- Only standard timed cells have this fixed topology. Custom outlines and
+-- immediate surfaces keep their existing painter. A slot owns its point list;
+-- never overwrite the coordinates of a vector already submitted to Diesel.
+local function paint_timer(view, x, y, w, h, intensity, progress, tint, alpha)
+    if not alive(view.root) or view.root:child(view.name) ~= view.panel then return false end
+    local reuse, dy = nil, 0
+    if #view == 6 and view.x == x and view.w == w and view.h == h and view:intact() then
+        reuse = view
+        if view.y ~= y then
+            -- Both edges snap independently. A one-pixel height change
+            -- needs a new frame, not a fractional shift of the old one.
+            local top = math.floor(y + 0.5)
+            if math.floor(y + h + 0.5) - top == view.corners.h then
+                dy = top - view.corners.y
+            else
+                reuse = nil
+            end
+        end
+    end
+    -- An empty panel can still carry a previous translation after a refused
+    -- removal. Reset it before painting in absolute coordinates again.
+    if (view.offset or 0) ~= dy then
+        if view.panel:set_position(0, dy) == false then return false end
+        view.offset = dy
+    end
+    if reuse then
+        y = view.y
+    elseif #view > 0 then
+        view:reset()
+    end
+    if not reuse then
+        view.points = view.points or {}
+        view.fill = KH.DrawBuffCellFrame(view, x, y, w, h, intensity, 98)
+    elseif view.intensity ~= intensity and KH.DrawBuffCellFrame(view, x, y, w, h, intensity, 98, nil, view) == false then
+        return false
+    end
+    if KH.DrawTimedBuffProgress(view, x, y, w, h, progress, tint, alpha, 99, view, reuse) == false then return false end
+    if not reuse then
+        if #view ~= 6 then return false end
+        if not view[1].set_gradient_points or not view[5].set_points then return false, true end
+        view.x, view.y, view.w, view.h = x, y, w, h
+    end
+    view.intensity, view.tint, view.opacity = intensity, tint, alpha
+    return true
+end
+
+local function present_timer(hud, idx, x, y, w, h, intensity, progress, tint, alpha)
+    local frames = hud._buff_views.timed
+    local view = frames[idx]
+    -- Do not retry an unsupported surface on every draw. Re-arm on retirement.
+    if view == false then return false end
+    if not view or not alive(view.panel) then
+        if frames.unsupported then return false end
+        view = hud:CreateCombatView("kyohud_timer_" .. idx)
+        frames[idx] = view or false
+        if not view then return false end
+    end
+    local ok, drawn, unsupported = pcall(paint_timer, view, x, y, w, h, intensity, progress, tint, alpha)
+    if unsupported then frames.unsupported = true end
+    if ok and drawn then return true end
+    local removed, cleared = drop_timer(hud._buff_views, idx)
+    if removed then frames[idx] = false end
+    -- Suppress the fallback only if the previous drawing might still exist.
+    return not (removed or cleared)
+end
+
+-- Include only the value/label/timer lines actually occupied by visible slots.
+local function buff_offset(hud, list, layout, w, h)
+    if not hud.ClassicOffset then return 0 end
+    local pos = layout.positions[1]
+    local x = pos.x - layout.cell_w * .5
+    local width = layout.cell_w + layout.pitch * (layout.slot_count - 1)
+    local top, timer = 0, false
+    for i = 1, layout.visible_count do
+        local buff = list[i]
+        local label, where
+        if buff.label_text or buff.title_text then label, where = KH.BuffLabel(buff) end
+        local lines = buff.value_text and 1 or 0
+        if label and where == KH.BUFF_LABEL_TOP then lines = lines + 1 end
+        top = math.max(top, lines)
+        if buff.t_end or buff.preview_remaining or (label and where == KH.BUFF_LABEL_TIMER) then timer = true end
+    end
+    local scale = layout.scale
+    local half = layout.effective_size * .5
+    local y = pos.y - half - layout.frame_pad_y - top * 17 * scale
+    local bottom = pos.y + half + (timer and (2 * scale + math.max(10, 16 * scale)) or layout.frame_pad_y)
+    return hud:ClassicOffset("buffs", w, h, x, y, width, bottom - y)
+end
+
+-- A card can change in place. Snapshot the displayed scalars, including the
+-- atlas crop, rather than treating the provider's table identity as a key.
+local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha, dynamic, state)
+    local offset = layout.offset
+    local views = hud._buff_views
+    local view = views and views[idx]
+    local font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf"
+    local icon = buff and buff.icon
+    local rect = icon and icon.rect
+    local label, placement, timer_text, timer_color, timer_alpha
+    if buff then
+        label, placement = KH.BuffLabel(buff)
+        if state.remaining and state.remaining > 0 and not (label and placement == KH.BUFF_LABEL_TIMER) then
+            timer_text = string.format("%.1f", state.remaining)
+            timer_color = state.timer_color or Color.white
+            timer_alpha = alpha * (0.8 + 0.2 * state.emphasis) * state.alpha_scale
+        end
+    end
+    if view and view.layout == layout.revision and view.alpha == alpha and view.font == font
+            and view.buff == buff and view.dynamic == dynamic and view.label == label and view.placement == placement
+            and (not buff or (view.value == buff.value_text and view.split == buff.value_text_split
+                and view.stack == buff.stack_text and view.color == buff.color and view.frame == buff.frame_color
+                and view.texture == icon.texture and view.rotation == icon.rotation and view.crop == rect
+                and (not rect or (view.u == rect[1] and view.v == rect[2] and view.w == rect[3] and view.h == rect[4]))
+                and (view.timer ~= nil) == (timer_text ~= nil))) and view:intact() then
+        if ((view.offset or 0) == offset or view:translate(offset))
+                and (not dynamic or pcall(update_face, view, buff_alpha, timer_text, timer_color, timer_alpha)) then return end
+    end
+
+    if views then
+        if not view or not alive(view.panel) then
+            view = hud:CreateCombatView("kyohud_buff_" .. idx)
+            views[idx] = view
+        end
+        if view then
+            view.badge, view.timer = nil, nil
+            if view:translate(offset) and (#view == 0 or pcall(view.reset, view)) and pcall(paint_cell, view, view, buff, pos, layout,
+                    size, alpha, buff_alpha, font, dynamic, label, placement, timer_text, timer_color, timer_alpha) then
+                view.layout, view.alpha, view.font = layout.revision, alpha, font
+                view.buff, view.dynamic, view.label, view.placement = buff, dynamic, label, placement
+                view.buff_alpha = buff_alpha
+                view.timer_text, view.timer_color, view.timer_alpha = timer_text, timer_color, timer_alpha
+                if buff then
+                    view.value, view.split, view.stack = buff.value_text, buff.value_text_split, buff.stack_text
+                    view.color, view.frame = buff.color, buff.frame_color
+                    view.texture, view.rotation, view.crop = icon.texture, icon.rotation, rect
+                    if rect then view.u, view.v, view.w, view.h = rect[1], rect[2], rect[3], rect[4] end
+                end
+                return
+            end
+            -- Never paint a duplicate over a partially built surface.
+            if not view:release() then view.layout = nil; return end
+            views[idx] = nil
+        end
+    end
+    hud._transient_dirty = true
+    if offset ~= 0 then
+        local cell = layout.immediate or {}
+        layout.immediate = cell
+        cell.x, cell.y = pos.x, pos.y + offset
+        pos = cell
+    end
+    paint_cell(hud._panel, nil, buff, pos, layout, size, alpha, buff_alpha, font,
+        dynamic, label, placement, timer_text, timer_color, timer_alpha)
+end
+
 -- ══════════════════════════════════════════════════
 -- Dessin du HUD
 -- ═══════════════════════════════════════════════════
@@ -1833,14 +2445,9 @@ function KH:draw()
     local s = self.settings
     if not s then return end
 
-    local t = now()
-
-    -- Purge expired buffs
-    for id, b in pairs(self._buffs) do
-        if b.t_end and b.t_end <= t then
-            self._buffs[id] = nil
-        end
-    end
+    local t = buff_game_time()
+    if not t then return end
+    self:UpdateBuffTimers(t)
 
     -- Purge expired kills in a single pass (O(n) instead of O(n²) with table.remove)
     local write = 1
@@ -1904,29 +2511,35 @@ function KH:draw()
         end
     end
 
-    -- Clean the panel to redraw
-    self._panel:clear()
+    -- Retained views are siblings of this canvas. Clear only when a previous
+    -- frame drew into it. Unsplit immediate surfaces always start clean.
+    if not self._combat_root or self._transient_dirty then
+        self._panel:clear()
+        self._transient_dirty = nil
+    end
 
     local w = self._panel:w()
     local h = self._panel:h()
-    local cx = w * 0.5
-    local cy = h * 0.5
     local radius    = clamp(s.circle_radius or 250, 128, 291)
     local size      = clamp(s.icon_size or 32, 32, 40)
     local alpha     = clamp(s.opacity or 0.9, 0.1, 1.0)
 
+    if self._placement then self._placement.ready = false end
+    self._placement_time = t
+
     -- ── Draw buffs ──
-    if s.enable_buffs and self._gameinfo_bridge_active then
-        -- Reuse module-level buffers to avoid per-frame allocations.
-        local buff_list = RENDER_CACHES.buff_list
-        for index = #buff_list, 1, -1 do buff_list[index] = nil end
+    local buff_list = RENDER_CACHES.buff_list
+    for index = #buff_list, 1, -1 do buff_list[index] = nil end
+    if s.enable_buffs and self._gameinfo_bridge_active
+            and (next(self._buffs) or self:is_buff_visible("equipped_perk_deck")) then
         local promoted_perk_buff_id
 
         -- Priority indicators open the row in chosen order,
         -- but only the equipped deck and actually active buffs appear.
         -- An active buff associated with the deck replaces its placeholder at position 1.
         for _, buff_id in ipairs(STATIC_BUFF_SLOTS) do
-            if self:is_buff_visible(buff_id) then
+            if (self._buffs[buff_id] or buff_id == "equipped_perk_deck")
+                    and self:is_buff_visible(buff_id) then
                 local buff
                 if buff_id == "equipped_perk_deck" then
                     buff, promoted_perk_buff_id = KH.ActiveEquippedPerkBuff(self)
@@ -1971,7 +2584,10 @@ function KH:draw()
         for _, buff in ipairs(extra_buffs) do
             buff_list[#buff_list + 1] = buff
         end
+    end
 
+    local layout = RENDER_CACHES.layout
+    if #buff_list > 0 then
         local preferred_frame_pad_x = clamp(size * 0.16, 4, 9)
         local preferred_frame_pad_y = clamp(size * 0.08, 2, 4)
         -- A single row suffices as long as a top label and value do not
@@ -1979,7 +2595,7 @@ function KH:draw()
         -- the icon and never consumes this margin.
         local top_label_height = 18
         for _, buff in ipairs(buff_list) do
-            if buff.value_text then
+            if buff.value_text and (buff.label_text or buff.title_text) then
                 local label_text, label_placement = KH.BuffLabel(buff)
                 if label_text and label_placement == KH.BUFF_LABEL_TOP then
                     top_label_height = 35
@@ -1987,301 +2603,75 @@ function KH:draw()
                 end
             end
         end
-        local layout = self.compute_buff_row_layout(
-            #buff_list,
-            tonumber(s.buff_position_x) or 50,
-            tonumber(s.buff_position_y) or 85,
-            w,
-            h,
-            size,
-            preferred_frame_pad_x,
-            preferred_frame_pad_y,
-            top_label_height,
-            RENDER_CACHES.layout
-        )
-        local buff_size = layout.effective_size
-        local frame_pad_x = layout.frame_pad_x
-        local frame_pad_y = layout.frame_pad_y
-        local buff_text_scale = layout.scale
-        local buff_text_h = math.max(10, 16 * buff_text_scale)
-        local buff_text_gap = 2 * buff_text_scale
-
-        for idx = 1, layout.visible_count do
-            local buff = buff_list[idx]
-            local pos = layout.positions[idx]
-            if pos then
-                -- The visual state is resolved once per rendered buff: it
-                -- controls the cell's opacity, perimeter outline, and
-                -- timer color. The static frame, however, remains
-                -- identical for all states.
-                local state = KH.ResolveBuffState(buff, t)
-
-                -- Dynamic alpha: decreases as the buff expires, but an alert state
-                -- rises to full opacity to remain visible.
-                local buff_alpha = alpha * (0.4 + 0.6 * (state.progress or 1))
-                buff_alpha = buff_alpha + (alpha - buff_alpha) * state.emphasis
-                buff_alpha = buff_alpha * state.alpha_scale
-
-                -- Each buff retains its own cell, subtle enough that
-                -- the icon and timer remain the dominant information.
-                local frame_x = pos.x - buff_size * 0.5 - frame_pad_x
-                local frame_y = pos.y - buff_size * 0.5 - frame_pad_y
-                local frame_w = buff_size + frame_pad_x * 2
-                local frame_h = buff_size + frame_pad_y * 2
-
-                KH.DrawBuffCellFrame(
-                    self._panel,
-                    frame_x,
-                    frame_y,
-                    frame_w,
-                    frame_h,
-                    buff_alpha * (0.72 + 0.28 * state.emphasis),
-                    98,
-                    KH.DrawFrameColor(buff, t)
-                )
-
-                -- Hourly perimeter outline, reserved for temporary buffs:
-                -- a permanent indicator has no `progress` and thus never receives one.
-                if state.progress then
-                    KH.DrawTimedBuffProgress(
-                        self._panel,
-                        frame_x,
-                        frame_y,
-                        frame_w,
-                        frame_h,
-                        state.progress,
-                        state.accent_color or HUD_ACCENT_COLOR,
-                        buff_alpha,
-                        99
-                    )
-                end
-
-                local remaining = state.remaining
-
-                local params = {
-                    layer = 101,
-                    w = buff_size,
-                    h = buff_size,
-                    x = pos.x - buff_size / 2,
-                    y = pos.y - buff_size / 2,
-                }
-
-                if buff.icon.rect then
-                    params.texture = buff.icon.texture
-                    params.texture_rect = buff.icon.rect
-                else
-                    params.texture = buff.icon.texture
-                    params.texture_rect = nil
-                end
-
-                local bmp = self._panel:bitmap(params)
-                bmp:set_color(buff.color or Color.white)
-                bmp:set_alpha(buff_alpha)
-
-                if buff.icon.rotation then
-                    bmp:set_rotation(buff.icon.rotation)
-                end
-
-                -- A top label occupies the line just above the frame and
-                -- shifts the value down by an additional line. A placement
-                -- label « timer » drops below the icon: the value then keeps
-                -- its single line above the frame.
-                local label_text, label_placement = KH.BuffLabel(buff)
-                local top_label = label_text and label_placement == KH.BUFF_LABEL_TOP and label_text or nil
-                local timer_label = label_text and label_placement == KH.BUFF_LABEL_TIMER and label_text or nil
-                if buff.value_text and buff.value_text_split then
-                    -- Underdog: draw the "+X%|-Y%" line as colored segments —
-                    -- bonus in the damage-increase tint, reduction in the
-                    -- damage-reduction tint — laid out centered on the frame.
-                    local vt_font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf"
-                    local vt_font_size = math.max(8, clamp(size * 0.38, 11, 15) * buff_text_scale)
-                    local vt_y = frame_y - (top_label and 34 or 17) * buff_text_scale
-                    local sep = "|"
-                    local bonus_part, reduction_part =
-                        string.match(buff.value_text, "^(.-)%" .. sep .. "(.+)$")
-                    if bonus_part and reduction_part then
-                        -- approximate_text_width assumes a generic 0.58*em glyph
-                        -- advance; the digits, sign and "%" here are narrower and
-                        -- "|" is narrower still. Use calibrated per-glyph advances
-                        -- so the two halves sit tight around the separator instead
-                        -- of drifting to the card edges.
-                        local seg_adv = vt_font_size * 0.46
-                        local sep_adv = vt_font_size * 0.22
-                        local bonus_w = #bonus_part * seg_adv
-                        local reduction_w = #reduction_part * seg_adv
-                        local total_w = bonus_w + sep_adv + reduction_w
-                        local seg_x = frame_x + (frame_w - total_w) * 0.5
-                        self._panel:text({
-                            text = bonus_part, font = vt_font, font_size = vt_font_size,
-                            color = RENDER_CACHES.underdog_bonus_color, align = "left",
-                            vertical = "center", x = seg_x, y = vt_y,
-                            w = bonus_w, h = buff_text_h, layer = 102, alpha = buff_alpha,
-                        })
-                        self._panel:text({
-                            text = sep, font = vt_font, font_size = vt_font_size,
-                            color = Color.white, align = "center",
-                            vertical = "center", x = seg_x + bonus_w, y = vt_y,
-                            w = sep_adv, h = buff_text_h, layer = 102, alpha = buff_alpha,
-                        })
-                        self._panel:text({
-                            text = reduction_part, font = vt_font, font_size = vt_font_size,
-                            color = RENDER_CACHES.underdog_reduction_color, align = "left",
-                            vertical = "center", x = seg_x + bonus_w + sep_adv, y = vt_y,
-                            w = reduction_w, h = buff_text_h, layer = 102, alpha = buff_alpha,
-                        })
-                    else
-                        -- Only one half owned: a lone "+X%" is damage bonus,
-                        -- a lone "-Y%" is damage reduction.
-                        local lone_color = string.sub(buff.value_text, 1, 1) == "-"
-                            and RENDER_CACHES.underdog_reduction_color
-                            or RENDER_CACHES.underdog_bonus_color
-                        self._panel:text({
-                            text = buff.value_text, font = vt_font, font_size = vt_font_size,
-                            color = lone_color, align = "center", vertical = "center",
-                            x = frame_x, y = vt_y, w = frame_w, h = buff_text_h,
-                            layer = 102, alpha = buff_alpha,
-                        })
-                    end
-                elseif buff.value_text then
-                    self._panel:text({
-                        text      = buff.value_text,
-                        font      = tweak_data.menu.pd2_small_font or "fonts/font_small_mf",
-                        font_size = math.max(8, clamp(size * 0.38, 11, 15) * buff_text_scale),
-                        color     = buff.color or Color.white,
-                        align     = "center",
-                        vertical  = "center",
-                        x         = frame_x,
-                        y         = frame_y - (top_label and 34 or 17) * buff_text_scale,
-                        w         = frame_w,
-                        h         = buff_text_h,
-                        layer     = 102,
-                        alpha     = buff_alpha,
-                    })
-                end
-
-                if top_label then
-                    self._panel:text({
-                        text      = top_label,
-                        font      = tweak_data.menu.pd2_small_font or "fonts/font_small_mf",
-                        font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
-                        color     = HUD_ACCENT_COLOR,
-                        align     = "center",
-                        vertical  = "center",
-                        x         = frame_x,
-                        y         = frame_y - 17 * buff_text_scale,
-                        w         = frame_w,
-                        h         = buff_text_h,
-                        layer     = 102,
-                        alpha     = buff_alpha,
-                    })
-                end
-
-                if buff.stack_text then
-                    local badge_w = clamp(size * 0.55, 15, 26) * buff_text_scale
-                    local badge_h = clamp(size * 0.36, 10, 16) * buff_text_scale
-                    local badge_x = pos.x + buff_size * 0.5 - badge_w
-                    local badge_y = pos.y + buff_size * 0.5 - badge_h
-                    self._panel:rect({
-                        x = badge_x,
-                        y = badge_y,
-                        w = badge_w,
-                        h = badge_h,
-                        color = Color.black,
-                        alpha = buff_alpha * 0.78,
-                        layer = 102,
-                    })
-                    self._panel:text({
-                        text = buff.stack_text,
-                        font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf",
-                        font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
-                        color = Color.white,
-                        align = "center",
-                        vertical = "center",
-                        x = badge_x,
-                        y = badge_y,
-                        w = badge_w,
-                        h = badge_h,
-                        layer = 103,
-                        alpha = buff_alpha,
-                    })
-                end
-
-                -- Below the icon: a placement label « timer » occupies alone
-                -- the slot and replaces the countdown, whose duration
-                -- contributes nothing to these composite indicators. Otherwise, timer
-                -- text is tinted by the emergency state.
-                if timer_label then
-                    self._panel:text({
-                        text      = timer_label,
-                        font      = tweak_data.menu.pd2_small_font or "fonts/font_small_mf",
-                        font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
-                        color     = HUD_ACCENT_COLOR,
-                        align     = "center",
-                        vertical  = "center",
-                        x         = frame_x,
-                        y         = pos.y + buff_size / 2 + buff_text_gap,
-                        w         = frame_w,
-                        h         = buff_text_h,
-                        layer     = 102,
-                        alpha     = buff_alpha,
-                    })
-                elseif remaining and remaining > 0 then
-                    self._panel:text({
-                        text      = string.format("%.1f", remaining),
-                        font      = tweak_data.menu.pd2_small_font or "fonts/font_small_mf",
-                        font_size = math.max(8, 14 * buff_text_scale),
-                        color     = state.timer_color or Color.white,
-                        align     = "center",
-                        x         = pos.x - buff_size / 2,
-                        y         = pos.y + buff_size / 2 + buff_text_gap,
-                        w         = buff_size,
-                        h         = buff_text_h,
-                        layer     = 102,
-                        alpha     = alpha * (0.8 + 0.2 * state.emphasis) * state.alpha_scale,
-                    })
-                end
-            end
+        local anchor_x = tonumber(s.buff_position_x) or 50
+        local anchor_y = tonumber(s.buff_position_y) or 85
+        if layout.count ~= #buff_list or layout.width ~= w or layout.height ~= h
+                or layout.anchor_x ~= anchor_x or layout.anchor_y ~= anchor_y
+                or layout.size ~= size or layout.top_height ~= top_label_height then
+            self.compute_buff_row_layout(#buff_list, anchor_x, anchor_y, w, h, size,
+                preferred_frame_pad_x, preferred_frame_pad_y, top_label_height, layout)
+            layout.count, layout.width, layout.height = #buff_list, w, h
+            layout.anchor_x, layout.anchor_y = anchor_x, anchor_y
+            layout.size, layout.top_height = size, top_label_height
+            layout.revision = (layout.revision or 0) + 1
         end
-
-        if layout.hidden_count > 0 then
-            local pos = layout.positions[layout.slot_count]
-            local frame_x = pos.x - buff_size * 0.5 - frame_pad_x
-            local frame_y = pos.y - buff_size * 0.5 - frame_pad_y
-            local frame_w = buff_size + frame_pad_x * 2
-            local frame_h = buff_size + frame_pad_y * 2
-
-            KH.DrawBuffCellFrame(
-                self._panel,
-                frame_x,
-                frame_y,
-                frame_w,
-                frame_h,
-                alpha,
-                98
-            )
-            self._panel:text({
-                text = layout.overflow_text,
-                font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf",
-                font_size = math.max(9, 16 * buff_text_scale),
-                color = HUD_ACCENT_COLOR,
-                align = "center",
-                vertical = "center",
-                x = frame_x,
-                y = frame_y,
-                w = frame_w,
-                h = frame_h,
-                layer = 102,
-                alpha = alpha,
-            })
-        end
+        if self._combat_root and not self._buff_views then self._buff_views = { count = 0, timed = {} } end
+        self:TrimBuffViews(layout.slot_count)
     end
+    local buff_size = layout.effective_size
 
     -- Killfeed rendering delegated to ky_killfeed_render.lua
+    -- Resolve the feed first, then move only the groups that intersect it.
     KH:render_killfeed(self._panel, w, h, size, alpha, radius)
+
+    if #buff_list > 0 then
+        layout.offset = buff_offset(self, buff_list, layout, w, h)
+        local frame_pad_x = layout.frame_pad_x
+        local frame_pad_y = layout.frame_pad_y
+        for idx = 1, layout.visible_count do
+            local buff, pos = buff_list[idx], layout.positions[idx]
+            local state = KH.ResolveBuffState(buff, t)
+            local buff_alpha = alpha * (0.4 + 0.6 * (state.progress or 1))
+            buff_alpha = (buff_alpha + (alpha - buff_alpha) * state.emphasis) * state.alpha_scale
+            local dynamic = state.remaining ~= nil or FRAME_ANIM_CACHE[buff.id] ~= nil
+            local color = dynamic and KH.DrawFrameColor(buff, t)
+            local retained = dynamic and not color and state.progress and state.progress > 0 and self._buff_views
+            if not retained and self._buff_views and self._buff_views.timed[idx] ~= nil then
+                drop_timer(self._buff_views, idx)
+            end
+            if dynamic then
+                local x = pos.x - buff_size * 0.5 - frame_pad_x
+                local y = pos.y + layout.offset - buff_size * 0.5 - frame_pad_y
+                local fw, fh = buff_size + frame_pad_x * 2, buff_size + frame_pad_y * 2
+                local intensity = buff_alpha * (0.72 + 0.28 * state.emphasis)
+                local tint = state.accent_color or HUD_ACCENT_COLOR
+                if not retained or not present_timer(self, idx, x, y, fw, fh, intensity, state.progress, tint, buff_alpha) then
+                    self._transient_dirty = true
+                    KH.DrawBuffCellFrame(self._panel, x, y, fw, fh, intensity, 98, color)
+                    if state.progress then
+                        KH.DrawTimedBuffProgress(self._panel, x, y, fw, fh, state.progress, tint, buff_alpha, 99, pos)
+                    end
+                end
+            end
+            present_cell(self, idx, buff, pos, layout, size, alpha, buff_alpha, dynamic, state)
+        end
+        if layout.hidden_count > 0 then
+            if self._buff_views then drop_timer(self._buff_views, layout.slot_count) end
+            present_cell(self, layout.slot_count, nil, layout.positions[layout.slot_count], layout, size, alpha)
+        end
+    else
+        if self._buff_views then self:TrimBuffViews(0) end
+        if self._placement then
+            self._placement.buffs.target, self._placement.buffs.start = nil, nil
+        end
+    end
 
     if s.enable_killfeed and s.show_total_score ~= false
             and self._heist_score_recorded then
         KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s)
+    else
+        if self._heist_score_view and self._heist_score_view:release() then self._heist_score_view = nil end
+        if self._placement then self._placement.score.target, self._placement.score.start = nil, nil end
     end
 end
 
@@ -2563,6 +2953,7 @@ function KH:DebugClear()
     self:ResetHeistCombatState()
     if self._panel and alive(self._panel) then
         self._panel:clear()
+        self._transient_dirty = nil
     end
 end
 
@@ -2591,7 +2982,7 @@ Hooks:PostHook(HUDManager, "init_finalize", "KH_InitHUD", function()
     -- score, banner, or weapon streak from the previous heist must survive.
     KH:ResetHeistCombatState(true)
     KH:ensure_panel(true)
-    KH:TryRegisterGameInfoBridge()
+    KH:TryRegisterGameInfoBridge(true)
     KH:RefreshDetectedBuffs()
     log("[KyoHUD] HUD panel initialized.")
 end)
@@ -2600,22 +2991,26 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     if KH.hudlist and KH.hudlist.update then
         KH.hudlist:update()
     end
+    local sync_due = false
     if not KH._gameinfo_bridge_active then
         KH._bridge_retry_acc = (KH._bridge_retry_acc or 0) + dt
         if KH._bridge_retry_acc >= 1 then
             KH._bridge_retry_acc = 0
-            KH:TryRegisterGameInfoBridge()
+            sync_due = KH:TryRegisterGameInfoBridge(true)
         end
     elseif not KH._debug_preview_active and not KH._bridge_delayed_sync_done then
         KH._bridge_delayed_sync_acc = (KH._bridge_delayed_sync_acc or 0) + dt
         if KH._bridge_delayed_sync_acc >= 2 then
             KH._bridge_delayed_sync_done = true
-            KH:SyncGameInfoBuffs()
+            sync_due = true
         end
     end
 
     KH._value_refresh_acc = (KH._value_refresh_acc or 0) + dt
-    if KH._value_refresh_acc >= 0.5 then
+    local values_due = KH._value_refresh_acc >= 0.5
+    -- A sync between ticks still reads live values without moving the next tick.
+    if sync_due then KH:SyncGameInfoBuffs(values_due) end
+    if values_due then
         KH._value_refresh_acc = 0
         KH:RefreshCalculatedBuffValues()
         KH:RefreshEquippedSkillCounters()
@@ -2623,10 +3018,16 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     end
 
     KH._update_acc = (KH._update_acc or 0) + dt
-    if KH._update_acc < 0.05 then return end
+    if KH._update_acc < 0.05 then
+        local row = KH._killfeed_row
+        if row and row.moving then KH:animate_killfeed() end
+        if KH._placement and KH._placement.moving then KH:animate_placement() end
+        return
+    end
     KH._update_acc = 0
 
     if KH:ensure_panel(false) then
+        if KH._dodge_refresh_due then KH:RefreshCalculatedBuffValues(true) end
         KH:draw()
     end
 end)

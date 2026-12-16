@@ -18,6 +18,7 @@ Provider._team_sources = Provider._team_sources or {}
 Provider._sources = Provider._sources or {}
 Provider._composite_sources = Provider._composite_sources or {}
 Provider._next_stack_id = Provider._next_stack_id or 0
+Provider._smoke_order = Provider._smoke_order or {}
 
 local function finite_number(value)
     value = tonumber(value)
@@ -27,15 +28,35 @@ local function finite_number(value)
     return value
 end
 
-local function current_time()
-    local game_ok, game_value = pcall(function()
-        return TimerManager:game():time()
-    end)
-    if game_ok and finite_number(game_value) then return finite_number(game_value) end
-    local ok, value = pcall(function()
-        return Application:time()
-    end)
-    return ok and finite_number(value) or 0
+local function read_game_time() return TimerManager:game():time() end
+local function read_app_time() return Application:time() end
+
+local function application_time()
+    local ok, value = pcall(read_app_time)
+    return ok and finite_number(value) or nil
+end
+
+local function game_time()
+    local ok, value = pcall(read_game_time)
+    return ok and finite_number(value) or nil
+end
+
+local function read_player_time() return managers.player:player_timer():time() end
+local function player_time()
+    local ok, value = pcall(read_player_time)
+    return ok and finite_number(value) or nil
+end
+KH.BuffPlayerTime = player_time
+
+local function event_time(data, clock)
+    local t = finite_number(data.t)
+    if clock == "player" then return t or player_time(), "player" end
+    if clock == "application" then return t or application_time(), "application" end
+    t = t or game_time()
+    if t or clock or data.expire_t then return t, "game" end
+    -- A legacy relative duration can start on either clock, but its expiry
+    -- must then stay on that clock. Never rebase an absolute native deadline.
+    return application_time(), "application"
 end
 
 function Provider:get_buffs()
@@ -94,10 +115,29 @@ function Provider:register_listener(id, source, event, callback)
     return true
 end
 
+-- A listener can issue a newer publication before the next listener runs.
+-- Track the specific field: e.g. a nested value update must not cancel the
+-- activation that registers the same buff with the bridge.
+local revision_key = {
+    activate = "_activation_revision", set_stack_count = "_count_revision",
+    set_value = "_value_revision", set_duration = "_duration_revision", set_progress = "_progress_revision",
+}
+
 function Provider:_notify(source, event, id, data)
+    local key = revision_key[event]
+    local revision
+    if key then
+        revision = (data[key] or 0) + 1
+        data[key] = revision
+    end
     for _, listener in pairs(self._listeners) do
         if listener.source == source and (not listener.event or listener.event == event) then
             listener.callback(event, id, data)
+            if event == "deactivate" then
+                if self._buffs[id] then break end
+            elseif self._buffs[id] ~= data or (key and revision ~= data[key]) then
+                break
+            end
         end
     end
 end
@@ -115,6 +155,8 @@ function Provider:reset()
     self._next_stack_id = 0
     self._next_position_buff_check_t = 0
     self._active_grenade_cooldown_id = nil
+    self._sicario_manager, self._smoke_winner = nil, nil
+    self._smoke_order = {}
     if KH._sixth_sense_cache then
         for k in pairs(KH._sixth_sense_cache) do KH._sixth_sense_cache[k] = nil end
     end
@@ -197,12 +239,14 @@ function Provider:_recalculate_sources(id)
         return
     end
 
-    local count, expire_t, value = 0, nil, nil
+    local count, expire_t, start_t, value = 0, nil, nil, nil
     local has_jamming, has_feedback = false, false
     for _, source in pairs(sources) do
         count = count + 1
-        expire_t = not expire_t and source.expire_t
-            or source.expire_t and math.max(expire_t, source.expire_t) or expire_t
+        if not expire_t or source.expire_t > expire_t
+                or (source.expire_t == expire_t and source.t < start_t) then
+            expire_t, start_t = source.expire_t, source.t
+        end
         value = not value and source.value
             or source.value and math.max(value, source.value) or value
         has_jamming = has_jamming or source.mode == "jamming"
@@ -215,8 +259,9 @@ function Provider:_recalculate_sources(id)
         self._arrival_order[#self._arrival_order + 1] = id
     end
     entry.source_count = count
-    entry.expire_t = expire_t
-    entry.duration = expire_t and math.max(0, expire_t - current_time()) or nil
+    entry.clock = "game" -- pocket ECM uses TimerManager:game()
+    entry.t, entry.expire_t = start_t, expire_t
+    entry.duration = expire_t - start_t
     entry.value = value
     entry.mode = has_jamming and has_feedback and "mixed"
         or has_jamming and "jamming" or has_feedback and "feedback" or nil
@@ -229,15 +274,18 @@ function Provider:set_source(id, key, data)
     end
     if not Catalog.definitions[id] then return false end
     local expire_t = finite_number(data.expire_t)
-    local t = current_time()
-    if not expire_t or expire_t <= t then return false end
+    local t = expire_t and game_time()
+    if not t or expire_t <= t then return false end
     local sources = self._sources[id] or {}
     self._sources[id] = sources
-    sources[key] = {
-        expire_t = expire_t,
-        value = finite_number(data.value),
-        mode = (data.mode == "jamming" or data.mode == "feedback") and data.mode or nil,
-    }
+    local previous = sources[key]
+    local value = finite_number(data.value)
+    local mode = (data.mode == "jamming" or data.mode == "feedback") and data.mode or nil
+    if previous and previous.expire_t == expire_t then
+        if self._buffs[id] and previous.value == value and previous.mode == mode then return true end
+        t = previous.t
+    end
+    sources[key] = { t = t, expire_t = expire_t, value = value, mode = mode }
     self:_recalculate_sources(id)
     return true
 end
@@ -267,7 +315,8 @@ function Provider:add_timed_stack(id, data)
     if type(id) ~= "string" or id == "" or type(data) ~= "table" then return false end
     local definition = Catalog.definitions[id]
     if not definition or definition.state ~= "timed_stack" then return false end
-    local t = finite_number(data.t) or current_time()
+    local t, clock = event_time(data, data.clock)
+    if not t then return false end
     local expire_t = finite_number(data.expire_t)
     local duration = finite_number(data.duration)
     if not expire_t then
@@ -278,24 +327,32 @@ function Provider:add_timed_stack(id, data)
     local entry = self._buffs[id]
     local created = entry == nil
     if not entry then
-        entry = { id = id, source = "buff", active = true, stacks = {} }
+        entry = { id = id, source = "buff", active = true, stacks = {}, clock = clock }
         self._buffs[id] = entry
         self._arrival_order[#self._arrival_order + 1] = id
+    elseif not entry.stacks or entry.clock ~= clock then
+        return false -- deadlines from different clocks cannot be sorted together
     end
     self._next_stack_id = self._next_stack_id + 1
-    entry.stacks[#entry.stacks + 1] = {
+    -- Appending is the usual case. Shift only later deadlines, preserving
+    -- insertion order for equal timestamps without re-sorting the whole list.
+    local stacks = entry.stacks
+    local index = #stacks + 1
+    while index > 1 and stacks[index - 1].expire_t > expire_t do
+        stacks[index] = stacks[index - 1]
+        index = index - 1
+    end
+    stacks[index] = {
         stack_id = self._next_stack_id, t = t, expire_t = expire_t,
         producer = type(data.producer) == "string" and data.producer or nil,
     }
-    table.sort(entry.stacks, function(left, right)
-        if left.expire_t == right.expire_t then return left.stack_id < right.stack_id end
-        return left.expire_t < right.expire_t
-    end)
-    entry.stack_count = #entry.stacks
-    entry.t = entry.stacks[1].t
-    entry.expire_t = entry.stacks[#entry.stacks].expire_t
-    entry.duration = entry.expire_t - t
-    if created then self:_notify("buff", "activate", id, entry) end
+    entry.stack_count, entry.t = #stacks, stacks[1].t
+    local last = stacks[#stacks]
+    entry.expire_t, entry.duration = last.expire_t, last.expire_t - last.t
+    if created then
+        self:_notify("buff", "activate", id, entry)
+        if self._buffs[id] ~= entry or entry._count_revision then return true end
+    end
     self:_notify("buff", "set_stack_count", id, entry)
     return true
 end
@@ -398,44 +455,93 @@ function Provider:_deactivate(source, id, data)
     return true
 end
 
-function Provider:update(t)
-    t = tonumber(t) or current_time()
-    local source_changes = {}
+local function sampled_time(clock, t, app_t, player_t)
+    if clock == "application" then return app_t end
+    if clock == "player" then return player_t end
+    return t
+end
+
+function Provider:update(t, app_t, player_t)
+    -- Explicit single-time calls simulate all clocks. Live HUD updates supply
+    -- no overrides: nil means not sampled yet, false means unavailable this tick.
+    if t ~= nil then t = finite_number(t) or false end
+    if app_t ~= nil then app_t = finite_number(app_t) or false else app_t = t end
+    if player_t ~= nil then player_t = finite_number(player_t) or false else player_t = t end
+    local source_changes
     for id, sources in pairs(self._sources) do
+        if t == nil then t = game_time() or false end
         for key, source in pairs(sources) do
-            if source.expire_t <= t then
+            if t and source.expire_t <= t then
                 sources[key] = nil
-                source_changes[id] = true
+                source_changes = source_changes or {}
+                source_changes[id] = sources
             end
         end
     end
-    for id in pairs(source_changes) do self:_recalculate_sources(id) end
-    local expired = {}
-    for id, entry in pairs(self._buffs) do
-        if entry.stacks then
+    if source_changes then
+        for id, previous in pairs(source_changes) do
+            if self._sources[id] == previous then self:_recalculate_sources(id) end
+        end
+    end
+    local expired, changed_stacks
+    for _, entry in pairs(self._buffs) do
+        local entry_t
+        if entry.expire_t or entry.stacks then
+            if entry.clock == "application" then
+                if app_t == nil then app_t = application_time() or false end
+                entry_t = app_t
+            elseif entry.clock == "player" then
+                if player_t == nil then player_t = player_time() or false end
+                entry_t = player_t
+            else
+                if t == nil then t = game_time() or false end
+                entry_t = t
+            end
+        end
+        local stacks = entry.stacks
+        -- Stacks are in deadline order. Stable ticks need only the first one.
+        if stacks and entry_t and stacks[1] and stacks[1].expire_t <= entry_t then
             local write = 1
-            for read = 1, #entry.stacks do
-                local stack = entry.stacks[read]
-                if stack.expire_t > t then
-                    entry.stacks[write] = stack
+            for read = 2, #stacks do
+                if stacks[read].expire_t > entry_t then
+                    stacks[write] = stacks[read]
                     write = write + 1
                 end
             end
-            for index = #entry.stacks, write, -1 do entry.stacks[index] = nil end
-            entry.stack_count = #entry.stacks
-            if entry.stack_count == 0 then
-                expired[#expired + 1] = id
+            for index = #stacks, write, -1 do stacks[index] = nil end
+            entry.stack_count = #stacks
+            if stacks[1] then
+                entry.t = stacks[1].t
+                changed_stacks = changed_stacks or {}
+                changed_stacks[entry] = entry._count_revision or 0
             else
-                entry.t = entry.stacks[1].t
-                entry.expire_t = entry.stacks[#entry.stacks].expire_t
-                self:_notify("buff", "set_stack_count", id, entry)
+                expired = expired or {}
+                expired[#expired + 1] = entry
             end
-        elseif entry.expire_t and entry.expire_t <= t then
-            expired[#expired + 1] = id
+        elseif not stacks and entry_t and entry.expire_t and entry.expire_t <= entry_t then
+            expired = expired or {}
+            expired[#expired + 1] = entry
         end
     end
-    for _, id in ipairs(expired) do
-        self:_deactivate("buff", id, { reason = "expired", t = t })
+    -- Publish only once every stack is current and the registry can be mutated.
+    if changed_stacks then
+        for entry, revision in pairs(changed_stacks) do
+            if self._buffs[entry.id] == entry and (entry._count_revision or 0) == revision then
+                self:_notify("buff", "set_stack_count", entry.id, entry)
+            end
+        end
+    end
+    if not expired then return end
+    -- An earlier expiry callback may replace an entry, renew it in place or refill its stacks.
+    for _, entry in ipairs(expired) do
+        local id = entry.id
+        if self._buffs[id] == entry then
+            local entry_t = sampled_time(entry.clock, t, app_t, player_t)
+            if entry_t and ((entry.stacks and #entry.stacks == 0)
+                    or (not entry.stacks and entry.expire_t and entry.expire_t <= entry_t)) then
+                self:_deactivate("buff", id, { reason = "expired", t = entry_t, clock = entry.clock })
+            end
+        end
     end
 end
 
@@ -450,59 +556,67 @@ function Provider:event(source, event, id, data)
         return
     end
     if event ~= "activate" and not entry then return end
-    if not entry then
-        entry = { id = id, source = source }
-        self._buffs[id] = entry
-        self._arrival_order[#self._arrival_order + 1] = id
-    end
 
-    if event == "set_value" then
-        entry.value = finite_number(data.value)
-        self:_notify(source, event, id, entry)
-        return
-    end
-
-    if event == "set_progress" then
-        entry.progress = finite_number(data.progress)
-        self:_notify(source, event, id, entry)
-        return
-    end
-
-    if event == "set_stack_count" then
-        entry.stack_count = finite_number(data.stack_count)
+    local field
+    if event == "set_value" then field = "value"
+    elseif event == "set_progress" then field = "progress"
+    elseif event == "set_stack_count" and not entry.stacks then field = "stack_count" end
+    if field then
+        local value = finite_number(data[field])
+        if entry[field] == value then return end
+        entry[field] = value
         self:_notify(source, event, id, entry)
         return
     end
 
     if event ~= "activate" and event ~= "set_duration" then return end
 
-    local t = finite_number(data.t) or current_time()
-    local duration = finite_number(data.duration)
-    local expire_t = finite_number(data.expire_t)
-    if not expire_t and duration then
-        expire_t = t + duration
-    elseif expire_t and not duration then
-        duration = math.max(0, expire_t - t)
+    if event == "set_duration" and entry.stacks then return end
+
+    local duration, expire_t, t, clock
+    if not entry or not entry.stacks then
+        local requested_clock = data.clock or (event == "set_duration" and entry.clock or nil)
+        duration = finite_number(data.duration)
+        expire_t = finite_number(data.expire_t)
+        if expire_t or duration then
+            t, clock = event_time(data, requested_clock)
+            if not t then return end
+            expire_t = expire_t or t + duration
+            duration = duration or math.max(0, expire_t - t)
+        else
+            -- Removing a deadline, or publishing a passive value, needs no clock.
+            t, clock = finite_number(data.t), requested_clock or "game"
+        end
     end
 
+    if event == "set_duration" and entry.clock == clock
+            and entry.expire_t == expire_t and entry.duration == duration and entry.t == t then return end
+    if not entry then
+        entry = { id = id, source = source }
+        self._buffs[id] = entry
+        self._arrival_order[#self._arrival_order + 1] = id
+    end
     entry.active = true
-    entry.t = t
-    entry.duration = duration
-    entry.expire_t = expire_t
-    if event == "activate" and data.value ~= nil then
-        entry.value = finite_number(data.value)
+    if not entry.stacks then
+        entry.clock = clock
+        entry.t = t
+        entry.duration = duration
+        entry.expire_t = expire_t
     end
     if event == "activate" then
+        entry.value = finite_number(data.value)
         entry.category = data.category
         entry.upgrade = data.upgrade
         entry.level = data.level
         entry.progress = finite_number(data.progress)
-        entry.stack_count = finite_number(data.stack_count)
+        if not entry.stacks then
+            entry.stack_count = finite_number(data.stack_count)
+        end
         entry.best_peer = finite_number(data.best_peer)
         entry.provenance = data.provenance
         entry.source_count = finite_number(data.source_count)
         entry.interval = finite_number(data.interval)
-        entry.value_kind = data.value_kind or entry.value_kind
+        entry.value_kind = data.value_kind
     end
     self:_notify(source, event, id, entry)
 end
@@ -520,13 +634,14 @@ local function emit_temporary_upgrade(manager, category, upgrade, level)
     local category_state = manager._temporary_upgrades and manager._temporary_upgrades[category]
     local state = category_state and category_state[upgrade]
     local expire_t = state and finite_number(state.expire_time)
-    local t = current_time()
-    if not expire_t or expire_t <= t then return end
+    local t = expire_t and application_time()
+    if not t or expire_t <= t then return end
 
     local ok, value = pcall(function()
         return manager:temporary_upgrade_value(category, upgrade, 0)
     end)
     Provider:event("buff", "activate", id, {
+        clock = "application",
         t = t,
         expire_t = expire_t,
         value = ok and finite_number(value) or nil,
@@ -543,7 +658,7 @@ local function emit_temporary_upgrade(manager, category, upgrade, level)
             and finite_number(values[3]) or nil
         if cooldown and cooldown > 0 then
             Provider:event("buff", "activate", "copycat_health_invul_debuff", {
-                t = t, duration = cooldown,
+                clock = "application", t = t, duration = cooldown,
             })
         end
     end
@@ -554,15 +669,22 @@ local function emit_temporary_property(manager, property)
     if not id then return end
 
     local state = manager._properties and manager._properties[property]
-    local value = state and state[1]
+    local value = state and finite_number(state[1])
     local expire_t = state and finite_number(state[2])
-    local t = current_time()
-    if not expire_t or expire_t <= t then return end
+    local entry = Provider._buffs[id]
+    if entry and entry.upgrade == property and entry.category == "property"
+            and entry.clock == "application" and expire_t and entry.expire_t == expire_t then
+        if entry.value ~= value then Provider:event("buff", "set_value", id, { value = value }) end
+        return
+    end
+    local t = expire_t and application_time()
+    if not t or expire_t <= t then return end
 
     Provider:event("buff", "activate", id, {
+        clock = "application",
         t = t,
         expire_t = expire_t,
-        value = finite_number(value),
+        value = value,
         category = "property",
         upgrade = property,
         level = 1,
@@ -582,10 +704,11 @@ local function emit_cooldown_upgrade(manager, category, upgrade)
     local category_state = categories and categories[category]
     local state = category_state and category_state[upgrade]
     local expire_t = state and finite_number(state.cooldown_time)
-    local t = current_time()
-    if not expire_t or expire_t <= t then return end
+    local t = expire_t and application_time()
+    if not t or expire_t <= t then return end
 
     Provider:event("buff", "activate", id, {
+        clock = "application",
         t = t,
         expire_t = expire_t,
         category = category,
@@ -668,60 +791,141 @@ local function update_maniac(manager)
         maximum = max_ok and finite_number(maximum) or nil
         local progress = maximum and maximum > 0
             and math.max(0, math.min(1, absorption / maximum)) or nil
-        Provider:event("buff", "activate", "maniac", {
-            value = absorption,
-            progress = progress,
-            best_peer = best_peer,
-            provenance = best_peer == local_peer_id and "local" or "synchronized",
-        })
+        local provenance = best_peer == local_peer_id and "local" or "synchronized"
+        local current = Provider._buffs.maniac
+        if not current or current.value ~= absorption or current.progress ~= progress
+                or current.best_peer ~= best_peer or current.provenance ~= provenance then
+            Provider:event("buff", "activate", "maniac", {
+                value = absorption, progress = progress, best_peer = best_peer, provenance = provenance,
+            })
+        end
     else
         Provider:event("buff", "deactivate", "maniac")
     end
 
     local expire_t = finite_number(manager._damage_dealt_to_cops_decay_t)
-    local t = current_time()
-    if expire_t and expire_t > t then
+    local decay = Provider._buffs.maniac_debuff
+    if decay and decay.expire_t == expire_t then return end
+    local t = expire_t and game_time()
+    if t and expire_t > t then
         Provider:event("buff", "activate", "maniac_debuff", { t = t, expire_t = expire_t })
     end
 end
 
-local function update_sicario(manager)
+local function sicario_duration(manager)
+    local upgrade = manager:upgrade_value("player", "dodge_shot_gain")
+    if type(upgrade) ~= "table" then
+        local values = tweak_data and tweak_data.upgrades and tweak_data.upgrades.values
+        local dodge = values and values.player and values.player.dodge_shot_gain
+        upgrade = dodge and dodge[1]
+    end
+    return type(upgrade) == "table" and finite_number(upgrade[2]) or nil
+end
+
+-- Smoke screens use movement coordinates, unlike FirstAidKitBase. Read the position
+-- once for the whole collection, and never query inactive effects.
+local function smoke_state(manager, unit, order)
+    local screens = manager:smoke_screens()
+    if not next(screens) then return 0, 0 end
+    unit = unit or manager:player_unit()
+    local position = alive(unit) and unit:movement():m_pos()
+    if not position then return end
+
+    local personal, count, value, longest = 0, 0, 0, 0
+    local winner, duration, changed
+    for _, smoke in pairs(screens) do
+        local left = smoke:alive() and finite_number(smoke._timer)
+        if left and left > 0 then
+            local inside, _, data = smoke:is_in_smoke(position)
+            if inside then
+                count = count + 1
+                local mine, bonus = smoke:mine()
+                if mine then
+                    personal = personal + 1
+                else
+                    bonus = finite_number(smoke:dodge_bonus())
+                    if not bonus then return end
+                    value = value + bonus
+                end
+                -- Equal totals can hide a change in the order of native additions
+                -- and multipliers. Track only poll inputs, never the dodge result.
+                if order then
+                    local step = mine and true or bonus
+                    if order[count] ~= step then order[count], changed = step, true end
+                    if count == 1 then
+                        local chance = data and data.dodge_chance
+                        if order.chance ~= chance then order.chance, changed = chance, true end
+                    end
+                end
+                if left > longest then
+                    longest, winner = left, smoke
+                    duration = data and finite_number(data.duration)
+                end
+            end
+        end
+    end
+    return personal, count, value, longest, duration, winner, changed
+end
+
+local function sicario_multiplier(manager)
+    return manager:upgrade_value("player", "sicario_multiplier", 1)
+end
+
+local function show_sicario_gain(manager, personal)
+    local entry = Provider._buffs.sicario_dodge
+    local gain = personal and finite_number(manager._dodge_shot_gain_value)
+    if gain and personal > 0 then
+        local ok, multiplier = pcall(sicario_multiplier, manager)
+        multiplier = ok and finite_number(multiplier)
+        gain = multiplier and finite_number(gain * multiplier ^ personal)
+    end
+    if not gain or gain <= 0 then
+        if entry then Provider:event("buff", "deactivate", "sicario_dodge") end
+    elseif not entry then
+        Provider:event("buff", "activate", "sicario_dodge", { value = gain })
+    elseif entry.value ~= gain then
+        Provider:event("buff", "set_value", "sicario_dodge", { value = gain })
+    end
+end
+
+local function update_sicario(manager, gain_value)
+    -- skill_dodge_chance calls this getter too. Only writes (including zero) count.
+    if not gain_value then return end
     local gain = finite_number(manager._dodge_shot_gain_value)
     if gain == nil then return end
+    Provider._sicario_manager = gain > 0 and manager or nil
     if gain <= 0 then
         Provider:event("buff", "deactivate", "sicario_dodge")
         return
     end
 
-    local ok, multiplier = pcall(function()
-        return manager:upgrade_value("player", "sicario_multiplier", 1)
-    end)
-    multiplier = ok and finite_number(multiplier) or 1
-    Provider:event("buff", "activate", "sicario_dodge", {
-        value = gain * (multiplier or 1),
-    })
+    -- An accepted hit can precede the next position poll. Never move its deadline.
+    local personal = 0
+    if manager.smoke_screens then
+        local ok, count = pcall(smoke_state, manager)
+        personal = ok and count or nil
+    end
+    show_sicario_gain(manager, personal)
 
-    local values = tweak_data and tweak_data.upgrades and tweak_data.upgrades.values
-    local dodge = values and values.player and values.player.dodge_shot_gain
-    local duration = finite_number(dodge and dodge[1] and dodge[1][2])
-    if duration and duration >= 0 then
+    local valid, duration = pcall(sicario_duration, manager)
+    if valid and duration and duration > 0 then
         Provider:event("buff", "activate", "sicario_dodge_debuff", {
-            t = current_time(), duration = duration,
+            clock = "game", duration = duration,
         })
     end
 end
 
 local function update_copycat_headshot(manager)
-    local t = current_time()
     local expire_t = finite_number(manager._on_headshot_dealt_t)
-    if not expire_t or expire_t <= t then return end
+    local t = expire_t and application_time()
+    if not t or expire_t <= t then return end
     local ok, value = pcall(function()
         return manager:upgrade_value("player", "headshot_regen_health_bonus", 0)
     end)
     value = ok and finite_number(value) or nil
     if not value or value <= 0 then return end
     Provider:event("buff", "activate", "copycat_health_shot_debuff", {
-        t = t, expire_t = expire_t, value = value,
+        clock = "application", t = t, expire_t = expire_t, value = value,
     })
 end
 
@@ -741,8 +945,8 @@ local function update_grenade_cooldown(manager)
 
     local timer = manager._timers and manager._timers.replenish_grenades
     local expire_t = timer and finite_number(timer.t)
-    local t = current_time()
-    if not expire_t or expire_t <= t then return end
+    local t = expire_t and game_time()
+    if not t or expire_t <= t then return end
     Provider:event("buff", "activate", public_id, { t = t, expire_t = expire_t })
     Provider._active_grenade_cooldown_id = public_id
 end
@@ -759,8 +963,8 @@ local function update_custom_cooldown(manager, category, upgrade)
     if not public_id or type(category) ~= "string" then return end
     local timer = manager._timers and manager._timers[category .. "_" .. upgrade]
     local expire_t = timer and finite_number(timer.t)
-    local t = current_time()
-    if not expire_t or expire_t <= t then return end
+    local t = expire_t and game_time()
+    if not t or expire_t <= t then return end
     Provider:event("buff", "activate", public_id, { t = t, expire_t = expire_t })
 end
 
@@ -785,61 +989,87 @@ local function stop_pocket_ecm(inventory, expected_mode)
         pocket_ecm_source_key(inventory, expected_mode))
 end
 
+local function update_smoke(manager, unit, t)
+    local personal, count, value, longest, duration, winner, changed
+    if unit then
+        local ok
+        ok, personal, count, value, longest, duration, winner, changed =
+            pcall(smoke_state, manager, unit, Provider._smoke_order)
+        if not ok then personal = nil end
+    end
+    -- Movement may change an existing gain, but cannot create one or restart its timer.
+    if Provider._sicario_manager == manager then
+        show_sicario_gain(manager, personal)
+    elseif Provider._sicario_manager then
+        Provider._sicario_manager = nil
+        Provider:event("buff", "deactivate", "sicario_dodge")
+    end
+
+    local entry = Provider._buffs.smoke_screen_grenade
+    if not count or count == 0 then
+        local previous = Provider._smoke_winner
+        Provider._smoke_winner = nil
+        if entry then
+            Provider:event("buff", "deactivate", "smoke_screen_grenade")
+        elseif previous then
+            -- The projected deadline can precede native removal by one tick.
+            KH._dodge_refresh_due = true
+        end
+        return
+    end
+    local provenance = personal == 0 and "allied" or personal == count and "local" or "mixed"
+    local deadline = t + longest
+    if deadline <= t then return end
+    -- The native countdown subtracts dt; tolerate rounding noise only for the
+    -- same live effect. Metadata changes must not restart its perimeter.
+    if entry and Provider._smoke_winner == winner and entry.expire_t and entry.expire_t > t
+            and math.abs(entry.expire_t - deadline) < 0.0001 then
+        if entry.source_count == count and entry.value == value and entry.provenance == provenance then
+            if changed then KH._dodge_refresh_due = true end
+            return
+        end
+        deadline, duration = entry.expire_t, entry.duration
+    end
+    duration = math.max(longest, duration or 0)
+    Provider._smoke_winner = winner
+    Provider:event("buff", "activate", "smoke_screen_grenade", {
+        clock = "game", t = deadline - duration, expire_t = deadline, duration = duration,
+        value = value, source_count = count, provenance = provenance,
+    })
+end
+
+local function position_unit(manager) return manager:player_unit() end
+local function nearby_kit(unit) return FirstAidKitBase.GetFirstAidKit(unit:position()) end
+
 local function update_position_buffs(manager, t)
-    t = finite_number(t) or current_time()
-    if t < (Provider._next_position_buff_check_t or 0) then return end
+    t = finite_number(t) or game_time()
+    if not t then return end
+    if t < (Provider._next_position_buff_check_t or 0) then
+        -- PlayerManager has just removed the last effect. No position scan or kit poll.
+        local last = Provider._smoke_winner
+        if last and not last._timer and type(manager._smoke_screen_effects) == "table"
+                and not next(manager._smoke_screen_effects) then
+            local ok, unit = pcall(position_unit, manager)
+            update_smoke(manager, ok and alive(unit) and unit, t)
+        end
+        return
+    end
     Provider._next_position_buff_check_t = t + 0.25
 
-    local unit_ok, unit = pcall(function() return manager:player_unit() end)
+    local unit_ok, unit = pcall(position_unit, manager)
     if not unit_ok or not alive(unit) then
         Provider:event("buff", "deactivate", "uppers")
-        Provider:event("buff", "deactivate", "smoke_screen_grenade")
+        update_smoke(manager, nil, t)
         return
     end
 
     if FirstAidKitBase and FirstAidKitBase.GetFirstAidKit then
-        local kit_ok, kit = pcall(function()
-            return FirstAidKitBase.GetFirstAidKit(unit:position())
-        end)
+        local kit_ok, kit = pcall(nearby_kit, unit)
         Provider:event("buff", kit_ok and kit and "activate" or "deactivate", "uppers")
     else
         Provider:event("buff", "deactivate", "uppers")
     end
-
-    local screens_ok, screens = pcall(function() return manager:smoke_screens() end)
-    screens = screens_ok and type(screens) == "table" and screens or {}
-    local count, value, longest = 0, 0, 0
-    local has_local, has_allied = false, false
-    for _, smoke in ipairs(screens) do
-        local ok, is_active, in_smoke = pcall(function()
-            return smoke:alive(), smoke:is_in_smoke(unit)
-        end)
-        if ok and is_active and in_smoke then
-            count = count + 1
-            longest = math.max(longest, finite_number(smoke._timer) or 0)
-            local dodge_ok, dodge = pcall(function() return smoke:dodge_bonus() end)
-            dodge = dodge_ok and finite_number(dodge) or 0
-            local mine_ok, mine = pcall(function() return smoke:mine() end)
-            if mine_ok and mine then
-                has_local = true
-            else
-                has_allied = true
-                value = value + (dodge or 0)
-            end
-        end
-    end
-    if count > 0 then
-        Provider:event("buff", "activate", "smoke_screen_grenade", {
-            t = t,
-            expire_t = t + longest,
-            value = value,
-            source_count = count,
-            provenance = has_local and has_allied and "mixed"
-                or has_local and "local" or "allied",
-        })
-    else
-        Provider:event("buff", "deactivate", "smoke_screen_grenade")
-    end
+    update_smoke(manager, unit, t)
 end
 
 local uppers_snapshots = setmetatable({}, { __mode = "k" })
@@ -854,13 +1084,15 @@ local function update_uppers_cooldown(damage)
     local duration = finite_number(damage._UPPERS_COOLDOWN)
     if not before or not elapsed or elapsed <= before or not duration or duration <= 0 then return end
     Provider:event("buff", "activate", "uppers_debuff", {
-        t = elapsed, duration = duration,
+        clock = "application", t = elapsed, duration = duration,
     })
 end
 
 local biker_snapshots = setmetatable({}, { __mode = "k" })
 local function snapshot_biker(manager)
-    local t, counts = current_time(), {}
+    local t = application_time()
+    if not t then biker_snapshots[manager] = nil; return end
+    local counts = {}
     for _, deadline in ipairs(manager._wild_kill_triggers or {}) do
         deadline = finite_number(deadline)
         if deadline and deadline > t then counts[deadline] = (counts[deadline] or 0) + 1 end
@@ -869,7 +1101,8 @@ local function snapshot_biker(manager)
 end
 
 local function emit_new_biker_stacks(manager)
-    local snapshot = biker_snapshots[manager] or { t = current_time(), counts = {} }
+    local snapshot = biker_snapshots[manager]
+    if not snapshot then return end
     biker_snapshots[manager] = nil
     for _, deadline in ipairs(manager._wild_kill_triggers or {}) do
         deadline = finite_number(deadline)
@@ -878,7 +1111,7 @@ local function emit_new_biker_stacks(manager)
             if old_count > 0 then
                 snapshot.counts[deadline] = old_count - 1
             else
-                Provider:add_timed_stack("biker", { t = snapshot.t, expire_t = deadline,
+                Provider:add_timed_stack("biker", { clock = "application", t = snapshot.t, expire_t = deadline,
                     producer = "chk_wild_kill_counter" })
             end
         end
@@ -903,7 +1136,7 @@ local function emit_new_grinder_stacks(damage)
         local next_tick = finite_number(native and native.next_tick)
         local ticks_left = finite_number(native and native.ticks_left)
         if next_tick and ticks_left and ticks_left > 0 then
-            Provider:add_timed_stack("grinder", { t = current_time(),
+            Provider:add_timed_stack("grinder", { clock = "game",
                 expire_t = next_tick + (ticks_left - 1) * tick_time,
                 producer = "add_damage_to_hot" })
             added = true
@@ -915,7 +1148,7 @@ local function emit_new_grinder_stacks(damage)
     local cooldown = finite_number(data and data.stacking_cooldown)
     if cooldown and cooldown >= 0 then
         Provider:event("buff", "activate", "grinder_debuff", {
-            t = current_time(), duration = cooldown,
+            clock = "application", duration = cooldown,
         })
     end
 end
@@ -942,8 +1175,6 @@ local function set_passive_value(id, value, data)
     data.value = value
     data.value_kind = Catalog.definitions[id].value_kind
     Provider:event("buff", "activate", id, data)
-    Provider._buffs[id].interval = data.interval
-    Provider._buffs[id].value_kind = Catalog.definitions[id].value_kind
 end
 
 local function player_upgrade(manager, upgrade, default)
@@ -1009,9 +1240,11 @@ local function update_passive_regen(damage)
     local manager = managers and managers.player
     if not manager then return end
     local timer = finite_number(damage._health_regen_update_timer)
+    local t = timer and game_time()
+    if timer and not t then return end
     local data = {
         interval = PASSIVE_REGEN_INTERVAL,
-        expire_t = timer and current_time() + math.max(0, timer) or nil,
+        t = t, expire_t = t and t + math.max(0, timer) or nil,
     }
     set_passive_value("muscle_regen",
         player_upgrade(manager, "passive_health_regen", 0), data)
@@ -1203,6 +1436,22 @@ elseif RequiredScript == "lib/utils/temporarypropertymanager"
             emit_temporary_property(manager, property)
         end)
 
+    -- add_to_property calls activate_property on first use, but extends an
+    -- existing property in place (notably Bullet Storm).
+    if type(TemporaryPropertyManager.add_to_property) == "function" then
+        Hooks:PostHook(TemporaryPropertyManager, "add_to_property",
+            "KyoHUD_HUDList_AddTemporaryProperty", emit_temporary_property)
+    end
+
+    if type(TemporaryPropertyManager.mul_to_property) == "function" then
+        Hooks:PostHook(TemporaryPropertyManager, "mul_to_property",
+            "KyoHUD_HUDList_MultiplyTemporaryProperty", emit_temporary_property)
+    end
+    if type(TemporaryPropertyManager.set_time) == "function" then
+        Hooks:PostHook(TemporaryPropertyManager, "set_time",
+            "KyoHUD_HUDList_SetTemporaryPropertyTime", emit_temporary_property)
+    end
+
     Hooks:PostHook(TemporaryPropertyManager, "remove_property",
         "KyoHUD_HUDList_RemoveTemporaryProperty", function(manager, property)
             local id = Catalog:resolve("property", property, 1)
@@ -1248,10 +1497,8 @@ elseif RequiredScript == "lib/units/beings/player/playermovement"
             end)
             duration = ok_td and finite_number(duration) or nil
             if not duration or duration <= 0 then duration = 10 end
-            local t = current_time()
             Provider:event("buff", "activate", "inspire", {
-                t = t,
-                expire_t = t + duration,
+                clock = "game", duration = duration,
             })
         end)
 
@@ -1269,20 +1516,24 @@ elseif RequiredScript == "lib/units/beings/player/states/playerstandard"
     -- successful boost/revive shout and an ordinary teammate command.
     Hooks:PostHook(PlayerStandard, "_do_action_intimidate",
         "KyoHUD_HUDList_InspireMoraleCooldown",
-        function(_, _, interact_type)
-            if interact_type ~= "cmd_gogo" and interact_type ~= "cmd_get_up" then
-                return
+        function(state, _, interact_type)
+            if interact_type ~= "cmd_gogo" and interact_type ~= "cmd_get_up" then return end
+            local t = player_time()
+            if not t then return end
+            local ok, rally = pcall(function() return state._ext_movement:rally_skill_data() end)
+            local deadline = ok and rally and finite_number(rally.morale_boost_delay_t)
+            local duration = ok and rally and finite_number(rally.morale_boost_cooldown_t)
+            if deadline and deadline <= t then return end
+            if not duration then
+                local valid, base = pcall(function()
+                    return tweak_data.upgrades.morale_boost_base_cooldown
+                        * managers.player:upgrade_value("player", "morale_boost_cooldown_multiplier", 1)
+                end)
+                duration = valid and finite_number(base) or nil
             end
-            local ok_duration, duration = pcall(function()
-                return tweak_data.upgrades.morale_boost_base_cooldown
-                    * managers.player:upgrade_value(
-                        "player", "morale_boost_cooldown_multiplier", 1)
-            end)
-            duration = ok_duration and finite_number(duration) or nil
             if not duration or duration <= 0 then duration = 3.5 end
             Provider:event("buff", "activate", "inspire_debuff", {
-                t = current_time(),
-                duration = duration,
+                clock = "player", t = t, expire_t = deadline, duration = duration,
             })
         end)
 
@@ -1352,8 +1603,6 @@ elseif RequiredScript == "lib/units/beings/player/states/playerstandard"
 
             local cache = sixth_sense_cache_for(self)
             local new_deadline = state_data.omniscience_t
-            local t_current = finite_number(t) or current_time()
-
             if new_deadline == nil then
                 if cache.last_emitted_active ~= false then
                     Provider:event("buff", "deactivate", "sixth_sense")
@@ -1363,6 +1612,8 @@ elseif RequiredScript == "lib/units/beings/player/states/playerstandard"
                 return
             end
 
+            local t_current = finite_number(t) or player_time()
+            if not t_current then return end
             if cache.prev_deadline == nil then
                 cache.ready = false
                 if cache.last_emitted_active ~= true or cache.last_emitted_value ~= 0 then
