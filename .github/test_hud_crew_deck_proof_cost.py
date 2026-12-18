@@ -122,6 +122,7 @@ class CrewDeckProofCostTests(unittest.TestCase):
         lua.execute(FAILED_REPAIR)
 
     def test_opt_in_probe_reports_present_throttled_and_native_batch_cost(self):
+        from test_hud_residual_probe import INSTALL_REPORT_LOG
         lua = _active()
         lua.execute(r'''
             assert(R._residual_probe == nil, "the fixture starts without the probe")
@@ -143,18 +144,13 @@ class CrewDeckProofCostTests(unittest.TestCase):
                 R:update(managers.hud, 1.4 + i / 60, 1 / 60)
             end
             _phases = p.phases
-            local reports = 0
-            log = function(line)
-                if line:find("[KyoHUD][ResidualProbe]", 1, true) then
-                    reports = reports + 1
-                    _report = line
-                end
-            end
+        ''' + INSTALL_REPORT_LOG + r'''
             R:_residual_finish()
             local before = ticks
             R:_sync_crew_perkdeck(managers.hud, nil)
             R:_residual_finish()
-            assert(ticks == before and reports == 1, "no timing or logging after finish")
+            assert(ticks == before and #log_texts == 1, "no timing or logging after finish")
+            _report = log_texts[1]
         ''')
         g = lua.globals()
         for name in ("crew_card_present", "crew_card_verify"):

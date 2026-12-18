@@ -99,12 +99,27 @@ end
 -- finds KYO_RESIDUAL_PERF under ModPath at load. An optional KYO_OBJECTIVES_PERF
 -- is probed only after that general sentinel and selects completion capture
 -- instead of the general warmup. There is no option, manifest or native field.
+local detail_phases = {
+    "player_actor", "objective_snapshot", "reserve_sync", "reserve_post", "objective_verify",
+    "h5_proof", "h5_local", "h5_crew", "harmony_local_sync",
+    "harmony_local_post", "harmony_crew_sync", "eq_cooldown", "eq_radial",
+    "eq_kingpin", "eq_terminal", "eq_source", "eq_rows",
+    "eq_recharge", "eq_refresh_flash", "eq_throttle_flash", "eq_throttle_activity",
+    "eq_throttle_kingpin", "eq_event", "eq_prepare_kingpin", "eq_prepare_terminal",
+    "eq_prepare_local", "recovery_mount", "weapon_poll", "weapon_render",
+    "h5_player_targets", "h5_weapon_targets", "h5_equipment_targets", "h5_crew_targets",
+    "priority_team", "crew_conflict", "recovery_mission", "recovery_objectives",
+}
+
 function RT:_residual_load()
     self._residual_probe = nil
     if type(ModPath) ~= "string" or ModPath == "" then return end
     if type(io) ~= "table" or type(io.open) ~= "function" then return end
     local ok_open, handle = pcall(io.open, ModPath .. "KYO_RESIDUAL_PERF", "r")
     if not ok_open or not handle then return end
+    -- An empty flag keeps the original one-shot contract. Only the explicit
+    -- word "watch" requests bounded follow-ups after the normal report.
+    local readable, flag = pcall(function() return handle:read(16) end)
     pcall(function() handle:close() end)
     local completion_mode = false
     local ok_objectives, objectives_handle = pcall(io.open, ModPath .. "KYO_OBJECTIVES_PERF", "r")
@@ -136,6 +151,7 @@ function RT:_residual_load()
         end
     end
     self._residual_probe = {
+        peak = mode == nil and {} or nil,
         mode = mode,
         active = false,
         done = false,
@@ -234,6 +250,10 @@ function RT:_residual_load()
             reserve = {count = 0, sum = 0, max = 0},
             copr = {count = 0, sum = 0, max = 0},
             hacker_active = {count = 0, sum = 0, max = 0},
+            perk_event = {count = 0, sum = 0, max = 0},
+            perk_present = {count = 0, sum = 0, max = 0},
+            perk_throttled = {count = 0, sum = 0, max = 0},
+        perk_timer = {count = 0, sum = 0, max = 0},
             kingpin_active = {count = 0, sum = 0, max = 0},
             kingpin_event_prepare = {count = 0, sum = 0, max = 0},
             kingpin_event_chain = {count = 0, sum = 0, max = 0},
@@ -299,6 +319,13 @@ function RT:_residual_load()
             team_tab_weapon_render = {count = 0, sum = 0, max = 0},
             team_tab_armor_read = {count = 0, sum = 0, max = 0},
             team_tab_armor_render = {count = 0, sum = 0, max = 0},
+            team_tab_profile = {count = 0, sum = 0, max = 0},
+            team_tab_context = {count = 0, sum = 0, max = 0},
+            team_tab_estimate_hit = {count = 0, sum = 0, max = 0},
+            team_tab_estimate = {count = 0, sum = 0, max = 0},
+            team_tab_payout_hit = {count = 0, sum = 0, max = 0},
+            team_tab_payout = {count = 0, sum = 0, max = 0},
+            team_tab_bot_read = {count = 0, sum = 0, max = 0},
             buff_provider_update = {count = 0, sum = 0, max = 0},
             buff_notify = {count = 0, sum = 0, max = 0},
             objectives_anim = {count = 0, sum = 0, max = 0},
@@ -320,6 +347,15 @@ function RT:_residual_load()
             damage_feedback_active = {count = 0, sum = 0, max = 0},
         },
     }
+    if mode == nil then
+        if readable and type(flag) == "string" and flag:match("^%s*watch%s*$") then
+            self._residual_probe.watch = {windows = 0}
+        end
+        local phases = self._residual_probe.phases
+        for _, name in ipairs(detail_phases) do
+            phases[name] = {count = 0, sum = 0, max = 0}
+        end
+    end
 end
 RT:_residual_load()
 
@@ -611,7 +647,34 @@ function RT:_residual_stamp()
     return now
 end
 
-function RT:_residual_record(name, start)
+-- General capture only. Snapshot cumulative counters before timing the tick:
+-- publications between ticks must not appear in the slowest update. Nested
+-- phases overlap and must never be added together.
+local peak_phases = {
+    "player_capture", "player_render", "player_verify", "crew_deck_collect_throttled",
+    "alerts", "assault", "player", "weapons", "equipment", "crew", "harmony",
+    "harmony_priority", "harmony_duplicates", "perk_timer", "perk_owned_verify",
+    "crew_deck_present", "crew_deck_throttled", "recovery",
+    "equipment_snapshot", "equipment_present", "equipment_verify", "harmony_duplicates_sig",
+    "harmony_duplicates_validate", "harmony_duplicates_collect", "player_native_acquire", "crew_native_acquire",
+    "hacker_active", "kingpin_active", "perk_present", "perk_throttled",
+    "backdrop_present", "backdrop_throttled",
+    "reserve", "perk_native_txn", "crew_card_present", "crew_card_verify",
+    "assault_verify_light", "assault_verify_full",
+    "assault_native", "assault_animation", "counter_layout",
+    "crew_roster", "crew_snapshot", "mission_verify", "mission_labels_verify",
+    "mission_layout", "mission_sync", "objectives_anim",
+}
+for _, name in ipairs(detail_phases) do peak_phases[#peak_phases + 1] = name end
+
+local function probe_heap()
+    if type(collectgarbage) ~= "function" then return nil end
+    local ok, value = pcall(collectgarbage, "count")
+    if not ok or not finite(value) or value < 0 then return nil end
+    return value
+end
+
+function RT:_residual_record(name, start, detail)
     local p = self._residual_probe
     if not p or p.done or not p.active then return end
     -- Close the QPC row even when the legacy os.clock stamp is unusable.
@@ -625,9 +688,33 @@ function RT:_residual_record(name, start)
     if now == nil then return end
     local delta = now - start
     if not finite(delta) or delta < 0 then return end
+    -- Attribute the same interval to its method without a second clock read.
+    local method = detail and p.phases[detail]
+    if method then
+        method.count = method.count + 1
+        method.sum = method.sum + delta
+        if delta > method.max then method.max = delta end
+    end
     phase.count = phase.count + 1
     phase.sum = phase.sum + delta
-    if delta > phase.max then phase.max = delta end
+    if delta > phase.max then
+        phase.max = delta
+        local peak = p.peak
+        if name == "runtime" and peak and peak.started then
+            peak.time = delta
+            peak.index = phase.count
+            local hud = kyohud.hud
+            peak.crew_full = hud.crew ~= nil and hud.crew._update_ran_now == true
+            peak.player_full = hud.player ~= nil and hud.player._update_ran_now == true
+            peak.equipment_full = hud.equipment ~= nil and hud.equipment._update_ran_now == true
+            local heap = probe_heap()
+            peak.heap_delta = heap and peak.heap and (heap - peak.heap) or nil
+            for i = 1, #peak_phases do
+                local part = p.phases[peak_phases[i]]
+                part.at_peak = part.sum - part.before_update
+            end
+        end
+    end
 end
 
 local function kingpin_new_bin()
@@ -670,13 +757,6 @@ end
 local function kingpin_read_clock()
     if type(os) ~= "table" or type(os.clock) ~= "function" then return nil end
     local ok, value = pcall(os.clock)
-    if not ok or not finite(value) or value < 0 then return nil end
-    return value
-end
-
-local function kingpin_read_heap()
-    if type(collectgarbage) ~= "function" then return nil end
-    local ok, value = pcall(collectgarbage, "count")
     if not ok or not finite(value) or value < 0 then return nil end
     return value
 end
@@ -776,7 +856,7 @@ function RT:_kingpin_interval_sample(t)
     if iv.capped then return end
 
     local clock_now = kingpin_read_clock()
-    local heap_now = kingpin_read_heap()
+    local heap_now = probe_heap()
 
     local attempts = (iv.attempts or 0) + 1
     iv.attempts = attempts
@@ -957,6 +1037,7 @@ end
 function RT:_residual_abort(reason)
     local p = self._residual_probe
     if not p or p.done then return end
+    p.watch = nil
     p.done = true
     p.active = false
     self:_kingpin_interval_report("abort")
@@ -965,16 +1046,53 @@ function RT:_residual_abort(reason)
     pcall(log, "[KyoHUD][ResidualProbe] aborted: " .. (reason or "invalid"))
 end
 
+-- A gap is an interval between HUD ticks, not the duration of a render.
+-- The triggering interval precedes the sample: report it separately.
+local function finish_watch(p, w)
+    local ph, peak = p.phases, p.peak
+    local function ms(name)
+        return peak.time and string.format("%.3f", ph[name].at_peak * 1000) or "?"
+    end
+    local msg = string.format("[KyoHUD][HitchWatch] window=%d trigger=%s trigger_gap_ms=%.2f frames=%d runtime_total_ms=%.3f gap33=%d gap50=%d gap_max_ms=%.2f peak_update_ms=%s peak_vm_delta_kib=%s",
+        w.windows, w.trigger, w.gap, ph.runtime.count, ph.runtime.sum * 1000,
+        p.gap_33, p.gap_50, p.gap_max, peak.time and string.format("%.3f", peak.time * 1000) or "?",
+        peak.heap_delta and string.format("%.2f", peak.heap_delta) or "?")
+    for _, name in ipairs({"player", "crew", "equipment", "recovery", "harmony", "harmony_priority",
+            "harmony_duplicates", "h5_local", "h5_crew", "reserve", "mission_verify", "assault",
+            "assault_native", "assault_animation", "assault_verify_light", "assault_verify_full",
+            "weapons", "weapon_poll", "counter_layout", "weapon_render",
+            "h5_player_targets", "h5_weapon_targets", "h5_equipment_targets", "h5_crew_targets", "player_native_acquire", "h5_proof",
+            "priority_team", "crew_conflict", "recovery_mount", "recovery_mission", "recovery_objectives",
+            "player_capture", "player_render", "player_verify", "crew_deck_collect_throttled",
+            "player_actor", "objective_snapshot", "reserve_sync", "reserve_post", "objective_verify",
+            "crew_roster", "crew_snapshot", "crew_card_present", "crew_card_verify"}) do
+        msg = msg .. " peak_" .. name .. "=" .. ms(name)
+    end
+    w.trigger, w.stop = nil, p.last_t
+    if w.windows >= 24 then p.watch = nil end
+    pcall(log, msg .. " full_player=" .. tostring(peak.player_full) .. " full_crew=" .. tostring(peak.crew_full)
+        .. " full_equipment=" .. tostring(peak.equipment_full))
+end
+
 function RT:_residual_finish()
     local p = self._residual_probe
     if not p or p.done then return end
     p.done = true
     p.active = false
     local ph = p.phases
+    if p.watch then
+        if self._frame_qpc then
+            p.watch = nil
+        elseif p.watch.trigger then
+            return finish_watch(p, p.watch)
+        else
+            p.watch.stop, p.watch.deadline = p.last_t, p.last_t + 3600
+        end
+    end
     local label = "HUD intervals, not GPU; os.clock quantized; runtime inclusive; nested under assault; mission_feed outside runtime; mission_sync/layout/verify inclusive all callers incl recovery; mission_title_sync inclusive title sync/fitting nested under mission_sync for all callers and mission_labels_verify is inclusive on all _verify_labels callers; since the layout optimization the _update_layout branch runs only when the state is not verified (_render_verified ~= true), so on stable certified feeds only the _verify_render call counts, neither pure text_rect nor translation time; do not add nested mission totals to module totals; objectives_anim runtime inclusive; objectives_anim_idle/active split eligible animate only (early returns unclassified) and the finishing frame counts active; objectives_callback nested/overlapping, no sum totals"
         .. "; harmony_delayed_sync/priority/delayed_post/duplicates nested under harmony but all callers count (overlaps possible); reserve aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; copr aggregates pre-priority sync and post-priority release checks, nested under harmony, all callers count; hacker_active is nested-inclusive around the hacker-active event plus its pre-priority sync and post-priority checks for all callers and stays distinct from the separate harmony_priority checks; kingpin_active is nested-inclusive around the Kingpin activity event plus its pre-priority sync, post-priority checks and terminal/invalid branch for all callers, overlaps generic equipment phases, and is never summed with them; combat_draw outside runtime"
         .. "; backdrop_present/throttled/event start after H5; throttled is the gate only; rebuild and dds overlap whole passes rebuilding polygons or presenting a verified texture"
-        .. "; equipment_collect/equipment_snapshot/equipment_present/equipment_verify are nested-inclusive overlapping equipment phases (snapshot and verify inside present, H5 certification verify, HUD transition callers included) and equipment_throttled counts equipment update throttle early returns; they overlap each other and the overall equipment bucket, so never sum them"
+        .. "; equipment_collect/equipment_snapshot/equipment_present/equipment_verify are nested-inclusive overlapping equipment phases (snapshot and verify inside present, H5 certification verify, HUD transition callers included) and equipment_throttled counts equipment update throttle early returns; perk_timer covers the visible Tag Team/Leech timer refresh on those returns (including failed checks), not the separate pre/post priority checks; they overlap each other and the overall equipment bucket, so never sum them"
         .. "; player_capture/player_render/player_verify are nested inclusive overlapping player phases (render and verify nest under capture through the real player path) and player_native_acquire/crew_native_acquire time only the real _h5_acquire_group native acquisition for local_ prefixed and crew_ groups respectively, excluding coordination and target collection; never sum them"
         .. "; crew_deck_present/throttled/event measure the synchronous crew deck render and fresh proof per card, excluding collection and lease acquisition; crew_deck_collect_present/throttled/event measure the eligible card's native leaf collection before rendering, excluding identity resolution, render, proof and lease acquisition; event is a nil-time native batch, and present/throttled describe crew presentation, not GPU frames"
         .. "; crew_card_present measures the actor-card rendering loop (including reflows and retries), nested under crew, excluding the roster, coverage and full verifier; crew_card_verify measures the full crew verification, including failed attempts and repair retries; neither is the light check on throttled frames"
@@ -999,7 +1117,7 @@ function RT:_residual_finish()
     local inconclusive = ""
     if ph.runtime.sum == 0 then inconclusive = "; timing inconclusive" end
     local ok_format, message = pcall(string.format,
-        "[KyoHUD][ResidualProbe] alerts %d %.3f %.3f; assault %d %.3f %.3f; "
+        "alerts %d %.3f %.3f; assault %d %.3f %.3f; "
         .. "assault_verify %d %.3f %.3f; assault_verify_full %d %.3f %.3f; assault_verify_light %d %.3f %.3f; "
         .. "assault_native %d %.3f %.3f; assault_animation %d %.3f %.3f; "
         .. "player %d %.3f %.3f; "
@@ -1141,6 +1259,7 @@ function RT:_residual_finish()
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
         for _, name in ipairs({"assault_wave", "assault_vip", "assault_variant_transition", "assault_variant_throttled",
+            "perk_event", "perk_present", "perk_throttled", "perk_timer",
             "local_debt_write", "local_base_write", "weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
             "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds", "backdrop_reuse",
             "gauge_dds", "gauge_rects", "gear_dds", "gear_mesh", "counter_layout",
@@ -1156,6 +1275,7 @@ function RT:_residual_finish()
             "suspicion_banner_layout", "challenge_popup_event", "challenge_popup_layout",
             "subtitle_event", "subtitle_layout", "subtitle_place", "team_tab_open", "team_tab_close",
             "team_tab_event", "team_tab_refresh", "team_tab_throttled", "team_tab_roster", "team_tab_loot", "team_tab_xp",
+            "team_tab_profile", "team_tab_context", "team_tab_estimate", "team_tab_estimate_hit", "team_tab_bot_read", "team_tab_payout", "team_tab_payout_hit",
             "team_tab_footer", "team_tab_columns", "team_tab_weapon_render", "team_tab_armor_read", "team_tab_armor_render"}) do
             local phase = ph[name]
             message = message .. string.format("; %s %d %.3f %.3f", name, phase.count, phase.sum * 1000, phase.max * 1000)
@@ -1166,11 +1286,70 @@ function RT:_residual_finish()
         local u, n = ph.buff_provider_update, ph.buff_notify
         message = message .. string.format("; buff_provider_update %d %.3f %.3f; buff_notify %d %.3f %.3f (all publications; may nest in update)",
             u.count, u.sum * 1000, u.max * 1000, n.count, n.sum * 1000, n.max * 1000)
+        local peak = p.peak
+        if peak then
+            for _, name in ipairs(detail_phases) do
+                local phase = ph[name]
+                message = message .. string.format("; %s %d %.3f %.3f", name, phase.count, phase.sum * 1000, phase.max * 1000)
+            end
+        end
+        if peak and peak.time then
+            message = message .. string.format(
+                "; peak_update_ms=%.3f peak_index=%d peak_player_full=%s peak_crew_full=%s peak_equipment_full=%s peak_vm_delta_kib=%s (same update, nested ms)",
+                peak.time * 1000, peak.index, tostring(peak.player_full), tostring(peak.crew_full),
+                tostring(peak.equipment_full), peak.heap_delta and string.format("%.2f", peak.heap_delta) or "?")
+            for i = 1, #peak_phases do
+                local name = peak_phases[i]
+                message = message .. string.format(" peak_%s=%.3f", name, ph[name].at_peak * 1000)
+            end
+        end
         if p.world_layers then message = message .. p.world_layers end
-        pcall(log, message)
+        -- SuperBLT truncates long records. Split once at capture end, keeping
+        -- phase tuples intact and reserving room for the prefix and numbering.
+        local parts, first = {}, 1
+        while #message - first + 1 > 1550 do
+            local window = message:sub(first, first + 1549)
+            local cut
+            for j = #window, 1000, -1 do
+                if window:byte(j) == 32 then
+                    cut = cut or j
+                    if window:byte(j - 1) == 59 then cut = j; break end
+                end
+            end
+            parts[#parts + 1] = window:sub(1, cut and cut - 1 or 1550)
+            first = first + (cut or 1550)
+        end
+        parts[#parts + 1] = message:sub(first)
+        for i, body in ipairs(parts) do
+            if not pcall(log, string.format("[KyoHUD][ResidualProbe] %d/%d %s", i, #parts, body)) then break end
+        end
     end
     self:_kingpin_interval_report("finish")
     self:_frame_qpc_flush()
+end
+
+-- Idle monitoring uses game time only: no clock, heap, actor or panel reads.
+-- At most 24 ten-second samples, spaced by at least 30 seconds of rest.
+local function watch_tick(rt, p, t)
+    local w = p.watch
+    if not w or not w.stop then return end
+    if not finite(t) or t < p.last_t or t >= w.deadline or kyohud.settings.enable_hud_foundation ~= true then
+        p.watch = nil
+        return
+    end
+    local gap, idle = t - p.last_t, t - w.stop
+    p.last_t = t
+    if idle < 30 or (idle < 120 and gap <= 0.0333) then return end
+    if not rt:_residual_player_alive() then p.watch = nil; return end
+    w.trigger = idle >= 120 and "periodic" or "gap"
+    w.gap, w.windows = gap * 1000, w.windows + 1
+    p.gap_16, p.gap_33, p.gap_50, p.gap_max = 0, 0, 0, 0
+    for _, part in pairs(p.phases) do
+        part.count, part.sum, part.max = 0, 0, 0
+        part.before_update, part.at_peak = nil, nil
+    end
+    p.peak = {}
+    p.capture_start, p.active, p.done = t, true, false
 end
 
 function RT:_residual_tick(t)
@@ -1183,7 +1362,10 @@ function RT:_residual_tick(t)
     p.kingpin_publication_invalid = false
     p.kingpin_publication_start = nil
     p.kingpin_publication_manager = nil
-    if p.done then return end
+    if p.done then
+        if p.watch then watch_tick(self, p, t) end
+        return
+    end
 
     if not p.active and kyohud.settings.enable_hud_foundation ~= true then
         p.warm_start = nil
@@ -1219,7 +1401,8 @@ function RT:_residual_tick(t)
         end
         self:_kingpin_interval_sample(t)
         p.last_t = t
-        if p.capture_start ~= nil and (t - p.capture_start) >= 20 then
+        local duration = p.watch and p.watch.trigger and 10 or 20
+        if p.capture_start ~= nil and (t - p.capture_start) >= duration then
             self:_residual_finish()
         end
         return
@@ -1555,11 +1738,13 @@ function RT:_residual_note_kingpin()
     p.capture_start = t
 end
 
+local function player_hud_script(manager)
+    return manager:script(PlayerBase.PLAYER_INFO_HUD_PD2)
+end
+
 local function get_parent_panel(manager)
     if not manager then return nil end
-    local ok, access = pcall(function()
-        return manager:script(PlayerBase.PLAYER_INFO_HUD_PD2)
-    end)
+    local ok, access = pcall(player_hud_script, manager)
     if not ok or type(access) ~= "table" then return nil end
     local p = access.panel
     if p == nil then return nil end
@@ -1925,6 +2110,14 @@ function RT:update(manager, t, dt)
     if probe then
         self:_residual_tick(t)
         if probe.active == true and probe.done ~= true and probe.mode == nil then
+            if probe.peak then
+                for i = 1, #peak_phases do
+                    local part = probe.phases[peak_phases[i]]
+                    part.before_update = part.sum
+                end
+                probe.peak.heap = probe_heap()
+                probe.peak.started = true
+            end
             self:_frame_qpc_row_begin(t)
         end
     end
@@ -2030,21 +2223,21 @@ function RT:update(manager, t, dt)
 
     self:_retry_pending_h5_releases()
 
+    local detail = recovery_start and probe and probe.mode == nil
     if self._needs_refresh and self._root_panel and panel_alive(self._root_panel) then
         self:_do_refresh()
-        self:_coordinate_mission("update", t, dt)
-        self:_coordinate_objectives("update", t, dt)
-        self:_residual_record("recovery", recovery_start)
-        self:_residual_record("runtime", runtime_start)
-        return
+    else
+        if mgr and not self._manager then self._manager = mgr end
+        local mount_start = detail and self:_residual_stamp()
+        self:mount(mgr)
+        if mount_start then self:_residual_record("recovery_mount", mount_start) end
     end
-
-    if mgr and not self._manager then
-        self._manager = mgr
-    end
-    self:mount(mgr)
+    local start = detail and self:_residual_stamp()
     self:_coordinate_mission("update", t, dt)
+    if start then self:_residual_record("recovery_mission", start) end
+    start = detail and self:_residual_stamp()
     self:_coordinate_objectives("update", t, dt)
+    if start then self:_residual_record("recovery_objectives", start) end
     self:_residual_record("recovery", recovery_start)
     self:_residual_record("runtime", runtime_start)
 end
@@ -2060,6 +2253,18 @@ local function h5_light_root_ok(module)
     local as, alpha = safe_call(root, "alpha")
     if as ~= CALL_OK or not finite(alpha) or alpha <= 0 then return false end
     return true
+end
+
+local function certify_local(module, c, slot)
+    local ok
+    if module._update_ran_now == true then
+        ok = module._verify_ok_now == true
+    else
+        ok = h5_light_root_ok(module)
+    end
+    c[slot], c[slot + 1], c[slot + 2] = module, module._root, module._manager
+    c[slot + 3], c[slot + 4] = module.verify, ok
+    return ok
 end
 
 local function h5_light_crew_ok(module)
@@ -2078,12 +2283,14 @@ local function h5_light_crew_ok(module)
     return false
 end
 
-local function _module_verified(module, certifications)
-    local c = certifications and certifications[module]
-    if c then
-        if c.root == module._root and c.manager == module._manager
-            and c.verify == module.verify then
-            return c.ok
+-- One flat receipt per synchronous pass. Each block contains the module,
+-- root, manager, verifier and result as observed at certification time.
+local PLAYER_CERT, WEAPONS_CERT, EQUIPMENT_CERT = 1, 6, 11
+local function _module_verified(module, c, slot)
+    if c and c[slot] == module then
+        if c[slot + 1] == module._root and c[slot + 2] == module._manager
+            and c[slot + 3] == module.verify then
+            return c[slot + 4]
         end
         -- A replaced verifier invalidates the same-pass receipt only.
         local ok, result = pcall(module.verify, module)
@@ -2091,7 +2298,7 @@ local function _module_verified(module, certifications)
     end
     -- quality split approved 2026-11-10: a completed H5 pass without a receipt
     -- for this module fails closed instead of starting a new full verify.
-    if certifications ~= nil then return false end
+    if c ~= nil then return false end
     local ok, result = pcall(module.verify, module)
     return ok and result == true
 end
@@ -2106,9 +2313,9 @@ local function _backdrop_coverage(certifications)
     local E = kyohud.hud.equipment
     if not P or not W or not E then return false end
     if not P._mounted or not W._mounted or not E._mounted then return false end
-    if not _module_verified(P, certifications) then return false end
-    if not _module_verified(W, certifications) then return false end
-    if not _module_verified(E, certifications) then return false end
+    if not _module_verified(P, certifications, PLAYER_CERT) then return false end
+    if not _module_verified(W, certifications, WEAPONS_CERT) then return false end
+    if not _module_verified(E, certifications, EQUIPMENT_CERT) then return false end
     local pv, pvis = safe_call(P._root, "visible")
     if pv ~= CALL_OK or pvis ~= true then return false end
     local wv, wvis = safe_call(W._root, "visible")
@@ -2489,18 +2696,43 @@ local COPR_CHILD_MAX = 64
 local CREW_DECK_MAX = 3
 local CREW_DECK_GROUP_PREFIX = "crew_deck_"
 
-local READ_SLOTS = {visible = 1, alpha = 3, parent = 5, x = 7, y = 9, w = 11, h = 13, text = 15}
+local READ_SLOTS = {visible = 1, alpha = 2, parent = 3, x = 4, y = 5, w = 6, h = 7, text = 8}
+local READ_NIL, READ_MISSING, READ_ERROR = {}, {}, {}
 
--- Priority reads share ancestry only during this read-only pass. Discard before
--- owned visibility writes and H5; nothing is retained between frames.
+-- Only this read-only pass owns the cache. A hidden leaf usually needs no
+-- table. Other nodes store one value per property, with distinct sentinels
+-- for a nil result, absent method or failed call. Never cache across writes.
 local function _pass_read(cache, obj, method)
     local slot = READ_SLOTS[method]
     if not cache or not obj or not slot then return safe_call(obj, method) end
     local entry = cache[obj]
-    if not entry then entry = {}; cache[obj] = entry end
-    if entry[slot] ~= nil then return entry[slot], entry[slot + 1] end
+    if entry == false then
+        if slot == 1 then return CALL_OK, false end
+        entry = {false}
+        cache[obj] = entry
+    elseif entry then
+        local value = entry[slot]
+        if value ~= nil then
+            if value == READ_NIL then return CALL_OK, nil end
+            if value == READ_MISSING then return CALL_MISSING, nil end
+            if value == READ_ERROR then return CALL_ERROR, nil end
+            return CALL_OK, value
+        end
+    end
     local status, value = safe_call(obj, method)
-    entry[slot], entry[slot + 1] = status, value
+    if not entry then
+        if slot == 1 and status == CALL_OK and value == false then
+            cache[obj] = false
+            return status, value
+        end
+        -- H5 only reads visible, alpha and parent. Priority also needs bounds and text.
+        entry = cache.exposure_only and {nil, nil, nil} or {nil, nil, nil, nil, nil, nil, nil, nil}
+        cache[obj] = entry
+    end
+    if value ~= nil then entry[slot] = value
+    elseif status == CALL_OK then entry[slot] = READ_NIL
+    elseif status == CALL_MISSING then entry[slot] = READ_MISSING
+    else entry[slot] = READ_ERROR end
     return status, value
 end
 
@@ -2549,6 +2781,29 @@ local function _effective_alpha(panel, cache)
     if not finite(cumulative) then return nil end
     if cumulative <= 0 then return 0 end
     return cumulative
+end
+
+-- Walk at most six edges once. H5 shares property reads across eligible
+-- roots and retains the live check before alpha; standalone calls have no memo.
+-- Keep the left-to-right alpha product: individually positive factors
+-- can still underflow to zero or overflow the finite range.
+local function root_exposed(panel, reads)
+    local cumulative = 1
+    for depth = 0, NATIVE_DEPTH do
+        if not panel_alive(panel) then return false end
+        local vs, visible = _pass_read(reads, panel, "visible")
+        if vs ~= CALL_OK or visible ~= true then return false end
+        if reads and not panel_alive(panel) then return false end
+        local als, alpha = _pass_read(reads, panel, "alpha")
+        if als ~= CALL_OK or not finite(alpha) or alpha <= 0 then return false end
+        cumulative = cumulative * alpha
+        if depth == NATIVE_DEPTH then break end
+        local ps, parent = _pass_read(reads, panel, "parent")
+        if ps ~= CALL_OK then return false end
+        if not parent then break end
+        panel = parent
+    end
+    return finite(cumulative) and cumulative > 0
 end
 
 local function _bounds_in_common(panel, common_parent, cache)
@@ -2707,70 +2962,34 @@ local function h5_child_index_set(parent, name, child)
     by_name[name] = child
 end
 
-local function inspect_interaction_prompt(panel, name, state, collect, known_child, check_leaf)
-    if type(name) ~= "string" then return end
-    local path
-    if collect and state._priority_first == nil then
-        path = "_hud_interaction/_hud_panel/" .. name
+-- Share readers, never their results. Each priority pass (including a
+-- re-entrant release) owns its roots, read cache and first conflict.
+local inspect_priority
+do
+    local function color_channels(color)
+        return color.r, color.g, color.b, color.a
     end
-    local child = known_child(panel, name, nil, path)
-    if child then check_leaf(child, path) end
-end
 
-function RT:_apply_native_priority_unprofiled(t, post_release)
-    if self._stoic_trace_enabled == true then pcall(self._maniac_diag_priority, self) end
-    local trace = self._stoic_trace_enabled == true
-        and (self._priority_trace_emitted or 0) < PRIORITY_TRACE_LIMIT
-    local collect = trace and self._priority_trace_episode ~= true
-    local active_slot = nil
-    local mgr = self._manager
-    if not mgr then return end
-    local common_parent = self._parent_panel
-    if not common_parent or not panel_alive(common_parent) then return end
-    local crew = kyohud.hud.crew
-    local player = kyohud.hud.player
-    local weapons = kyohud.hud.weapons
-    local equipment = kyohud.hud.equipment
-    local crew_root = crew and crew._root
-    local player_root = player and player._root
-    local weapons_root = weapons and weapons._root
-    local equipment_root = equipment and equipment._root
-    local any_crew = crew_root and panel_alive(crew_root)
-    local any_local = (player_root and panel_alive(player_root))
-        or (weapons_root and panel_alive(weapons_root))
-        or (equipment_root and panel_alive(equipment_root))
-    if not any_crew and not any_local then
-        if trace and not post_release then
-            self._priority_trace_episode = false
-        end
-        return
+    local function path_of(S, prefix, rel)
+        if not S.collect or S._priority_first ~= nil or not prefix then return nil end
+        return prefix .. "/" .. rel
     end
-    local reads = {}
-    local S = {
-        any_crew = any_crew,
-        any_local = any_local,
-        crew_root = crew_root,
-        player_root = player_root,
-        weapons_root = weapons_root,
-        equipment_root = equipment_root,
-        hide_crew = false,
-        hide_local = false,
-    }
-    local function set_hide_local(cause, leaf, native_bounds, owned_bounds,
+
+    local function set_hide_local(S, cause, leaf, native_bounds, owned_bounds,
         effective_visible, effective_alpha)
         S.hide_local = true
-        if not collect or S._priority_first ~= nil then return end
+        if not S.collect or S._priority_first ~= nil then return end
         S._priority_first = {
             cause = cause,
             leaf = leaf,
             native_bounds = native_bounds,
             owned_bounds = owned_bounds,
-            slot = active_slot,
+            slot = S.active_slot,
             effective_visible = effective_visible,
             effective_alpha = effective_alpha,
         }
     end
-    local function known_child(parent, name, fresh, child_path)
+    local function known_child(S, parent, name, fresh, child_path)
         if not parent or not panel_alive(parent) then return nil end
         if not fresh then
             local cached = h5_child_index_get(parent, name)
@@ -2787,14 +3006,15 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         end
         if not fresh then h5_child_index_set(parent, name, nil) end
         S.hide_crew = true
-        set_hide_local("child_lookup", child_path, nil, nil)
+        set_hide_local(S, "child_lookup", child_path, nil, nil)
         return nil
     end
     -- The COPR binding may replace the legacy container check only while it is
     -- an exact, certified lease of this local dedicated panel: every recreated
     -- numeric notch must still be an immediate child with alpha 0. Anything else
     -- keeps the historical container observation unchanged.
-    local function local_copr_replaced_leaves(entry_panel, radial)
+    local function local_copr_replaced_leaves(S, entry_panel, radial)
+        local self, reads = S.runtime, S.reads
         local binding = self._copr_binding
         if not binding or binding.leased ~= true or binding.certified ~= true then
             return nil
@@ -2827,7 +3047,8 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
     -- while the exact crew binding for this slot still holds every numeric
     -- child at alpha 0. Any mismatch falls back to the historical container
     -- observation.
-    local function crew_copr_replaced_leaves(entry_panel, radial, copr, slot)
+    local function crew_copr_replaced_leaves(S, entry_panel, radial, copr, slot)
+        local self = S.runtime
         local decks = self._crew_perkdeck
         local binding = type(decks) == "table" and decks[slot] or nil
         if type(binding) ~= "table" or binding.leased ~= true then return nil end
@@ -2847,7 +3068,7 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         local leased_any = false
         local index = 0
         while index < COPR_CHILD_MAX do
-            local child = known_child(copr, tostring(index), true, nil)
+            local child = known_child(S, copr, tostring(index), true, nil)
             if not child or not panel_alive(child) then break end
             local ps, parent = safe_call(child, "parent")
             if ps ~= CALL_OK or parent ~= copr then return nil end
@@ -2867,7 +3088,8 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
     -- observation with its two owned, held bitmap leaves. Everything is proved
     -- fresh on every call; any invalid proof restores the leaves and falls back
     -- to the original container guard.
-    local function local_hacker_replaced_leaves(entry, entry_panel, radial, parent)
+    local function local_hacker_replaced_leaves(S, entry, entry_panel, radial, parent)
+        local self, mgr, reads, common_parent = S.runtime, S.manager, S.reads, S.common_parent
         local binding = self._hacker_active_binding
         if not binding or binding.certified ~= true or binding.release_pending == true then
             return nil
@@ -2904,16 +3126,13 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         end
         local chs, children = safe_call(parent, "children")
         if chs ~= CALL_OK or type(children) ~= "table" then return nil end
-        local count = 0
-        local seen = {}
+        local saw_meter, saw_icon = false, false
         for _, child in pairs(children) do
-            count = count + 1
-            if count > 2 then return nil end
-            if child ~= meter and child ~= icon then return nil end
-            if seen[child] then return nil end
-            seen[child] = true
+            if child == meter and not saw_meter then saw_meter = true
+            elseif child == icon and not saw_icon then saw_icon = true
+            else return nil end
         end
-        if count ~= 2 then return nil end
+        if not saw_meter or not saw_icon or meter == icon then return nil end
         local parent_visible = _effective_visible(parent, reads)
         local parent_alpha = _effective_alpha(parent, reads)
         if parent_visible ~= true or parent_alpha == nil or parent_alpha <= 0 then
@@ -2941,9 +3160,7 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         end
         local cs, color = safe_call(meter, "color")
         if cs ~= CALL_OK or color == nil then return nil end
-        local color_ok, r, g, b, a = pcall(function()
-            return color.r, color.g, color.b, color.a
-        end)
+        local color_ok, r, g, b, a = pcall(color_channels, color)
         if not color_ok then return nil end
         if not finite(r) or r < 0 or r > 1 then return nil end
         if not finite(g) or not finite(b) or not finite(a) then return nil end
@@ -2954,7 +3171,8 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
     -- the historical blind leaf observation only while the exact certified
     -- binding still holds the same immediate children at alpha 0. Any mismatch
     -- falls back to the original per-leaf guard (fail closed).
-    local function local_maniac_replaced_leaves(entry, entry_panel, radial, rim, rimbg)
+    local function local_maniac_replaced_leaves(S, entry, entry_panel, radial, rim, rimbg)
+        local self, mgr = S.runtime, S.manager
         local binding = self._maniac_binding
         if not binding or binding.leased ~= true or binding.certified ~= true then
             return nil
@@ -2998,7 +3216,11 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         end
         return leaves
     end
-    local function check_leaf(leaf_panel, leaf_path)
+    local function check_leaf(S, leaf_panel, leaf_path)
+        local reads, common_parent = S.reads, S.common_parent
+        local crew_root, player_root = S.crew_root, S.player_root
+        local weapons_root, equipment_root = S.weapons_root, S.equipment_root
+        -- Guard direct leaves here, before any property read, not twice at dispatch.
         if not leaf_panel or not panel_alive(leaf_panel) then return end
         if S.hide_crew and S.hide_local then return end
         local ev = _effective_visible(leaf_panel, reads)
@@ -3007,14 +3229,14 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         if ea == 0 then return end
         if ev == nil or ea == nil then
             S.hide_crew = true
-            set_hide_local(ev == nil and "unknown_visibility" or "unknown_alpha",
+            set_hide_local(S, ev == nil and "unknown_visibility" or "unknown_alpha",
                 leaf_path, nil, nil, ev, ea)
             return
         end
         local nb = _bounds_in_common(leaf_panel, common_parent, reads)
         if not nb then
             S.hide_crew = true
-            set_hide_local("unknown_geometry", leaf_path, nil, nil, ev, ea)
+            set_hide_local(S, "unknown_geometry", leaf_path, nil, nil, ev, ea)
             return
         end
         if S.any_crew and not S.hide_crew then
@@ -3030,12 +3252,12 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         if S.any_local and not S.hide_local then
             if player_root and panel_alive(player_root) then
                 if not S._pb then
-                    S._pb = _player_visible_union(player, reads)
+                    S._pb = _player_visible_union(S.player, reads)
                 end
                 if not S._pb then
-                    set_hide_local("unknown_player_union", leaf_path, nb, nil, ev, ea)
+                    set_hide_local(S, "unknown_player_union", leaf_path, nb, nil, ev, ea)
                 elseif _aabb_overlap(nb, S._pb) then
-                    set_hide_local("overlap_player_union", leaf_path, nb, S._pb, ev, ea)
+                    set_hide_local(S, "overlap_player_union", leaf_path, nb, S._pb, ev, ea)
                 end
             end
             if not S.hide_local and weapons_root and panel_alive(weapons_root) then
@@ -3043,9 +3265,9 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                     S._wb = _bounds_in_common(weapons_root, common_parent, reads)
                 end
                 if not S._wb then
-                    set_hide_local("unknown_weapons_bounds", leaf_path, nb, nil, ev, ea)
+                    set_hide_local(S, "unknown_weapons_bounds", leaf_path, nb, nil, ev, ea)
                 elseif _aabb_overlap(nb, S._wb) then
-                    set_hide_local("overlap_weapons", leaf_path, nb, S._wb, ev, ea)
+                    set_hide_local(S, "overlap_weapons", leaf_path, nb, S._wb, ev, ea)
                 end
             end
             if not S.hide_local and equipment_root and panel_alive(equipment_root) then
@@ -3053,39 +3275,35 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                     S._eb = _bounds_in_common(equipment_root, common_parent, reads)
                 end
                 if not S._eb then
-                    set_hide_local("unknown_equipment_bounds", leaf_path, nb, nil, ev, ea)
+                    set_hide_local(S, "unknown_equipment_bounds", leaf_path, nb, nil, ev, ea)
                 elseif _aabb_overlap(nb, S._eb) then
-                    set_hide_local("overlap_equipment", leaf_path, nb, S._eb, ev, ea)
+                    set_hide_local(S, "overlap_equipment", leaf_path, nb, S._eb, ev, ea)
                 end
             end
         end
     end
-    local function inspect_teammate_entry(entry, slot, prefix)
+    local function inspect_teammate_entry(S, entry, slot, prefix)
+        local self, mgr, collect = S.runtime, S.manager, S.collect
         if type(entry) ~= "table" then return end
-        local function path_of(rel)
-            if not collect or S._priority_first ~= nil then return nil end
-            if prefix == nil then return nil end
-            return prefix .. "/" .. rel
-        end
         local entry_panel = entry._panel
         if entry_panel and panel_alive(entry_panel) then
-            local pp_path = path_of("player")
-            local pp = known_child(entry_panel, "player", nil, pp_path)
+            local pp_path = path_of(S, prefix, "player")
+            local pp = known_child(S, entry_panel, "player", nil, pp_path)
             if pp and panel_alive(pp) then
                 -- Transient utility leaves (carry/interact) no longer yield the
                 -- owned block: they are centred on the radial health panel and
                 -- their AABB overlap with the bottom block is a false positive;
                 -- the radial health-effect leaves below still yield.
-                local radial_path = path_of("player/radial_health_panel")
-                local radial = known_child(pp, "radial_health_panel", nil, radial_path)
+                local radial_path = path_of(S, prefix, "player/radial_health_panel")
+                local radial = known_child(S, pp, "radial_health_panel", nil, radial_path)
                 if radial and panel_alive(radial) then
                     -- radial_custom (dodge indicator) no longer yields the owned
                     -- block: it is transient per-deck info our HUD does not
                     -- replace, and its AABB overlap is a false positive.
-                    local ra_path = path_of("player/radial_health_panel/radial_ability")
-                    local ra = known_child(radial, "radial_ability", nil, ra_path)
+                    local ra_path = path_of(S, prefix, "player/radial_health_panel/radial_ability")
+                    local ra = known_child(S, radial, "radial_ability", nil, ra_path)
                     if ra and panel_alive(ra) then
-                        local replaced = local_hacker_replaced_leaves(entry, entry_panel, radial, ra)
+                        local replaced = local_hacker_replaced_leaves(S, entry, entry_panel, radial, ra)
                         if replaced then
                             for i, leaf in ipairs(replaced) do
                                 local leaf_path
@@ -3093,7 +3311,7 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                                     leaf_path = "player/radial_health_panel/radial_ability/"
                                         .. (i == 1 and "ability_meter" or "ability_icon")
                                 end
-                                check_leaf(leaf, leaf_path)
+                                check_leaf(S, leaf, leaf_path)
                             end
                         else
                             local active_binding = self._hacker_active_binding
@@ -3102,26 +3320,26 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                                 and active_binding.entry_panel == entry_panel then
                                 self:_release_hacker_active(true)
                             end
-                            check_leaf(ra, ra_path)
+                            check_leaf(S, ra, ra_path)
                         end
                     end
-                    local rr_path = path_of("player/radial_health_panel/radial_rip")
-                    local rr = known_child(radial, "radial_rip", nil, rr_path)
-                    if rr and panel_alive(rr) then check_leaf(rr, rr_path) end
-                    local rrb_path = path_of("player/radial_health_panel/radial_rip_bg")
-                    local rrb = known_child(radial, "radial_rip_bg", nil, rrb_path)
-                    if rrb and panel_alive(rrb) then check_leaf(rrb, rrb_path) end
-                    local ras_path = path_of("player/radial_health_panel/radial_absorb_shield_active")
-                    local ras = known_child(radial, "radial_absorb_shield_active", nil, ras_path)
-                    if ras and panel_alive(ras) then check_leaf(ras, ras_path) end
-                    local rah_path = path_of("player/radial_health_panel/radial_absorb_health_active")
-                    local rah = known_child(radial, "radial_absorb_health_active", nil, rah_path)
-                    if rah and panel_alive(rah) then check_leaf(rah, rah_path) end
-                    local rim_path = path_of("player/radial_health_panel/radial_info_meter")
-                    local rim = known_child(radial, "radial_info_meter", nil, rim_path)
-                    local rimbg_path = path_of("player/radial_health_panel/radial_info_meter_bg")
-                    local rimbg = known_child(radial, "radial_info_meter_bg", nil, rimbg_path)
-                    local maniac_replaced = local_maniac_replaced_leaves(
+                    local rr_path = path_of(S, prefix, "player/radial_health_panel/radial_rip")
+                    local rr = known_child(S, radial, "radial_rip", nil, rr_path)
+                    if rr then check_leaf(S, rr, rr_path) end
+                    local rrb_path = path_of(S, prefix, "player/radial_health_panel/radial_rip_bg")
+                    local rrb = known_child(S, radial, "radial_rip_bg", nil, rrb_path)
+                    if rrb then check_leaf(S, rrb, rrb_path) end
+                    local ras_path = path_of(S, prefix, "player/radial_health_panel/radial_absorb_shield_active")
+                    local ras = known_child(S, radial, "radial_absorb_shield_active", nil, ras_path)
+                    if ras then check_leaf(S, ras, ras_path) end
+                    local rah_path = path_of(S, prefix, "player/radial_health_panel/radial_absorb_health_active")
+                    local rah = known_child(S, radial, "radial_absorb_health_active", nil, rah_path)
+                    if rah then check_leaf(S, rah, rah_path) end
+                    local rim_path = path_of(S, prefix, "player/radial_health_panel/radial_info_meter")
+                    local rim = known_child(S, radial, "radial_info_meter", nil, rim_path)
+                    local rimbg_path = path_of(S, prefix, "player/radial_health_panel/radial_info_meter_bg")
+                    local rimbg = known_child(S, radial, "radial_info_meter_bg", nil, rimbg_path)
+                    local maniac_replaced = local_maniac_replaced_leaves(S,
                         entry, entry_panel, radial, rim, rimbg)
                     if maniac_replaced then
                         for i, leaf in ipairs(maniac_replaced) do
@@ -3131,34 +3349,34 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                                     .. (leaf == rim and "radial_info_meter"
                                         or "radial_info_meter_bg")
                             end
-                            check_leaf(leaf, leaf_path)
+                            check_leaf(S, leaf, leaf_path)
                         end
                     else
-                        if rim and panel_alive(rim) then check_leaf(rim, rim_path) end
-                        if rimbg and panel_alive(rimbg) then check_leaf(rimbg, rimbg_path) end
+                        if rim then check_leaf(S, rim, rim_path) end
+                        if rimbg then check_leaf(S, rimbg, rimbg_path) end
                     end
-                    local rdd_path = path_of("player/radial_health_panel/radial_delayed_damage")
-                    local rdd = known_child(radial, "radial_delayed_damage", nil, rdd_path)
+                    local rdd_path = path_of(S, prefix, "player/radial_health_panel/radial_delayed_damage")
+                    local rdd = known_child(S, radial, "radial_delayed_damage", nil, rdd_path)
                     if rdd and panel_alive(rdd) then
-                        local rdda_path = path_of("player/radial_health_panel/radial_delayed_damage/radial_delayed_damage_armor")
-                        local rdda = known_child(rdd, "radial_delayed_damage_armor", nil, rdda_path)
-                        if rdda and panel_alive(rdda) then check_leaf(rdda, rdda_path) end
-                        local rddh_path = path_of("player/radial_health_panel/radial_delayed_damage/radial_delayed_damage_health")
-                        local rddh = known_child(rdd, "radial_delayed_damage_health", nil, rddh_path)
-                        if rddh and panel_alive(rddh) then check_leaf(rddh, rddh_path) end
+                        local rdda_path = path_of(S, prefix, "player/radial_health_panel/radial_delayed_damage/radial_delayed_damage_armor")
+                        local rdda = known_child(S, rdd, "radial_delayed_damage_armor", nil, rdda_path)
+                        if rdda then check_leaf(S, rdda, rdda_path) end
+                        local rddh_path = path_of(S, prefix, "player/radial_health_panel/radial_delayed_damage/radial_delayed_damage_health")
+                        local rddh = known_child(S, rdd, "radial_delayed_damage_health", nil, rddh_path)
+                        if rddh then check_leaf(S, rddh, rddh_path) end
                     end
-                    local copr_path = path_of("player/radial_health_panel/copr_overlay_panel")
-                    local copr = known_child(radial, "copr_overlay_panel", nil, copr_path)
+                    local copr_path = path_of(S, prefix, "player/radial_health_panel/copr_overlay_panel")
+                    local copr = known_child(S, radial, "copr_overlay_panel", nil, copr_path)
                     if copr and panel_alive(copr) then
                         -- copr_overlay_panel is created visible while empty and the
                         -- native creates/destroys its numeric "0" child: never serve
                         -- this population from the binding index, re-consult the parent.
-                        local c0_path = path_of("player/radial_health_panel/copr_overlay_panel/0")
-                        local c0 = known_child(copr, "0", true, c0_path)
+                        local c0_path = path_of(S, prefix, "player/radial_health_panel/copr_overlay_panel/0")
+                        local c0 = known_child(S, copr, "0", true, c0_path)
                         if c0 and panel_alive(c0) then
-                            local replaced = local_copr_replaced_leaves(entry_panel, radial)
+                            local replaced = local_copr_replaced_leaves(S, entry_panel, radial)
                             if not replaced then
-                                replaced = crew_copr_replaced_leaves(
+                                replaced = crew_copr_replaced_leaves(S,
                                     entry_panel, radial, copr, slot)
                             end
                             if replaced then
@@ -3170,10 +3388,10 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
                                         leaf_path = "player/radial_health_panel/copr_overlay_panel/"
                                             .. tostring(i - 1)
                                     end
-                                    check_leaf(leaf, leaf_path)
+                                    check_leaf(S, leaf, leaf_path)
                                 end
                             else
-                                check_leaf(copr, copr_path)
+                                check_leaf(S, copr, copr_path)
                             end
                         end
                     end
@@ -3189,32 +3407,91 @@ function RT:_apply_native_priority_unprofiled(t, post_release)
         -- overlap with the bottom block is a false positive; the radial
         -- health-effect leaves still yield.
     end
-    local teammate_panels = mgr._teammate_panels
-    if type(teammate_panels) == "table" then
-        for i = 1, 4 do
-            active_slot = i
-            local prefix = collect and ("teammate_panels[" .. i .. "]") or nil
-            inspect_teammate_entry(teammate_panels[i], i, prefix)
+
+    local function inspect_interaction_prompt(panel, name, state, collect)
+        if type(name) ~= "string" then return end
+        local path
+        if collect and state._priority_first == nil then
+            path = "_hud_interaction/_hud_panel/" .. name
         end
-        active_slot = nil
+        local child = known_child(state, panel, name, nil, path)
+        if child then check_leaf(state, child, path) end
     end
-    -- Transient utility leaves (_hud_temp: bag_panel/throw_instruction) no longer
-    -- yield the owned block: they are centred on the radial health panel and
-    -- their AABB overlap with the bottom block is a false positive; the radial
-    -- health-effect leaves still yield.
-    local hud_interaction = mgr._hud_interaction
-    if type(hud_interaction) == "table" then
-        local ip = hud_interaction._hud_panel
-        if ip and panel_alive(ip) then
-            -- The native fields are independent; a missing primary name must not hide the secondary one.
-            local prompt_name = hud_interaction._child_name_text
-            local invalid_name = hud_interaction._child_ivalid_name_text
-            inspect_interaction_prompt(ip, prompt_name, S, collect, known_child, check_leaf)
-            if invalid_name ~= prompt_name then
-                inspect_interaction_prompt(ip, invalid_name, S, collect, known_child, check_leaf)
+
+    inspect_priority = function(S)
+        local mgr, collect = S.manager, S.collect
+        local probe = S.runtime._residual_probe
+        local team_start = probe and probe.active and probe.mode == nil and S.runtime:_residual_stamp()
+        local teammate_panels = mgr._teammate_panels
+        if type(teammate_panels) == "table" then
+            for i = 1, 4 do
+                S.active_slot = i
+                local prefix = collect and ("teammate_panels[" .. i .. "]") or nil
+                inspect_teammate_entry(S, teammate_panels[i], i, prefix)
+            end
+            S.active_slot = nil
+        end
+        if team_start then S.runtime:_residual_record("priority_team", team_start) end
+        -- Transient utility leaves (_hud_temp: bag_panel/throw_instruction) no longer
+        -- yield the owned block: they are centred on the radial health panel and
+        -- their AABB overlap with the bottom block is a false positive; the radial
+        -- health-effect leaves still yield.
+        local hud_interaction = mgr._hud_interaction
+        if type(hud_interaction) == "table" then
+            local ip = hud_interaction._hud_panel
+            if ip and panel_alive(ip) then
+                -- The native fields are independent; a missing primary name must not hide the secondary one.
+                local prompt_name = hud_interaction._child_name_text
+                local invalid_name = hud_interaction._child_ivalid_name_text
+                inspect_interaction_prompt(ip, prompt_name, S, collect)
+                if invalid_name ~= prompt_name then
+                    inspect_interaction_prompt(ip, invalid_name, S, collect)
+                end
             end
         end
     end
+end
+
+function RT:_apply_native_priority_unprofiled(t, post_release)
+    if self._stoic_trace_enabled == true then pcall(self._maniac_diag_priority, self) end
+    local trace = self._stoic_trace_enabled == true
+        and (self._priority_trace_emitted or 0) < PRIORITY_TRACE_LIMIT
+    local collect = trace and self._priority_trace_episode ~= true
+    local mgr = self._manager
+    if not mgr then return end
+    local common_parent = self._parent_panel
+    if not common_parent or not panel_alive(common_parent) then return end
+    local crew = kyohud.hud.crew
+    local player = kyohud.hud.player
+    local weapons = kyohud.hud.weapons
+    local equipment = kyohud.hud.equipment
+    local crew_root = crew and crew._root
+    local player_root = player and player._root
+    local weapons_root = weapons and weapons._root
+    local equipment_root = equipment and equipment._root
+    local any_crew = crew_root and panel_alive(crew_root)
+    local any_local = (player_root and panel_alive(player_root))
+        or (weapons_root and panel_alive(weapons_root))
+        or (equipment_root and panel_alive(equipment_root))
+    if not any_crew and not any_local then
+        if trace and not post_release then
+            self._priority_trace_episode = false
+        end
+        return
+    end
+    local S = {
+        runtime = self, manager = mgr, player = player, common_parent = common_parent,
+        collect = collect, reads = {},
+        any_crew = any_crew,
+        any_local = any_local,
+        crew_root = crew_root,
+        player_root = player_root,
+        weapons_root = weapons_root,
+        equipment_root = equipment_root,
+        hide_crew = false,
+        hide_local = false,
+    }
+    inspect_priority(S)
     if S.hide_crew and crew_root and panel_alive(crew_root) then
         safe_call(crew_root, "set_visible", false)
     end
@@ -3521,7 +3798,7 @@ local function h5_after_weapon_mode_write(self, mgr, entry)
     if self._disabled or self._freeflight or not self._mounted or is_vr()
         or kyohud.settings.enable_hud_foundation ~= true or kyohud.settings.enable_weapons ~= true
         or not W or not W._mounted or W._manager ~= mgr or not W._layout_cache
-        or _effective_visible(W._root) ~= true or (_effective_alpha(W._root) or 0) <= 0 then return end
+        or not root_exposed(W._root) then return end
     W:refresh(mgr)
     if not W._current_snapshot then return end
     W:_apply()
@@ -3695,7 +3972,7 @@ local function h5_equipment_cooldown_ok(E)
     if E._player_manager ~= (managers and managers.player) then return false end
     local local_peer_id = h5_local_peer_id()
     if local_peer_id == nil or E._peer_id ~= local_peer_id then return false end
-    local snap_ok, snap = pcall(E.get_snapshot, E)
+    local snap_ok, snap = pcall(E.get_snapshot, E, "cooldown")
     if not snap_ok or type(snap) ~= "table" then return false end
     if snap.source_known ~= true or snap.unsupported == true then return false end
     if snap.source_generation ~= E._source_generation then return false end
@@ -3737,6 +4014,8 @@ local function h5_equipment_grenade_flash_ok(E, mgr)
     return true, source
 end
 
+local H5_CREW_KEYS = {"crew_1", "crew_2", "crew_3"}
+local H5_CREW_PUBLICATIONS = {"deployable", "cable_ties", "grenade"}
 local H5_CREW_WEAPONS = {"secondary_weapon_panel", "primary_weapon_panel"}
 local H5_CREW_CHANNELS = {
     {"revive_panel", "downs", H5_REVIVE_LEAVES},
@@ -3745,21 +4024,28 @@ local H5_CREW_CHANNELS = {
     {"grenades_panel", "projectile", H5_EQUIP_GREN_LEAVES},
 }
 
+local function h5_append_crew_targets(targets, parent, names)
+    if not parent then return end
+    for _, name in ipairs(names) do
+        local leaf = h5_child(parent, name)
+        if leaf then targets[#targets + 1] = leaf end
+    end
+end
+
 local function h5_collect_crew_targets(entry_panel, current, shown)
     local targets = {}
-    local function append(parent, names)
-        if not parent then return end
-        for _, name in ipairs(names) do
-            local leaf = h5_child(parent, name)
-            if leaf then targets[#targets + 1] = leaf end
-        end
-    end
-    if current.name and shown.name then append(entry_panel, H5_PLAYER_ID_LEAVES) end
-    local player = h5_child(entry_panel, "player")
-    if not player then return targets end
-    local radial = h5_child(player, "radial_health_panel")
+    if current.name and shown.name then h5_append_crew_targets(targets, entry_panel, H5_PLAYER_ID_LEAVES) end
     local health = current.health and shown.health
     local armor = current.armor and shown.armor
+    local ammo = not current.ai and ((current.ammo1 and shown.ammo1) or (current.ammo2 and shown.ammo2))
+    -- Name-only coverage lives outside player. Resolve the subtree lazily,
+    -- including when the first covered item is an equipment channel.
+    local player
+    if health or armor or ammo then
+        player = h5_child(entry_panel, "player")
+        if not player then return targets end
+    end
+    local radial = (health or armor) and h5_child(player, "radial_health_panel")
     if radial then
         if health then
             local leaf = h5_child(radial, "radial_health")
@@ -3775,13 +4061,13 @@ local function h5_collect_crew_targets(entry_panel, current, shown)
         end
     end
     if not current.ai then
-        local weapons = h5_child(player, "weapons_panel")
+        local weapons = ammo and h5_child(player, "weapons_panel")
         if weapons then
             for i = 1, 2 do
                 local key = i == 1 and "ammo1" or "ammo2"
                 if current[key] and shown[key] then
                     local weapon = h5_child(weapons, H5_CREW_WEAPONS[i])
-                    append(weapon, H5_WEAPON_BG_LEAVES)
+                    h5_append_crew_targets(targets, weapon, H5_WEAPON_BG_LEAVES)
                     local selector = weapon and h5_child(weapon, H5_WEAPON_SEL_BITMAP)
                     local bitmap = selector and h5_child(selector, H5_WEAPON_SEL_BITMAP)
                     if bitmap then targets[#targets + 1] = bitmap end
@@ -3790,7 +4076,9 @@ local function h5_collect_crew_targets(entry_panel, current, shown)
         end
         for _, channel in ipairs(H5_CREW_CHANNELS) do
             if current[channel[2]] and shown[channel[2]] then
-                append(h5_child(player, channel[1]), channel[3])
+                player = player or h5_child(entry_panel, "player")
+                if not player then return targets end
+                h5_append_crew_targets(targets, h5_child(player, channel[1]), channel[3])
             end
         end
     end
@@ -3819,6 +4107,10 @@ function RT:_h5_group_holds_visible(group_key, obj)
     if not target then return false end
     local nv = kyohud.hud.native_visibility
     if not nv or type(nv._entries) ~= "table" then return false end
+    if type(nv._holds_hidden_visible) == "function" then
+        return nv:_holds_hidden_visible(state.owner, state.generation, obj)
+    end
+    -- Older visibility services do not expose the indexed lookup.
     for _, entry in ipairs(nv._entries) do
         if entry.object == obj and entry.property == "visible"
             and entry.owner == state.owner and entry.generation == state.generation then
@@ -4248,7 +4540,7 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
             -- Only a local HUDTeammate is covered by the color adapters.
             -- Once identified, losing its fields must not turn a conflict
             -- into an ordinary H5 release/requalification on this group.
-            if source_id.local_radial_writer then old.local_radial_writer = true end
+            if group_key == "local_p_p" and source_id.local_radial_writer then old.local_radial_writer = true end
             if not old._release_pending then
                 if h5_consume_sync_receipt(self, group_key, old, property, value, nv) then
                     return H5_SYNC_RECEIPT_OK
@@ -4311,7 +4603,7 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
         property = property,
         added = added,
         requests = requests,
-        local_radial_writer = source_id.local_radial_writer,
+        local_radial_writer = group_key == "local_p_p" and source_id.local_radial_writer,
         flash_source = group_key == H5_FLASH_GROUP and source_id or nil,
     }
     self._h5_groups[group_key] = state
@@ -4352,13 +4644,21 @@ if RT._h5_acquire_group ~= RT._residual_h5_acquire_wrapper then
     RT._h5_acquire_group = wrapped
 end
 
+-- Called only inside a protected reader. Match safe_call's method contract.
+local function live_scalar(obj, key)
+    local method = obj[key]
+    if type(method) ~= "function" then return nil end
+    return (method(obj))
+end
+
+local function df_read_bounds(prim)
+    return live_scalar(prim, "x"), live_scalar(prim, "y"), live_scalar(prim, "w"), (live_scalar(prim, "h"))
+end
+
 local function df_bounds(prim)
     if not prim or not panel_alive(prim) then return nil end
-    local xs, x = safe_call(prim, "x")
-    local ys, y = safe_call(prim, "y")
-    local ws, w = safe_call(prim, "w")
-    local hs, h = safe_call(prim, "h")
-    if xs ~= CALL_OK or ys ~= CALL_OK or ws ~= CALL_OK or hs ~= CALL_OK then return nil end
+    local ok, x, y, w, h = pcall(df_read_bounds, prim)
+    if not ok then return nil end
     if not finite(x) or not finite(y) or not finite(w) or not finite(h) then return nil end
     return x, y, w, h
 end
@@ -4373,6 +4673,24 @@ end
 
 local DF_IDLE_TOLERANCE = 0.001
 
+local function df_read_edge(edge, expected_alpha, idle_strict)
+    local layer = live_scalar(edge, "layer")
+    if not finite(layer) or math.abs(layer - DAMAGE_FEEDBACK_EDGE_LAYER) > 0.01 then return false end
+    if live_scalar(edge, "visible") ~= true then return false end
+    local color = live_scalar(edge, "color")
+    if not color then return false end
+    local red = color.r
+    if not finite(red) or math.abs(red - 1) > 0.001 then return false end
+    local green = color.g
+    if not finite(green) or math.abs(green) > 0.001 then return false end
+    local blue = color.b
+    if not finite(blue) or math.abs(blue) > 0.001 then return false end
+    local alpha = live_scalar(edge, "alpha")
+    if not finite(alpha) then return false end
+    if idle_strict then return alpha == 0 end
+    return math.abs(alpha - expected_alpha) <= 0.001
+end
+
 local function df_edge_ok(root, edge, name, sx, sy, sw, sh, expected_alpha, idle_strict)
     if not idle_strict then
         if not edge or not panel_alive(edge) then return false end
@@ -4382,21 +4700,8 @@ local function df_edge_ok(root, edge, name, sx, sy, sw, sh, expected_alpha, idle
         if cs ~= CALL_OK or child ~= edge then return false end
     end
     if not df_shape_matches(edge, sx, sy, sw, sh, idle_strict and DF_IDLE_TOLERANCE or nil) then return false end
-    local ls, layer = safe_call(edge, "layer")
-    if ls ~= CALL_OK or not finite(layer)
-        or math.abs(layer - DAMAGE_FEEDBACK_EDGE_LAYER) > 0.01 then return false end
-    local vs, visible = safe_call(edge, "visible")
-    if vs ~= CALL_OK or visible ~= true then return false end
-    local ks, color = safe_call(edge, "color")
-    if ks ~= CALL_OK or color == nil then return false end
-    if not finite(color.r) or math.abs(color.r - 1) > 0.001 then return false end
-    if not finite(color.g) or math.abs(color.g) > 0.001 then return false end
-    if not finite(color.b) or math.abs(color.b) > 0.001 then return false end
-    local as, alpha = safe_call(edge, "alpha")
-    if as ~= CALL_OK or not finite(alpha)
-        or (idle_strict and alpha ~= 0)
-        or (not idle_strict and math.abs(alpha - expected_alpha) > 0.001) then return false end
-    return true
+    local ok, valid = pcall(df_read_edge, edge, expected_alpha, idle_strict)
+    return ok and valid
 end
 
 local function df_root_ok(P, root, x, y, w, h, expected_alpha, idle_strict)
@@ -4484,64 +4789,65 @@ local function df_native_exposed(entry_panel, player, radial)
     return false
 end
 
+local function df_release(self, handled_keys)
+    damage_feedback_hide_owned()
+    self:_h5_release_group(H5_DAMAGE_GROUP)
+    handled_keys[H5_DAMAGE_GROUP] = true
+end
+
 function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
     local P = kyohud.hud.player
-    local function release()
-        damage_feedback_hide_owned()
-        self:_h5_release_group(H5_DAMAGE_GROUP)
-        handled_keys[H5_DAMAGE_GROUP] = true
-    end
-    if not P or not P._root or not panel_alive(P._root) then release(); return end
-    if not (p_ok and p_vis) then release(); return end
-    if type(entry) ~= "table" or entry._ai == true then release(); return end
+    if not P or not P._root or not panel_alive(P._root) then df_release(self, handled_keys); return end
+    if not (p_ok and p_vis) then df_release(self, handled_keys); return end
+    if type(entry) ~= "table" or entry._ai == true then df_release(self, handled_keys); return end
     local panels = mgr and mgr._teammate_panels
-    if type(panels) ~= "table" or panels[h5_player_slot()] ~= entry then release(); return end
+    if type(panels) ~= "table" or panels[h5_player_slot()] ~= entry then df_release(self, handled_keys); return end
     local entry_panel = entry._panel
-    if not entry_panel or not panel_alive(entry_panel) then release(); return end
+    if not entry_panel or not panel_alive(entry_panel) then df_release(self, handled_keys); return end
     local player = h5_child_verified(entry_panel, "player")
-    if not player then release(); return end
+    if not player then df_release(self, handled_keys); return end
     local radial = h5_child_verified(player, "radial_health_panel")
-    if not radial then release(); return end
+    if not radial then df_release(self, handled_keys); return end
     local indicator = h5_child_verified(radial, "damage_indicator")
-    if not indicator then release(); return end
+    if not indicator then df_release(self, handled_keys); return end
     local capturing = self._residual_probe and not self._residual_probe.done
         and self._residual_probe.active
         and type(self._residual_record) == "function"
     local exposure_start = capturing and self:_residual_stamp() or nil
     local exposed = df_native_exposed(entry_panel, player, radial)
     if exposure_start ~= nil then self:_residual_record("damage_feedback_exposure", exposure_start) end
-    if not exposed then release(); return end
+    if not exposed then df_release(self, handled_keys); return end
     local als, native_alpha = safe_call(indicator, "alpha")
     if als ~= CALL_OK or not finite(native_alpha)
-        or native_alpha < 0 or native_alpha > 1 then release(); return end
-    if type(P.verify) ~= "function" then release(); return end
+        or native_alpha < 0 or native_alpha > 1 then df_release(self, handled_keys); return end
+    if type(P.verify) ~= "function" then df_release(self, handled_keys); return end
     local verify_start
     if capturing then verify_start = self:_residual_stamp() end
     local verify_ok, verified = pcall(P.verify, P)
     if capturing and verify_start ~= nil then
         self:_residual_record("damage_feedback_verify", verify_start)
     end
-    if not verify_ok or verified ~= true then release(); return end
+    if not verify_ok or verified ~= true then df_release(self, handled_keys); return end
     local gauge = P._gauge
     local gauge_root = gauge and gauge.root
     local gps, gauge_parent = safe_call(gauge_root, "parent")
-    if gps ~= CALL_OK or gauge_parent ~= P._root then release(); return end
+    if gps ~= CALL_OK or gauge_parent ~= P._root then df_release(self, handled_keys); return end
     local gx, gy, gw, gh = df_bounds(gauge_root)
-    if not gx or gw <= 0 or gh <= 0 then release(); return end
+    if not gx or gw <= 0 or gh <= 0 then df_release(self, handled_keys); return end
     local armor_bg = gauge._armor_bg
-    if not armor_bg or not panel_alive(armor_bg) then release(); return end
+    if not armor_bg or not panel_alive(armor_bg) then df_release(self, handled_keys); return end
     local aps, armor_parent = safe_call(armor_bg, "parent")
-    if aps ~= CALL_OK or armor_parent ~= gauge_root then release(); return end
+    if aps ~= CALL_OK or armor_parent ~= gauge_root then df_release(self, handled_keys); return end
     local ax, ay, aw, ah = df_bounds(armor_bg)
-    if not ax or aw <= 0 or ah <= 0 then release(); return end
+    if not ax or aw <= 0 or ah <= 0 then df_release(self, handled_keys); return end
     local bx = gx + ax
     local by = gy + ay
     local bw = aw
     local bh = ah
     local rws, root_w = safe_call(P._root, "w")
-    if rws ~= CALL_OK or not finite(root_w) or root_w <= 0 then release(); return end
+    if rws ~= CALL_OK or not finite(root_w) or root_w <= 0 then df_release(self, handled_keys); return end
     local thickness = DAMAGE_FEEDBACK_THICKNESS * root_w / 380
-    if thickness <= 0 or thickness > bw or thickness > bh then release(); return end
+    if thickness <= 0 or thickness > bw or thickness > bh then df_release(self, handled_keys); return end
     local expected_alpha = native_alpha * DAMAGE_FEEDBACK_ALPHA_FACTOR
     local feedback = P._damage_feedback
     local root = feedback and feedback.root
@@ -4567,7 +4873,7 @@ function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
     end
     if not reusable then
         local existing_s, existing = safe_call(P._root, "child", DAMAGE_FEEDBACK_ROOT_NAME)
-        if existing_s ~= CALL_OK or existing ~= nil then release(); return end
+        if existing_s ~= CALL_OK or existing ~= nil then df_release(self, handled_keys); return end
         if feedback and feedback.root and panel_alive(feedback.root) then
             safe_call(feedback.root, "set_visible", false)
         end
@@ -4599,13 +4905,13 @@ function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
             if type(built) == "table" and built.root and panel_alive(built.root) then
                 safe_call(built.root, "set_visible", false)
             end
-            release()
+            df_release(self, handled_keys)
             return
         end
         local check_s, check = safe_call(P._root, "child", DAMAGE_FEEDBACK_ROOT_NAME)
         if check_s ~= CALL_OK or check ~= built.root then
             safe_call(built.root, "set_visible", false)
-            release()
+            df_release(self, handled_keys)
             return
         end
         P._damage_feedback = built
@@ -4809,7 +5115,7 @@ function RT:_h5_crew_coverage_signature()
                 if peer_ok ~= CALL_OK then live_peer = nil end
                 push(live_peer)
                 local published = ACT._pm_published
-                for _, channel in ipairs({"deployable", "cable_ties", "grenade"}) do
+                for _, channel in ipairs(H5_CREW_PUBLICATIONS) do
                     local rec = published and published[channel] and published[channel][peer_id]
                     push(rec and rec.record)
                     push(rec and rec.registry_source)
@@ -4927,6 +5233,14 @@ function RT:_h5_crew_transient(C, pos, card, native, current, shown, targets, ha
     return state_icon
 end
 
+-- Share identity within one pass only, never targets, readbacks or receipts.
+local function h5_local_source(source, panel, manager, generation)
+    if source and source.root_gen == generation then return source end
+    return {entry_panel = panel, manager = manager, root_gen = generation}
+end
+
+local h5_root_exposed = root_exposed
+
 function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     local probe = self._residual_probe
     local sub = probe and not probe.done and probe.active
@@ -4955,6 +5269,8 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     local C = kyohud.hud.crew
     local ACT = kyohud.hud.actors
 
+    local detail = sub and probe.mode == nil
+    local section = detail and self:_residual_stamp() or nil
     local p_enabled = kyohud.settings.enable_player == true
     local w_enabled = kyohud.settings.enable_weapons == true
     local e_enabled = kyohud.settings.enable_equipment == true
@@ -5031,36 +5347,14 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     -- synchronous pass certifies with its own result. A throttled module gets a
     -- live light root read. The damage-feedback mirror separately requires the
     -- real player verifier before it leases the native indicator visibility.
-    local certifications = {}
-    if p_ok then
-        local ok
-        if P._update_ran_now == true then
-            ok = P._verify_ok_now == true
-        else
-            ok = h5_light_root_ok(P)
-        end
-        certifications[P] = {root = P._root, manager = P._manager, verify = P.verify, ok = ok}
-        if not ok then p_ok = false end
-    end
-    if w_ok then
-        local ok
-        if W._update_ran_now == true then
-            ok = W._verify_ok_now == true
-        else
-            ok = h5_light_root_ok(W)
-        end
-        certifications[W] = {root = W._root, manager = W._manager, verify = W.verify, ok = ok}
-        if not ok then w_ok = false end
-    end
-    if e_ok then
-        local ok
-        if E._update_ran_now == true then
-            ok = E._verify_ok_now == true
-        else
-            ok = h5_light_root_ok(E)
-        end
-        certifications[E] = {root = E._root, manager = E._manager, verify = E.verify, ok = ok}
-        if not ok then e_ok = false end
+    local certifications
+    if p_ok or w_ok or e_ok then
+        certifications = {nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil}
+        if p_ok then p_ok = certify_local(P, certifications, PLAYER_CERT) end
+        if w_ok then w_ok = certify_local(W, certifications, WEAPONS_CERT) end
+        if e_ok then e_ok = certify_local(E, certifications, EQUIPMENT_CERT) end
+    else
+        certifications = {}
     end
     if c_ok then
         local receipt_valid = false
@@ -5085,25 +5379,14 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         end
     end
 
-    -- All four visibility queries precede target acquisition and any H5 writes.
-    -- Share their common ancestors, never this cache with priority or acquisition.
-    local visibility_reads = {}
-    local p_vis = false
-    if p_ok then
-        p_vis = _effective_visible(P._root, visibility_reads) == true and (_effective_alpha(P._root, visibility_reads) or 0) > 0
-    end
-    local w_vis = false
-    if w_ok then
-        w_vis = _effective_visible(W._root, visibility_reads) == true and (_effective_alpha(W._root, visibility_reads) or 0) > 0
-    end
-    local e_vis = false
-    if e_ok then
-        e_vis = _effective_visible(E._root, visibility_reads) == true and (_effective_alpha(E._root, visibility_reads) or 0) > 0
-    end
-    local c_vis = false
-    if c_ok then
-        c_vis = _effective_visible(C._root, visibility_reads) == true and (_effective_alpha(C._root, visibility_reads) or 0) > 0
-    end
+    -- Only multiple eligible roots can share ancestry. Keep this cache local
+    -- to the read-only H5 pass; a single root needs no per-node tables.
+    local shared = (p_ok and (w_ok or e_ok or c_ok)) or (w_ok and (e_ok or c_ok)) or (e_ok and c_ok)
+    local visibility_reads = shared and {exposure_only = true} or nil
+    local p_vis = p_ok and h5_root_exposed(P._root, visibility_reads) or false
+    local w_vis = w_ok and h5_root_exposed(W._root, visibility_reads) or false
+    local e_vis = e_ok and h5_root_exposed(E._root, visibility_reads) or false
+    local c_vis = c_ok and h5_root_exposed(C._root, visibility_reads) or false
     local cooldown_ok = false
     local flash_ok, flash_source = false, nil
     if e_ok and e_vis then
@@ -5117,9 +5400,14 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         self:_release_all_h5()
         return certifications
     end
+    if section then self:_residual_record("h5_proof", section) end
 
+    section = detail and self:_residual_stamp() or nil
     local player_slot = h5_player_slot()
-    local handled_keys = {}
+    -- Nested coordination must never see the outer pass's handled groups.
+    -- Scratch carries no target, source or certification into the next pass.
+    local handled_keys = self._h5_handled_scratch or {}
+    self._h5_handled_scratch = nil
     local local_entry = teammate_panels[player_slot]
     local conflict = self._local_radial_conflict
     if conflict and p_ok then
@@ -5143,35 +5431,36 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         if type(entry) == "table" then
             local entry_panel = entry._panel
             if entry_panel and panel_alive(entry_panel) then
-                local key = "local_p"
+                local source
                 if p_ok and p_vis then
                     local s0 = sub and self:_residual_stamp() or nil
                     local p_targets = h5_collect_player_targets(entry_panel, P)
-                    if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
+                    if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_player_targets") end
                     if #p_targets > 0 then
-                        self:_h5_acquire_group(key .. "_p", p_targets, {
+                        source = {
                             entry_panel = entry_panel,
                             manager = mgr,
                             root_gen = self._generation,
                             local_radial_writer = entry._main_player == true and entry._id == player_slot,
-                        })
+                        }
+                        self:_h5_acquire_group("local_p_p", p_targets, source)
                     else
-                        self:_h5_release_group(key .. "_p")
+                        self:_h5_release_group("local_p_p")
                     end
                 else
-                    self:_h5_release_group(key .. "_p")
+                    self:_h5_release_group("local_p_p")
                 end
-                handled_keys[key .. "_p"] = true
+                handled_keys["local_p_p"] = true
                 if w_ok and w_vis then
                     local s0 = sub and self:_residual_stamp() or nil
                     local w_targets, tabs = {}, {}
                     local modes = h5_collect_weapon_targets(entry, W, w_targets, tabs)
-                    if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
-                    local source = {entry_panel = entry_panel, manager = mgr, root_gen = self._generation}
+                    if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_weapon_targets") end
+                    source = h5_local_source(source, entry_panel, mgr, self._generation)
                     if #w_targets > 0 then
-                        self:_h5_acquire_group(key .. "_w", w_targets, source)
+                        self:_h5_acquire_group("local_p_w", w_targets, source)
                     else
-                        self:_h5_release_group(key .. "_w")
+                        self:_h5_release_group("local_p_w")
                     end
                     -- Ammo recolours must not release the tabs. Only the four
                     -- stock mul bitmaps need to leave the draw tree altogether.
@@ -5187,39 +5476,33 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                         self:_residual_record(W._update_ran_now and "weapon_leaves_present" or "weapon_leaves_throttled", s0)
                     end
                 else
-                    self:_h5_release_group(key .. "_w")
+                    self:_h5_release_group("local_p_w")
                 end
-                handled_keys[key .. "_w"] = true
+                handled_keys["local_p_w"] = true
                 if e_ok and e_vis then
                     local s0 = sub and self:_residual_stamp() or nil
                     local e_targets = h5_collect_equipment_targets(entry_panel, E)
-                    if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
+                    if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_equipment_targets") end
                     if s0 and E._depleted_record then
                         self:_residual_record(E._update_ran_now and "deployable_zero_present" or "deployable_zero_throttled", s0)
                     end
                     if #e_targets > 0 then
-                        self:_h5_acquire_group(key .. "_e", e_targets, {
-                            entry_panel = entry_panel,
-                            manager = mgr,
-                            root_gen = self._generation,
-                        })
+                        source = h5_local_source(source, entry_panel, mgr, self._generation)
+                        self:_h5_acquire_group("local_p_e", e_targets, source)
                     else
-                        self:_h5_release_group(key .. "_e")
+                        self:_h5_release_group("local_p_e")
                     end
                 else
-                    self:_h5_release_group(key .. "_e")
+                    self:_h5_release_group("local_p_e")
                 end
-                handled_keys[key .. "_e"] = true
+                handled_keys["local_p_e"] = true
                 if cooldown_ok then
                     local s0 = sub and self:_residual_stamp() or nil
                     local cooldown_targets = h5_collect_cooldown_targets(entry_panel)
                     if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
                     if #cooldown_targets > 0 then
-                        self:_h5_acquire_group(H5_COOLDOWN_GROUP, cooldown_targets, {
-                            entry_panel = entry_panel,
-                            manager = mgr,
-                            root_gen = self._generation,
-                        }, "visible")
+                        source = h5_local_source(source, entry_panel, mgr, self._generation)
+                        self:_h5_acquire_group(H5_COOLDOWN_GROUP, cooldown_targets, source, "visible")
                         handled_keys[H5_COOLDOWN_GROUP] = true
                     else
                         self:_h5_release_group(H5_COOLDOWN_GROUP)
@@ -5359,7 +5642,9 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         self:_h5_release_group(H5_COOLDOWN_GROUP)
         self:_h5_release_group(H5_FLASH_GROUP)
     end
+    if section then self:_residual_record("h5_local", section) end
 
+    section = detail and self:_residual_stamp() or nil
     if c_ok and c_vis and ACT and type(ACT.write_crew_native_coverage) == "function" then
         -- Recompute the row set only when the fresh signature differs from the
         -- one that produced the memoized rows. The per-position validation,
@@ -5397,7 +5682,8 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         end
         if s0 then self:_residual_record("harmony_duplicates_sig", s0) end
         if type(rows) == "table" then
-            local seen_slots = {}
+            -- At most two earlier slots can precede this position.
+            local first_slot, second_slot
             for pos = 1, 3 do
                 local current = rows[pos]
                 local shown = C._native_coverage and C._native_coverage[pos]
@@ -5407,8 +5693,8 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                     and current.occupant_token == shown.occupant_token and current.slot == shown.slot then
                     local slot = current.slot
                     if finite(slot) and slot == math.floor(slot) and slot >= 1 and slot <= 4
-                        and slot ~= player_slot and not seen_slots[slot] then
-                        seen_slots[slot] = true
+                        and slot ~= player_slot and slot ~= first_slot and slot ~= second_slot then
+                        if not first_slot then first_slot = slot else second_slot = slot end
                         local has_pos = C._expected_positions and C._expected_positions[pos] == true
                         local card = has_pos and pending
                         if card and card.root and panel_alive(card.root) then
@@ -5420,7 +5706,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                         or (not current.ai and native._ai ~= true and native._peer_id == current.peer_id))
                                 local entry_panel = owner_matches and native._panel
                                 if entry_panel and panel_alive(entry_panel) then
-                                    local key = "crew_" .. pos
+                                    local key = H5_CREW_KEYS[pos]
                                     handled_keys[key] = true
                                     if s0 then self:_residual_record("harmony_duplicates_validate", s0) end
                                     local s0 = sub and self:_residual_stamp() or nil
@@ -5430,7 +5716,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                         state_icon = self:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled_keys)
                                         pending = nil
                                     end
-                                    if s0 then self:_residual_record("harmony_duplicates_collect", s0) end
+                                    if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_crew_targets") end
                                     if #targets > 0 then
                                         self:_h5_acquire_group(key, targets, {
                                             entry_panel = entry_panel, manager = mgr, root_gen = self._generation,
@@ -5467,6 +5753,8 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     elseif c_vis then
         h5_yield_unmatched_states(C)
     end
+    if section then self:_residual_record("h5_crew", section) end
+
 
     if self._h5_groups and self._h5_groups[H5_HACKER_ACTIVE_GROUP] then
         local hacker_state = self._h5_groups[H5_HACKER_ACTIVE_GROUP]
@@ -5529,6 +5817,8 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
             end
         end
     end
+    for key in pairs(handled_keys) do handled_keys[key] = nil end
+    self._h5_handled_scratch = handled_keys
     return certifications
 end
 
@@ -5568,6 +5858,7 @@ function RT:_retry_pending_h5_releases()
 end
 
 function RT:_release_all_h5()
+    self._h5_handled_scratch = nil
     h5_child_index_reset()
     damage_feedback_hide_owned()
     -- The dedicated local Maniac/dodge leases are released with the H5 groups;
@@ -5761,20 +6052,14 @@ local function reserve_live_source(P, mgr)
     local stock_ratio = reserve_ratio(stored, max_health)
     local capacity_ratio = reserve_ratio(max_stored, max_health)
     if stock_ratio == nil or capacity_ratio == nil then return nil end
-    return {
-        stored = stored,
-        max_stored = max_stored,
-        max_health = max_health,
-        stock_ratio = stock_ratio,
-        capacity_ratio = capacity_ratio,
-    }
+    return stock_ratio, capacity_ratio
 end
 
-local function reserve_receipt_stale(P, live)
+local function reserve_receipt_stale(P, stock_ratio, capacity_ratio)
     local receipt = P and P._reserve_source_receipt
     if type(receipt) ~= "table" or receipt.stored_known ~= true then return true end
-    return not dr_near(receipt.stored_ratio, live.stock_ratio)
-        or not dr_near(receipt.stored_max_ratio, live.capacity_ratio)
+    return not dr_near(receipt.stored_ratio, stock_ratio)
+        or not dr_near(receipt.stored_max_ratio, capacity_ratio)
 end
 
 -- Local COPR replacement source. The native overlay exposes an effective
@@ -5951,14 +6236,19 @@ local function dr_active_container(panel)
     return as == CALL_OK and finite(alpha) and alpha > 0
 end
 
+-- Keep short-circuit order, including for a failing Diesel getter. No per-leaf
+-- method list, and no sharing the result with later exposure/lease checks.
+local function dr_read_leaf(leaf)
+    if not finite(live_scalar(leaf, "x")) or not finite(live_scalar(leaf, "y")) or not finite(live_scalar(leaf, "w"))
+        or not finite(live_scalar(leaf, "h")) or not finite(live_scalar(leaf, "alpha")) then return false end
+    local visible = live_scalar(leaf, "visible")
+    return visible == true or visible == false
+end
+
 local function dr_leaf_readable(leaf)
     if not panel_alive(leaf) then return false end
-    for _, method in ipairs({"x", "y", "w", "h", "alpha"}) do
-        local status, value = safe_call(leaf, method)
-        if status ~= CALL_OK or not finite(value) then return false end
-    end
-    local vs, visible = safe_call(leaf, "visible")
-    return vs == CALL_OK and (visible == true or visible == false)
+    local ok, readable = pcall(dr_read_leaf, leaf)
+    return ok and readable
 end
 
 local function dr_reaches(panel, common)
@@ -6309,11 +6599,7 @@ function RT:_delayed_source_state(mgr, chain, finishing_tick)
     if vs ~= CALL_OK or visible ~= true then
         return nil, "owned_exposure", detail
     end
-    if _effective_visible(P._root, {}) ~= true then
-        return nil, "owned_exposure", detail
-    end
-    local alpha = _effective_alpha(P._root, {})
-    if alpha == nil or alpha <= 0 then
+    if not root_exposed(P._root) then
         return nil, "owned_exposure", detail
     end
 
@@ -6613,9 +6899,7 @@ function RT:_delayed_replacement_post_priority_unprofiled(t)
         end
     end
     if not released then
-        local alpha = _effective_alpha(P._root, {})
-        if _effective_visible(P._root, {}) ~= true
-            or alpha == nil or alpha <= 0 then
+        if not root_exposed(P._root) then
             release("released_by_exposure")
         end
     end
@@ -6696,9 +6980,8 @@ function RT:_reserve_native_chain(mgr)
     if not dr_leaf_readable(rip) or not dr_leaf_readable(rip_bg) then
         return nil
     end
-    for _, node in ipairs({player_panel, radial, rip, rip_bg}) do
-        if not dr_reaches(node, common) then return nil end
-    end
+    if not dr_reaches(player_panel, common) or not dr_reaches(radial, common)
+        or not dr_reaches(rip, common) or not dr_reaches(rip_bg, common) then return nil end
 
     -- Publish these freshly verified handles before priority runs: a replaced
     -- but still-alive leaf keeps its old immediate parent, so a stale binding
@@ -6708,25 +6991,18 @@ function RT:_reserve_native_chain(mgr)
     h5_child_index_set(radial, "radial_rip", rip)
     h5_child_index_set(radial, "radial_rip_bg", rip_bg)
 
-    return {
-        entry = entry,
-        entry_panel = entry_panel,
-        player = player_panel,
-        radial = radial,
-        rip = rip,
-        rip_bg = rip_bg,
-    }
+    return entry_panel, player_panel, radial, rip, rip_bg
 end
 
-function RT:_reserve_source_state(mgr, chain)
+function RT:_reserve_source_state(mgr)
     local P = kyohud.hud.player
     if not P or not P._root or not P._gauge or not panel_alive(P._root) then
         return nil, "unknown"
     end
-    local live = reserve_live_source(P, mgr)
-    if not live then return nil, "live_data_invalid" end
-    if live.capacity_ratio <= 0 then return nil, "capacity_loss" end
-    if reserve_receipt_stale(P, live) then return nil, "receipt_stale" end
+    local stock_ratio, capacity_ratio = reserve_live_source(P, mgr)
+    if not stock_ratio then return nil, "live_data_invalid" end
+    if capacity_ratio <= 0 then return nil, "capacity_loss" end
+    if reserve_receipt_stale(P, stock_ratio, capacity_ratio) then return nil, "receipt_stale" end
 
     local gauge = P._gauge
     local effects = gauge._health_effects
@@ -6734,8 +7010,8 @@ function RT:_reserve_source_state(mgr, chain)
     if type(stored) ~= "table" or stored.known ~= true then
         return nil, "rendered_data_mismatch"
     end
-    if not dr_near(stored.ratio, live.stock_ratio)
-        or not dr_near(stored.max_ratio, live.capacity_ratio) then
+    if not dr_near(stored.ratio, stock_ratio)
+        or not dr_near(stored.max_ratio, capacity_ratio) then
         return nil, "rendered_data_mismatch"
     end
 
@@ -6761,8 +7037,11 @@ function RT:_reserve_source_state(mgr, chain)
     end
     local bg = gauge._stored_health_bg
     local fill = gauge._stored_health_fill
-    for _, prim in ipairs({bg, fill}) do
-        if not prim or not panel_alive(prim) then return nil, "owned_ancestry" end
+    -- ipairs would stop at a missing background and skip both checks.
+    if not bg or not fill then return nil, "owned_ancestry" end
+    for i = 1, 2 do
+        local prim = i == 1 and bg or fill
+        if not panel_alive(prim) then return nil, "owned_ancestry" end
         local ps, parent = safe_call(prim, "parent")
         if ps ~= CALL_OK or parent ~= gauge_root then
             return nil, "owned_ancestry"
@@ -6778,16 +7057,11 @@ function RT:_reserve_source_state(mgr, chain)
     if vs ~= CALL_OK or visible ~= true then
         return nil, "owned_exposure"
     end
-    if _effective_visible(P._root, {}) ~= true then
-        return nil, "owned_exposure"
-    end
-    local alpha = _effective_alpha(P._root, {})
-    if alpha == nil or alpha <= 0 then
+    if not root_exposed(P._root) then
         return nil, "owned_exposure"
     end
 
-    return {stock_ratio = live.stock_ratio, capacity_ratio = live.capacity_ratio},
-        "covered"
+    return true, "covered"
 end
 
 function RT:_reserve_acquire(binding)
@@ -6815,10 +7089,11 @@ function RT:_reserve_acquire(binding)
     binding.lease_gen = generation
     binding.added = added
     binding.release_pending = true
-    local requests = {
+    local requests = binding.requests or {
         {id = binding.rip, property = "alpha", value = 0},
         {id = binding.rip_bg, property = "alpha", value = 0},
     }
+    binding.requests = requests
     local ok = nv:acquire(RESERVE_OWNER, generation, requests)
     if ok then
         binding.leased = true
@@ -6859,16 +7134,16 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
         if binding then return end
     end
 
-    local chain = self:_reserve_native_chain(mgr)
-    if not chain then
+    local panel, player, radial, rip, rip_bg = self:_reserve_native_chain(mgr)
+    if not panel then
         if binding then self:_release_reserve_replacement(false) end
         return
     end
     if binding then
-        if binding.rip ~= chain.rip or binding.rip_bg ~= chain.rip_bg
-            or binding.radial ~= chain.radial
-            or binding.player ~= chain.player
-            or binding.entry_panel ~= chain.entry_panel then
+        if binding.rip ~= rip or binding.rip_bg ~= rip_bg
+            or binding.radial ~= radial
+            or binding.player ~= player
+            or binding.entry_panel ~= panel then
             self:_release_reserve_replacement(true)
             return
         end
@@ -6877,8 +7152,8 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
     local fresh_ok = P._update_ran_now == true
         and P._verify_ok_now == true and P._render_verified == true
     if not fresh_ok then
-        local live = reserve_live_source(P, mgr)
-        local stale = live ~= nil and reserve_receipt_stale(P, live)
+        local stock, capacity = reserve_live_source(P, mgr)
+        local stale = stock ~= nil and reserve_receipt_stale(P, stock, capacity)
         local hidden = not dr_root_visible(P)
         if stale then
             local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr)
@@ -6895,13 +7170,13 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
         end
     end
 
-    local state, reason = self:_reserve_source_state(mgr, chain)
+    local state, reason = self:_reserve_source_state(mgr)
     if not state and reason == "owned_exposure"
         and P._render_verified == true and not dr_root_visible(P)
         and reserve_live_source(P, mgr) ~= nil then
         local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr)
         if repair_ok and repaired == true then
-            state, reason = self:_reserve_source_state(mgr, chain)
+            state, reason = self:_reserve_source_state(mgr)
         end
     end
     if not state then
@@ -6913,12 +7188,12 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
         binding = {
             manager = mgr,
             entry = entry,
-            entry_panel = chain.entry_panel,
+            entry_panel = panel,
             root_gen = self._generation,
-            player = chain.player,
-            radial = chain.radial,
-            rip = chain.rip,
-            rip_bg = chain.rip_bg,
+            player = player,
+            radial = radial,
+            rip = rip,
+            rip_bg = rip_bg,
             leased = false,
         }
         self._reserve_binding = binding
@@ -6939,20 +7214,11 @@ end
 function RT:_reserve_replacement_post_priority_unprofiled(t)
     local binding = self._reserve_binding
     if not binding or not binding.leased then return end
-    local released = false
-    local function release()
-        if released then return end
-        released = true
-        self:_release_reserve_replacement(false)
-    end
     local P = kyohud.hud.player
-    if not P or not P._root or not panel_alive(P._root) then
-        release()
-    else
+    local released = not P or not P._root or not panel_alive(P._root)
+    if not released then
         local vs, visible = safe_call(P._root, "visible")
-        if vs ~= CALL_OK or visible ~= true then
-            release()
-        end
+        released = vs ~= CALL_OK or visible ~= true
     end
     if not released then
         local ar, rip_alpha = safe_call(binding.rip, "alpha")
@@ -6967,15 +7233,12 @@ function RT:_reserve_replacement_post_priority_unprofiled(t)
             or ab ~= CALL_OK or not dr_near(rip_bg_alpha, 0, 0.0001)
             or vr ~= CALL_OK or (rip_visible ~= true and rip_visible ~= false)
             or vbg ~= CALL_OK or (rip_bg_visible ~= true and rip_bg_visible ~= false) then
-            release()
+            released = true
         end
     end
-    if not released then
-        local alpha = _effective_alpha(P._root, {})
-        if _effective_visible(P._root, {}) ~= true
-            or alpha == nil or alpha <= 0 then
-            release()
-        end
+    if released or not root_exposed(P._root) then
+        self:_release_reserve_replacement(false)
+        released = true
     end
     if released and t ~= nil
         and kyohud.settings.enable_hud_foundation == true then
@@ -7163,11 +7426,7 @@ function RT:_copr_source_state(mgr, chain, live)
     if vs ~= CALL_OK or visible ~= true then
         return nil, "owned_exposure"
     end
-    if _effective_visible(P._root, {}) ~= true then
-        return nil, "owned_exposure"
-    end
-    local alpha = _effective_alpha(P._root, {})
-    if alpha == nil or alpha <= 0 then
+    if not root_exposed(P._root) then
         return nil, "owned_exposure"
     end
 
@@ -7423,9 +7682,7 @@ function RT:_copr_replacement_post_priority_unprofiled(t)
         end
     end
     if not released then
-        local alpha = _effective_alpha(P._root, {})
-        if _effective_visible(P._root, {}) ~= true
-            or alpha == nil or alpha <= 0 then
+        if not root_exposed(P._root) then
             release()
         end
     end
@@ -7543,9 +7800,7 @@ function RT:_maniac_diag_priority()
     local P = kyohud.hud.player
     local root = P and P._root
     local _, visible = safe_call(root, "visible")
-    local exposed = _effective_visible(root, {}) == true
-    local alpha = _effective_alpha(root, {})
-    exposed = exposed and alpha ~= nil and alpha > 0
+    local exposed = root_exposed(root)
     local previous = self._maniac_diag_phase
     self._maniac_diag_phase = "priority"
     self:_maniac_diag_report("sync", "before_native_priority", "root_exposed", true, exposed, nil,
@@ -7554,12 +7809,7 @@ function RT:_maniac_diag_priority()
 end
 
 local function local_deck_root_exposed(P)
-    if not P or not P._root or not panel_alive(P._root) then return false end
-    local vs, visible = safe_call(P._root, "visible")
-    if vs ~= CALL_OK or visible ~= true then return false end
-    if _effective_visible(P._root, {}) ~= true then return false end
-    local alpha = _effective_alpha(P._root, {})
-    return alpha ~= nil and alpha > 0
+    return P and root_exposed(P._root) or false
 end
 
 -- Reuse the per-frame player certification when the main update already ran;
@@ -8169,10 +8419,7 @@ local function local_deck_post_priority(rt, t, key, binding)
         end
     end
     if not released then
-        local cache = {}
-        local alpha = _effective_alpha(P._root, cache)
-        if _effective_visible(P._root, cache) ~= true
-            or alpha == nil or alpha <= 0 then
+        if not root_exposed(P._root) then
             release()
         end
     end
@@ -8399,7 +8646,7 @@ function RT:_terminal_proof(binding, allow_unset)
         if self:_h5_group_holds_visible(H5_HACKER_ACTIVE_GROUP, leaf) ~= true then
             return false
         end
-        local leaf_alpha = _effective_alpha(leaf, {})
+        local leaf_alpha = _effective_alpha(leaf)
         if not finite(leaf_alpha) or leaf_alpha <= 0 then return false end
     end
     local P = kyohud.hud.player
@@ -8408,13 +8655,9 @@ function RT:_terminal_proof(binding, allow_unset)
     if not h5_player_verifier_identity(P) then return false end
     local p_verify_ok, p_verified = pcall(P.verify, P)
     if not p_verify_ok or p_verified ~= true then return false end
-    if _effective_visible(P._root, {}) ~= true then return false end
-    local p_alpha = _effective_alpha(P._root, {})
-    if p_alpha == nil or p_alpha <= 0 then return false end
+    if not root_exposed(P._root) then return false end
     if not E._root or not panel_alive(E._root) then return false end
-    if _effective_visible(E._root, {}) ~= true then return false end
-    local e_alpha = _effective_alpha(E._root, {})
-    if e_alpha == nil or e_alpha <= 0 then return false end
+    if not root_exposed(E._root) then return false end
     local e_verify_ok, e_verified = pcall(E._verify_kingpin_terminal, E, source)
     if not e_verify_ok or e_verified ~= true then return false end
     return true
@@ -8496,8 +8739,8 @@ function RT:_hacker_active_chain()
         end
     end
     local defer_full_verify = false
-    if source_kind == KINGPIN_LOCAL_SOURCE
-        and h5_equipment_verifier_identity(E) then
+    if (source_kind == KINGPIN_LOCAL_SOURCE or source_kind == "tag_team_local"
+        or source_kind == "copr_ability_local") and h5_equipment_verifier_identity(E) then
         local exposed_ok, exposed = pcall(E._hacker_root_exposed, E)
         defer_full_verify = exposed_ok and exposed == true
     end
@@ -8700,14 +8943,10 @@ function RT:_continue_kingpin_terminal(mgr, E)
         -- repair that makes the terminal qualification pass.
         local p_ok, p_verified = pcall(P.verify, P)
         if not p_ok or p_verified ~= true then return false end
-        if _effective_visible(P._root, {}) ~= true then return false end
-        local p_alpha = _effective_alpha(P._root, {})
-        if p_alpha == nil or p_alpha <= 0 then return false end
+        if not root_exposed(P._root) then return false end
         local e_ok, e_verified = pcall(E.verify, E)
         if not e_ok or e_verified ~= true then return false end
-        if _effective_visible(E._root, {}) ~= true then return false end
-        local e_alpha = _effective_alpha(E._root, {})
-        if e_alpha == nil or e_alpha <= 0 then return false end
+        if not root_exposed(E._root) then return false end
         local prep_ok, prepared = pcall(E._prepare_kingpin_terminal_event, E, source)
         if not prep_ok or prepared ~= true then return false end
         local fresh_ok, fresh = pcall(E.get_kingpin_terminal_source, E)
@@ -8831,8 +9070,7 @@ function RT:_hacker_active_post_priority(t)
                 and fresh_ok and type(fresh) == "table"
                 and fresh.event_id == source.event_id
                 and fresh.kind == source.kind
-                and _effective_visible(E._root, {}) == true
-                and (_effective_alpha(E._root, {}) or 0) > 0
+                and root_exposed(E._root)
         end
     end
     if terminal_hold then return end
@@ -8871,23 +9109,30 @@ end
 -- Read one remote native leaf without mutating it. The color red channel is the
 -- native radial progress for meter-shaped leaves; it stays readable while the
 -- alpha lease hides the leaf.
-local function crew_deck_color_red(color) return color.r end
+local function crew_deck_color_red(leaf)
+    local color = live_scalar(leaf, "color")
+    if color ~= nil then return color.r end
+end
+
+local function crew_deck_exposure(leaf)
+    local vs, visible = lookup_and_invoke(leaf, "visible")
+    local as, alpha = lookup_and_invoke(leaf, "alpha")
+    if vs == CALL_OK and as == CALL_OK then
+        return visible == true, finite(alpha) and alpha or 0
+    end
+end
 
 local function crew_deck_leaf_read(leaf, read_ratio)
     if not leaf or not panel_alive(leaf) then return nil end
-    local vs, visible = safe_call(leaf, "visible")
-    local as, alpha = safe_call(leaf, "alpha")
-    if vs ~= CALL_OK or as ~= CALL_OK then return nil end
+    local ok, visible, alpha = pcall(crew_deck_exposure, leaf)
+    if not ok or visible == nil then return nil end
     local ratio
-    if read_ratio then
-        local cs, color = safe_call(leaf, "color")
-        if cs == CALL_OK and color ~= nil then
-            local ok, r = pcall(crew_deck_color_red, color)
-            if ok and finite(r) and r >= 0 and r <= 1 then ratio = r end
-        end
+    if read_ratio and visible then
+        local valid, red = pcall(crew_deck_color_red, leaf)
+        if valid and finite(red) and red >= 0 and red <= 1 then ratio = red end
     end
     -- nil visibility means unreadable, false means read successfully but hidden.
-    return visible == true, finite(alpha) and alpha or 0, ratio
+    return visible, alpha, ratio
 end
 
 local function crew_deck_leaf_active(visible, alpha, held)
@@ -8920,6 +9165,20 @@ local function crew_deck_push(leaves, seen, leaf)
     seen[leaf] = true
     leaves[#leaves + 1] = leaf
     return true
+end
+
+-- Alpha belongs to the lease; only the live vertex colour encodes progress.
+local function crew_progress(binding, leaves, seen, parent, name)
+    local leaf = h5_child_verified(parent, name)
+    local visible, alpha, ratio = crew_deck_leaf_read(leaf, true)
+    if ratio and ratio > 0 and crew_deck_leaf_active(visible, alpha,
+        crew_deck_held(binding, leaf)) and crew_deck_push(leaves, seen, leaf) then
+        return ratio
+    end
+end
+
+local function crew_percent(ratio)
+    return {active = true, ratio = ratio, text = math.floor(ratio * 100 + 0.5) .. "%"}
 end
 
 function RT:_release_crew_perkdeck(slot)
@@ -9031,62 +9290,34 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 pcall(card._render_perkdeck, card)
             else
                 local collect_start = timed and self:_residual_stamp() or nil
-                -- Hacker ACTIVE / Kingpin ACTIVE container.
+                -- Shared ability animation: the panel's default colour is not progress.
                 local ability = h5_child_verified(radial, "radial_ability")
-                local hacker_active = false
-                local hacker_ratio = 1
                 if ability then
-                    local visible, alpha, ratio = crew_deck_leaf_read(ability, true)
-                    hacker_active = crew_deck_leaf_active(visible, alpha, crew_deck_held(binding, ability))
-                    local meter = h5_child_verified(ability, "ability_meter")
-                    local _, _, meter_ratio = crew_deck_leaf_read(meter, true)
-                    hacker_ratio = meter_ratio or ratio or 1
-                    if hacker_active then
-                        crew_deck_push(leaves, seen, ability)
-                        data.active = true
+                    local visible, alpha = crew_deck_leaf_read(ability)
+                    if crew_deck_leaf_active(visible, alpha, crew_deck_held(binding, ability)) then
+                        local meter = h5_child_verified(ability, "ability_meter")
+                        local shown, opacity, ratio = crew_deck_leaf_read(meter, true)
+                        if shown and opacity > 0 and ratio and crew_deck_push(leaves, seen, ability) then
+                            data.active = true
+                            data.hacker = crew_percent(ratio)
+                        end
                     end
                 end
-                data.hacker = {
-                    active = hacker_active,
-                    ratio = crew_deck_clamp01(hacker_ratio),
-                    text = hacker_active
-                        and (math.floor(crew_deck_clamp01(hacker_ratio) * 100 + 0.5) .. "%")
-                        or "",
-                }
 
-                -- Absorption received by this peer (not evidence of a particular deck).
-                local shield = h5_child_verified(radial, "radial_absorb_shield_active")
-                local shield_visible, shield_alpha = crew_deck_leaf_read(shield)
-                local shield_active = crew_deck_leaf_active(shield_visible, shield_alpha,
-                    crew_deck_held(binding, shield))
-                if shield_active then
-                    crew_deck_push(leaves, seen, shield)
+                -- Shared absorption is not evidence of a particular specialization.
+                local shield = crew_progress(binding, leaves, seen, radial, "radial_absorb_shield_active")
+                local absorbed_hp = crew_progress(binding, leaves, seen, radial, "radial_absorb_health_active")
+                if shield or absorbed_hp then
                     data.active = true
+                    data.absorption = {shield = shield, health = absorbed_hp}
                 end
-                local absorb_health = h5_child_verified(radial, "radial_absorb_health_active")
-                local absorb_visible, absorb_alpha = crew_deck_leaf_read(absorb_health)
-                local absorb_active = crew_deck_leaf_active(absorb_visible, absorb_alpha,
-                    crew_deck_held(binding, absorb_health))
-                if absorb_active then
-                    crew_deck_push(leaves, seen, absorb_health)
-                    data.active = true
-                end
-                data.kingpin = {
-                    active = shield_active or absorb_active,
-                    shield = shield_active,
-                    health = absorb_active,
-                }
 
-                -- Dodge indicator (radial_custom).
-                local custom = h5_child_verified(radial, "radial_custom")
-                local custom_visible, custom_alpha = crew_deck_leaf_read(custom)
-                local dodge_active = crew_deck_leaf_active(custom_visible, custom_alpha,
-                    crew_deck_held(binding, custom))
-                if dodge_active then
-                    crew_deck_push(leaves, seen, custom)
+                -- Vanilla Swan Song uses this shared channel. No deck or dodge inference.
+                local custom = crew_progress(binding, leaves, seen, radial, "radial_custom")
+                if custom then
                     data.active = true
+                    data.dodge = crew_percent(custom)
                 end
-                data.dodge = {active = dodge_active}
 
                 -- Maniac damage stacks (radial_info_meter foreground/background).
                 local info_meter = h5_child_verified(radial, "radial_info_meter")
@@ -9110,99 +9341,53 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                     data.maniac = {active = true, ratio = current, total_ratio = total}
                 end
 
-                -- Stoic stored-health reserve (radial_rip / radial_rip_bg).
-                local rip = h5_child_verified(radial, "radial_rip")
-                local rip_bg = h5_child_verified(radial, "radial_rip_bg")
-                local rip_visible, rip_alpha, rip_ratio = crew_deck_leaf_read(rip, true)
-                local rip_bg_visible, rip_bg_alpha = crew_deck_leaf_read(rip_bg)
-                local rip_active = crew_deck_leaf_active(rip_visible, rip_alpha, crew_deck_held(binding, rip))
-                local rip_bg_active = crew_deck_leaf_active(rip_bg_visible, rip_bg_alpha, crew_deck_held(binding, rip_bg))
-                if rip_active then crew_deck_push(leaves, seen, rip) end
-                if rip_bg_active then crew_deck_push(leaves, seen, rip_bg) end
-                local stoic_active = rip_active or rip_bg_active
-                if stoic_active then data.active = true end
-                local stoic_ratio = rip_ratio or 1
-                data.stoic = {
-                    active = stoic_active,
-                    ratio = crew_deck_clamp01(stoic_ratio),
-                    text = stoic_active
-                        and (math.floor(crew_deck_clamp01(stoic_ratio) * 100 + 0.5) .. "%")
-                        or "",
-                }
+                -- Ex-President: capacity and stored health are distinct ratios.
+                local stored = crew_progress(binding, leaves, seen, radial, "radial_rip")
+                local capacity = crew_progress(binding, leaves, seen, radial, "radial_rip_bg")
+                if stored or capacity then
+                    data.active = true
+                    data.stoic = stored and crew_percent(stored) or {}
+                    data.stoic.capacity = capacity
+                end
 
-                -- COPR ratio (copr_overlay_panel numeric notches).
+                -- COPR polygons are black, not progress meters. The existing remote
+                -- guard requires every numeric child held. Yield an incomplete set
+                -- instead of leasing hidden notches or fabricating a health value.
                 local copr = h5_child_verified(radial, "copr_overlay_panel")
-                local copr_active = false
-                local copr_ratio = 1
-                local copr_count = 0
                 if copr then
-                    for i = 0, COPR_CHILD_MAX - 1 do
-                        local notch = crew_deck_child_fresh(copr, tostring(i))
-                        if not notch then break end
-                        copr_count = copr_count + 1
-                        local notch_visible, notch_alpha, notch_ratio = crew_deck_leaf_read(notch, true)
-                        if crew_deck_leaf_active(notch_visible, notch_alpha,
-                            crew_deck_held(binding, notch)) then
-                            copr_active = true
-                            crew_deck_push(leaves, seen, notch)
-                            copr_ratio = notch_ratio or copr_ratio
+                    local visible, alpha = crew_deck_leaf_read(copr)
+                    if visible and alpha > 0 then
+                        local first = #leaves
+                        for i = 0, COPR_CHILD_MAX - 1 do
+                            local notch = crew_deck_child_fresh(copr, tostring(i))
+                            if not notch then break end
+                            local shown, opacity = crew_deck_leaf_read(notch)
+                            if not crew_deck_leaf_active(shown, opacity, crew_deck_held(binding, notch))
+                                or not crew_deck_push(leaves, seen, notch) then
+                                for j = #leaves, first + 1, -1 do
+                                    seen[leaves[j]], leaves[j] = nil, nil
+                                end
+                                break
+                            end
+                        end
+                        local count = #leaves - first
+                        if count > 0 then
+                            data.active = true
+                            data.copr = {active = true, text = count .. "/" .. count}
                         end
                     end
-                    if copr_active then data.active = true end
                 end
-                data.copr = {
-                    active = copr_active,
-                    ratio = crew_deck_clamp01(copr_ratio),
-                    count = copr_count,
-                    text = copr_active
-                        and (math.floor(crew_deck_clamp01(copr_ratio) * 100 + 0.5) .. "%")
-                        or "",
-                }
 
                 -- Delayed damage armor/health leaves.
                 local delayed = h5_child_verified(radial, "radial_delayed_damage")
-                local delayed_armor_ratio
-                local delayed_health_ratio
-                local delayed_active = false
-                local armor_alpha, health_alpha
                 if delayed then
-                    local armor_leaf = h5_child_verified(delayed, "radial_delayed_damage_armor")
-                    local health_leaf = h5_child_verified(delayed, "radial_delayed_damage_health")
-                    local armor_visible, health_visible
-                    armor_visible, armor_alpha = crew_deck_leaf_read(armor_leaf)
-                    health_visible, health_alpha = crew_deck_leaf_read(health_leaf)
-                    local armor_active = crew_deck_leaf_active(armor_visible, armor_alpha,
-                        crew_deck_held(binding, armor_leaf))
-                    local health_active = crew_deck_leaf_active(health_visible, health_alpha,
-                        crew_deck_held(binding, health_leaf))
-                    if armor_active then
-                        delayed_active = true
-                        crew_deck_push(leaves, seen, armor_leaf)
-                        delayed_armor_ratio = crew_deck_clamp01(armor_alpha)
-                    end
-                    if health_active then
-                        delayed_active = true
-                        crew_deck_push(leaves, seen, health_leaf)
-                        delayed_health_ratio = crew_deck_clamp01(health_alpha)
+                    local armor = crew_progress(binding, leaves, seen, delayed, "radial_delayed_damage_armor")
+                    local health = crew_progress(binding, leaves, seen, delayed, "radial_delayed_damage_health")
+                    if armor or health then
+                        data.active = true
+                        data.delayed = {active = true, armor = armor, health = health}
                     end
                 end
-                if delayed_active then data.active = true end
-                if binding and type(binding.data) == "table"
-                    and type(binding.data.delayed) == "table" then
-                    if armor_alpha ~= nil and armor_alpha <= 0.0001
-                        and finite(binding.data.delayed.armor) then
-                        delayed_armor_ratio = crew_deck_clamp01(binding.data.delayed.armor)
-                    end
-                    if health_alpha ~= nil and health_alpha <= 0.0001
-                        and finite(binding.data.delayed.health) then
-                        delayed_health_ratio = crew_deck_clamp01(binding.data.delayed.health)
-                    end
-                end
-                data.delayed = {
-                    active = delayed_active,
-                    armor = delayed_armor_ratio,
-                    health = delayed_health_ratio,
-                }
 
                 -- Damage feedback rim (damage_indicator alpha). The native
                 -- leaf can stay visible while its alpha animates, so a bounded
@@ -9263,11 +9448,8 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 if damage_active then
                     crew_deck_push(leaves, seen, indicator)
                     data.active = true
+                    data.damage = {active = true, alpha = damage_alpha}
                 end
-                data.damage = {
-                    active = damage_active,
-                    alpha = damage_alpha,
-                }
 
                 if collect_start then
                     local phase = t == nil and "crew_deck_collect_event"
@@ -9353,33 +9535,42 @@ function RT:_sync_local_backdrop(t, crew_receipt)
         pcall(self._maniac_diag_poll, self, true)
         if self:_maniac_diag_live() then self._maniac_diag_phase = "sync" end
     end
+    local probe = self._residual_probe
+    local timed = probe and not probe.done and probe.active
+        and type(self._residual_stamp) == "function"
+        and type(self._residual_record) == "function"
+    local detail = timed and probe.mode == nil
+    local section = detail and self:_residual_stamp() or nil
     self:_sync_delayed_replacement(self._manager)
     self:_sync_reserve_replacement(self._manager)
     self:_sync_copr_replacement(self._manager)
     self:_sync_local_maniac()
     self:_sync_local_dodge()
-    local probe = self._residual_probe
-    local timed = probe and not probe.done and probe.active
-        and type(self._residual_stamp) == "function"
-        and type(self._residual_record) == "function"
+    if section then self:_residual_record("harmony_local_sync", section) end
     local E = kyohud.hud.equipment
     local binding = self._hacker_active_binding
     local active_phase = "hacker_active"
     if (type(E) == "table" and E._projectile_id == "chico_injector")
         or (binding and binding.source_kind == "chico_injector_local") then
         active_phase = "kingpin_active"
+    elseif timed and E and E.uses_shared_radial and E:uses_shared_radial() then
+        active_phase = E._update_ran_now and "perk_present" or "perk_throttled"
     end
     local hacker_start = timed and self:_residual_stamp() or nil
     self:_sync_hacker_active()
     if timed then self:_residual_record(active_phase, hacker_start) end
+    section = detail and self:_residual_stamp() or nil
     self:_sync_crew_perkdeck(self._manager, t)
+    if section then self:_residual_record("harmony_crew_sync", section) end
     self:_apply_native_priority(t)
     if self:_maniac_diag_live() then self._maniac_diag_phase = "post_priority" end
+    section = detail and self:_residual_stamp() or nil
     self:_delayed_replacement_post_priority(t)
     self:_reserve_replacement_post_priority(t)
     self:_copr_replacement_post_priority(t)
     self:_local_maniac_post_priority(t)
     self:_local_dodge_post_priority(t)
+    if section then self:_residual_record("harmony_local_post", section) end
     local hacker_post_start = timed and self:_residual_stamp() or nil
     self:_hacker_active_post_priority(t)
     if timed then self:_residual_record(active_phase, hacker_post_start) end
@@ -9607,9 +9798,11 @@ function RT:sync_local_hacker_activity_event(phase)
     end
     local E = kyohud.hud.equipment
     if not self:_hacker_active_allowed(mgr, E) then return false end
-    local source = E:get_local_ability_activity_source()
-    if type(source) ~= "table" then return false end
     if self._local_hacker_activity_sync == true then return false end
+    local source = E:get_local_ability_activity_source()
+    local shared = E.uses_shared_radial and E:uses_shared_radial()
+    if shared then phase = "perk_event" end
+    if type(source) ~= "table" and not (shared and self._hacker_active_binding) then return false end
     self._local_hacker_activity_sync = true
     local prev_ran = E._update_ran_now
     local prev_ok = E._verify_ok_now
@@ -9623,6 +9816,14 @@ function RT:sync_local_hacker_activity_event(phase)
     -- order, return values and early returns stay unchanged.
     local event_timed = timed and phase == "kingpin_active"
     local ok, result = pcall(function()
+        if not source then
+            -- Explicit end or lost provenance. Repaint from the inactive
+            -- snapshot and give both native leaves back before hook return.
+            self:_release_hacker_active(true)
+            E:_present()
+            self:_apply_native_priority(nil)
+            return true
+        end
         local ev_start = event_timed and self:_residual_stamp() or nil
         local prepared = E:prepare_local_ability_activity_event()
         if event_timed then self:_residual_record("kingpin_event_prepare", ev_start) end
@@ -9664,8 +9865,7 @@ function RT:sync_local_hacker_activity_event(phase)
             and binding.source_event_id == current.event_id
             and binding.source_kind == current.kind
             and type(binding.leaves) == "table" and #binding.leaves == 2
-            and _effective_visible(E._root, {}) == true
-            and (_effective_alpha(E._root, {}) or 0) > 0 then
+            and root_exposed(E._root) then
             local verify_ok, verified = pcall(E._verify_local_ability_activity, E, current)
             if verify_ok and verified == true then
                 exposed = true
@@ -9682,8 +9882,7 @@ function RT:sync_local_hacker_activity_event(phase)
         end
         if event_timed then self:_residual_record("kingpin_event_final", ev_start) end
         if exposed then return true end
-        local hidden = _effective_visible(E._root, {}) ~= true
-            or (_effective_alpha(E._root, {}) or 0) <= 0
+        local hidden = not root_exposed(E._root)
         self:_release_hacker_active(true)
         if hidden then self:_apply_native_priority(nil) end
         return false
@@ -9754,7 +9953,7 @@ function RT:_sync_reserve_replacement(mgr)
     end
     local start = self:_residual_stamp()
     self:_sync_reserve_replacement_unprofiled(mgr)
-    self:_residual_record("reserve", start)
+    self:_residual_record("reserve", start, "reserve_sync")
 end
 
 function RT:_reserve_replacement_post_priority(t)
@@ -9766,7 +9965,7 @@ function RT:_reserve_replacement_post_priority(t)
     end
     local start = self:_residual_stamp()
     self:_reserve_replacement_post_priority_unprofiled(t)
-    self:_residual_record("reserve", start)
+    self:_residual_record("reserve", start, "reserve_post")
 end
 
 -- Aggregate COPR phase: pre-priority acquisition and post-priority release

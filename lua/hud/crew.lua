@@ -549,6 +549,10 @@ local function backdrop_height(card)
     return card._backdrop:h()
 end
 
+local function hide_card(card)
+    if card.root and panel_alive(card.root) then card.root:set_visible(false) end
+end
+
 function C:_present_cards(snap, t)
     if not self._root or not panel_alive(self._root) then return end
     if not self._layout_cache then
@@ -558,7 +562,8 @@ function C:_present_cards(snap, t)
     local rt = kyohud.hud.runtime
     local probe = rt and rt._residual_probe
     local present_start = probe and probe.active and not probe.done and rt:_residual_stamp()
-    local by_pos = {}
+    local by_pos = self._presentation_slots or {}
+    self._presentation_slots = nil -- nested presentations must own their scratch
     local lc = self._layout_cache
     local carry = kyohud.hud.carry
     local carry_h, pickup_h = 0, 0
@@ -580,7 +585,8 @@ function C:_present_cards(snap, t)
         lc.carry_h, lc.pickup_h = carry_h, pickup_h
         self:_apply_layout()
     end
-    self._expected_positions = {}
+    self._expected_positions = self._expected_positions or {}
+    for i = 1, MAX_CARDS do self._expected_positions[i] = nil end
     for i = 1, MAX_CARDS do
         local card = self._cards[i]
         if card then
@@ -638,18 +644,10 @@ function C:_present_cards(snap, t)
                 if ok then
                     any_visible = true
                 else
-                    pcall(function()
-                        if card.root and panel_alive(card.root) then
-                            card.root:set_visible(false)
-                        end
-                    end)
+                    pcall(hide_card, card)
                 end
             else
-                pcall(function()
-                    if card.root and panel_alive(card.root) then
-                        card.root:set_visible(false)
-                    end
-                end)
+                pcall(hide_card, card)
             end
         end
     end
@@ -659,6 +657,8 @@ function C:_present_cards(snap, t)
         self._native_coverage = self._native_coverage or {}
         actors:write_crew_native_coverage(self._native_coverage, by_pos)
     end
+    for i = 1, MAX_CARDS do by_pos[i] = nil end
+    self._presentation_slots = by_pos
     local vok, vis_now = safe_call(self._root, "visible")
     if vok ~= CALL_OK or vis_now ~= any_visible then
         safe_call(self._root, "set_visible", any_visible)
@@ -701,16 +701,20 @@ function C:_verify_render()
     return self._render_verified
 end
 
+local function read_visible(prim)
+    return prim:visible()
+end
+
 function C:_occupied_top_offset()
     local top = nil
     for i = 1, MAX_CARDS do
         local card = self._cards[i]
         if card and panel_alive(card.root) then
-            local ok, visible = pcall(function() return card.root:visible() end)
+            local ok, visible = pcall(read_visible, card.root)
             if not ok or type(visible) ~= "boolean" then return nil end
             if visible then
                 if not panel_alive(card._state_bg) then return nil end
-                local header_ok, header = pcall(function() return card._state_bg:visible() end)
+                local header_ok, header = pcall(read_visible, card._state_bg)
                 if not header_ok or type(header) ~= "boolean" then return nil end
                 local offset = (card._bottom_offset or 0) - (card._carry_h or 0) - (card._pickup_h or 0)
                 if header then offset = offset - (self._layout_cache.state_h or 0) end
@@ -742,79 +746,81 @@ local function sibling_delta(root, panel, rt)
     end
 end
 
+local function combat_conflict(self, panel, lc)
+    if not panel:visible() then return false end
+    local panel_alpha = 1
+    if type(panel.alpha) == "function" then
+        panel_alpha = panel:alpha() or 1
+    end
+    if not finite(panel_alpha) then return true end
+    if panel_alpha <= 0 then return false end
+    local effective_y = self._clearance_y or lc.y
+    local occupied_top = self:_occupied_top_offset()
+    if occupied_top == nil then return true end
+    local root_top = effective_y + occupied_top
+    local root_bottom = effective_y + lc.card_h
+    local checked, dx, dy, world_x, world_y
+    local function overlaps(p, ox, oy)
+        if not panel_alive(p) or not p:visible() then return false end
+        if type(p.alpha) == "function" and p:alpha() <= 0 then return false end
+        if not checked then
+            -- Empty panels do not obstruct anything. For an unrecognized
+            -- panel, retain the original independent obstacle checks.
+            dx, dy = sibling_delta(self._parent_panel, panel, kyohud.hud.runtime)
+            checked = true
+        end
+        local x, y
+        if dx then
+            x, y = ox + p:x() - dx, oy + p:y() - dy
+        elseif type(p.world_x) == "function" and type(self._parent_panel.world_x) == "function" then
+            if not world_x then world_x, world_y = self._parent_panel:world_x(), self._parent_panel:world_y() end
+            x, y = p:world_x() - world_x, p:world_y() - world_y
+        else
+            x, y = panel:x() + ox + p:x(), panel:y() + oy + p:y()
+        end
+        if not finite(x) or not finite(y) then return true end
+        local pw, ph = p:w(), p:h()
+        if not finite(pw) or not finite(ph) then return true end
+        if pw <= 0 or ph <= 0 then return false end
+        local hit = x < lc.x + lc.total_w and x + pw > lc.x
+            and y < root_bottom and y + ph > root_top
+        return hit
+    end
+    -- Retained surfaces span the screen. Only their painted children
+    -- (or the individual card boxes) occupy space, never the canvas.
+    local function occupied(surface)
+        if not panel_alive(surface) or not surface:visible() or surface:alpha() <= 0 then return false end
+        local ox, oy = surface:x(), surface:y()
+        for _, child in pairs(surface:children()) do
+            if overlaps(child, ox, oy) then return true end
+        end
+        return false
+    end
+    if not kyohud._combat_root then
+        for _, child in pairs(panel:children()) do
+            if overlaps(child, 0, 0) then return true end
+        end
+        return false
+    end
+    local function blocked(view)
+        return view and view.root == panel and occupied(view.panel)
+    end
+    if occupied(kyohud._panel) or blocked(kyohud._killfeed_row)
+        or blocked(kyohud._heist_score_view) or blocked(kyohud._feed_banner_view)
+        or blocked(kyohud._feed_medal_view) then return true end
+    local views = kyohud._buff_views
+    if views then
+        for i = 1, views.count do
+            if blocked(views[i]) or blocked(views.timed[i]) then return true end
+        end
+    end
+    return false
+end
+
 function C:_combat_conflict()
     local panel, lc = kyohud._combat_root or kyohud._panel, self._layout_cache
     if not lc or not panel_alive(panel) then return false end
-    local ok, conflict = pcall(function()
-        if not panel:visible() then return false end
-        local panel_alpha = 1
-        if type(panel.alpha) == "function" then
-            panel_alpha = panel:alpha() or 1
-        end
-        if not finite(panel_alpha) then return true end
-        if panel_alpha <= 0 then return false end
-        local effective_y = self._clearance_y or lc.y
-        local occupied_top = self:_occupied_top_offset()
-        if occupied_top == nil then return true end
-        local root_top = effective_y + occupied_top
-        local root_bottom = effective_y + lc.card_h
-        local checked, dx, dy, world_x, world_y
-        local function overlaps(p, ox, oy)
-            if not panel_alive(p) or not p:visible() then return false end
-            if type(p.alpha) == "function" and p:alpha() <= 0 then return false end
-            if not checked then
-                -- Empty panels do not obstruct anything. For an unrecognized
-                -- panel, retain the original independent obstacle checks.
-                dx, dy = sibling_delta(self._parent_panel, panel, kyohud.hud.runtime)
-                checked = true
-            end
-            local x, y
-            if dx then
-                x, y = ox + p:x() - dx, oy + p:y() - dy
-            elseif type(p.world_x) == "function" and type(self._parent_panel.world_x) == "function" then
-                if not world_x then world_x, world_y = self._parent_panel:world_x(), self._parent_panel:world_y() end
-                x, y = p:world_x() - world_x, p:world_y() - world_y
-            else
-                x, y = panel:x() + ox + p:x(), panel:y() + oy + p:y()
-            end
-            if not finite(x) or not finite(y) then return true end
-            local pw, ph = p:w(), p:h()
-            if not finite(pw) or not finite(ph) then return true end
-            if pw <= 0 or ph <= 0 then return false end
-            local hit = x < lc.x + lc.total_w and x + pw > lc.x
-                and y < root_bottom and y + ph > root_top
-            return hit
-        end
-        -- Retained surfaces span the screen. Only their painted children
-        -- (or the individual card boxes) occupy space, never the canvas.
-        local function occupied(surface)
-            if not panel_alive(surface) or not surface:visible() or surface:alpha() <= 0 then return false end
-            local ox, oy = surface:x(), surface:y()
-            for _, child in pairs(surface:children()) do
-                if overlaps(child, ox, oy) then return true end
-            end
-            return false
-        end
-        if not kyohud._combat_root then
-            for _, child in pairs(panel:children()) do
-                if overlaps(child, 0, 0) then return true end
-            end
-            return false
-        end
-        local function blocked(view)
-            return view and view.root == panel and occupied(view.panel)
-        end
-        if occupied(kyohud._panel) or blocked(kyohud._killfeed_row)
-            or blocked(kyohud._heist_score_view) or blocked(kyohud._feed_banner_view)
-            or blocked(kyohud._feed_medal_view) then return true end
-        local views = kyohud._buff_views
-        if views then
-            for i = 1, views.count do
-                if blocked(views[i]) or blocked(views.timed[i]) then return true end
-            end
-        end
-        return false
-    end)
+    local ok, conflict = pcall(combat_conflict, self, panel, lc)
     return not ok or conflict == true
 end
 
@@ -852,6 +858,49 @@ local function buff_delta(root, panel, rt)
     if px and bx and pr == br then return px - bx, py - by end
 end
 
+local function buff_exclusions(self, panel, rt)
+    local dx, dy = buff_delta(self._parent_panel, panel, rt)
+    if not finite(dx) or not finite(dy) then return nil end
+    local lc = self._layout_cache
+    local rows = self._buff_exclusions or {}
+    self._buff_exclusions = rows
+    local band = rows.band or {}
+    rows.band = band
+    band.valid = false
+    local band_top = nil
+    for i = 1, MAX_CARDS do
+        local row = rows[i] or {}
+        rows[i] = row
+        row.valid = false
+        local card = self._cards[i]
+        if self._expected_positions and self._expected_positions[i] and card and card._exp then
+            local offset = card._bottom_offset or 0
+            local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
+            header = header + (card._carry_h or 0) + (card._pickup_h or 0)
+            row.x = dx + lc.x + (i - 1) * (lc.card_w + lc.gap)
+            row.y = dy + lc.y + offset - header
+            row.w, row.h = lc.card_w, lc.card_h - offset + header
+            row.gap = 12 * lc.card_h / 120
+            row.valid = finite(row.x) and finite(row.y) and finite(row.w)
+                and finite(row.h) and row.w > 0 and row.h > 0
+            if row.valid and (band_top == nil or row.y < band_top) then
+                band_top = row.y
+            end
+        end
+    end
+    -- Mirror the full-width union band used by _combat_conflict so the
+    -- buff row yields above the actual scanned area, not per-card rows.
+    if band_top ~= nil then
+        band.x = dx + lc.x
+        band.w = lc.total_w
+        band.y = band_top
+        band.h = (dy + lc.y + lc.card_h) - band_top
+        band.gap = 12 * lc.card_h / 120
+        band.valid = band.w > 0 and band.h > 0
+    end
+    return rows
+end
+
 -- Nominal occupied rectangles, independent of buff-induced visibility fallback.
 -- Only three owned cards are considered; never inspect a native subtree.
 function C:get_buff_exclusions(panel)
@@ -860,48 +909,7 @@ function C:get_buff_exclusions(panel)
     local rt = kyohud.hud.runtime
     local stamp = rt and rt._residual_probe and type(rt._residual_stamp) == "function"
         and type(rt._residual_record) == "function" and rt:_residual_stamp()
-    local ok, result = pcall(function()
-        local dx, dy = buff_delta(self._parent_panel, panel, rt)
-        if not finite(dx) or not finite(dy) then return nil end
-        local lc = self._layout_cache
-        local rows = self._buff_exclusions or {}
-        self._buff_exclusions = rows
-        local band = rows.band or {}
-        rows.band = band
-        band.valid = false
-        local band_top = nil
-        for i = 1, MAX_CARDS do
-            local row = rows[i] or {}
-            rows[i] = row
-            row.valid = false
-            local card = self._cards[i]
-            if self._expected_positions and self._expected_positions[i] and card and card._exp then
-                local offset = card._bottom_offset or 0
-                local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
-                header = header + (card._carry_h or 0) + (card._pickup_h or 0)
-                row.x = dx + lc.x + (i - 1) * (lc.card_w + lc.gap)
-                row.y = dy + lc.y + offset - header
-                row.w, row.h = lc.card_w, lc.card_h - offset + header
-                row.gap = 12 * lc.card_h / 120
-                row.valid = finite(row.x) and finite(row.y) and finite(row.w)
-                    and finite(row.h) and row.w > 0 and row.h > 0
-                if row.valid and (band_top == nil or row.y < band_top) then
-                    band_top = row.y
-                end
-            end
-        end
-        -- Mirror the full-width union band used by _combat_conflict so the
-        -- buff row yields above the actual scanned area, not per-card rows.
-        if band_top ~= nil then
-            band.x = dx + lc.x
-            band.w = lc.total_w
-            band.y = band_top
-            band.h = (dy + lc.y + lc.card_h) - band_top
-            band.gap = 12 * lc.card_h / 120
-            band.valid = band.w > 0 and band.h > 0
-        end
-        return rows
-    end)
+    local ok, result = pcall(buff_exclusions, self, panel, rt)
     if stamp then rt:_residual_record("crew_buff_clearance", stamp) end
     return ok and result or nil
 end
@@ -981,6 +989,7 @@ function C:unmount(manager, rebuilding)
     self._native_coverage = nil
     self._recharges = nil
     self._buff_exclusions = nil
+    self._presentation_slots = nil
     self._expected_positions = nil
     self._render_verified = false
     self._clearance_y = nil
@@ -1094,10 +1103,12 @@ function C:update(manager, t, dt)
         self:_present_cards(snap, t)
     end
     if poll then
+        local start = probing and probing.mode == nil and rt:_residual_stamp()
         self._conflict = self:_combat_conflict()
         if self._conflict and self:_settle_combat_layout() then
             self._conflict = self:_combat_conflict()
         end
+        if start then rt:_residual_record("crew_conflict", start) end
     end
     if self._conflict then
         safe_call(self._root, "set_visible", false)

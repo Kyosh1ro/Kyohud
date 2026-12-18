@@ -733,6 +733,7 @@ class LocalPlayerH5LifecycleTests(unittest.TestCase):
             _REMOTE_RADIAL:set_visible(true)
             _REMOTE_INTERACT = _REMOTE_RADIAL:bitmap({name = "radial_absorb_shield_active"})
             _REMOTE_INTERACT:set_shape(10, 10, 120, 30)
+            _REMOTE_INTERACT:set_color(Color(1, .35, 1, 1))
             _REMOTE_INTERACT:set_alpha(.7)
             _REMOTE_INTERACT:set_visible(true)
             _G._remote_progress_leaf = _REMOTE_INTERACT

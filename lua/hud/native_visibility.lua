@@ -125,6 +125,7 @@ function NV:_restore_one(entry)
 end
 
 function NV:_rollback_applied(applied)
+    if not applied then return end
     local restored_set = {}
     for i = #applied, 1, -1 do
         local a = applied[i]
@@ -286,6 +287,14 @@ function NV:_held_native_alpha(owner, generation, leaf)
     end
 end
 
+-- Resolve only the binding through the index. Read the actual record on
+-- every call, including after a same-length replacement or owner change.
+function NV:_holds_hidden_visible(owner, generation, leaf)
+    local entry = indexed_entry(self, self:_get_entry_index(), leaf, "visible")
+    return entry ~= nil and entry.owner == owner and entry.generation == generation
+        and entry.old_value == true and entry.applied_value == false
+end
+
 function NV:acquire(owner, generation, requests)
     if type(requests) ~= "table" then return false end
 
@@ -324,7 +333,8 @@ function NV:acquire(owner, generation, requests)
     end
 
     entry_index = self:_get_entry_index()
-    local applied = {}
+    -- Stable leases still require readback, but have no writes to undo.
+    local applied
     for _, req in ipairs(requests) do
         local obj = req.id
         local prop = req.property
@@ -354,6 +364,7 @@ function NV:acquire(owner, generation, requests)
         if written then
             local readback, rb_err = self:_read_value(obj, prop)
             if not rb_err and readback == val then
+                applied = applied or {}
                 table.insert(applied, record)
                 table.insert(self._entries, record)
                 entry_index[prop][obj] = record

@@ -14,7 +14,7 @@ SETUP = r'''
         return l
     end
     local delayed = deck_radial:panel({name = 'radial_delayed_damage'})
-    alpha_only = {
+    published = {
         leaf(deck_radial, 'radial_absorb_shield_active', .8, .3),
         leaf(deck_radial, 'radial_absorb_health_active', .6, .2),
         leaf(deck_radial, 'radial_custom', .75, .4),
@@ -35,19 +35,20 @@ SETUP = r'''
     function update(t) R:update(managers.hud, t, 1 / 60) end
     update(1.3); update(1.4)
     card = C._cards[2]
-    for _, l in ipairs(alpha_only) do assert(l:alpha() == 0, 'each fixture leaf must be leased') end
+    for _, l in ipairs(published) do assert(l:alpha() == 0, 'each fixture leaf must be leased') end
     assert(C._root:visible() and card:verify_deck() and C:_verify_render())
     assert(card._deck_stoic_text:text() == '40%' and card._deck_hacker_text:text() == '60%')
-    assert(card._deck_copr_text:text() == '50%' and card._deck_maniac:visible())
+    assert(card._deck_copr_text:text() == '1/1' and card._deck_maniac:visible())
 '''
 
 COUNT = r'''
     local unused, ratios = 0, 0
-    for _, l in ipairs(alpha_only) do
+    for _, l in ipairs({notch, published[7]}) do
         local read = l.color
         l.color = function(self) unused = unused + 1; return read(self) end
     end
-    for _, l in ipairs({rip, info, info_bg, notch, ability_meter}) do
+    for _, l in ipairs({rip, info, info_bg, published[4], ability_meter, published[1], published[2],
+            published[3], published[5], published[6]}) do
         local read = l.color
         l.color = function(self) ratios = ratios + 1; return read(self) end
     end
@@ -64,38 +65,38 @@ COUNT = r'''
     R:_sync_crew_perkdeck(managers.hud, nil)
     count('event')
     assert(C._root:visible() and C:_verify_render() and card:verify_deck())
-    for _, l in ipairs(alpha_only) do assert(l:alpha() == 0, 'stable lease') end
+    for _, l in ipairs(published) do assert(l:alpha() == 0, 'stable lease') end
     assert(card._deck_stoic_text:text() == '40%' and card._deck_hacker_text:text() == '60%')
-    assert(card._deck_copr_text:text() == '50%' and card._deck_maniac:visible())
+    assert(card._deck_copr_text:text() == '1/1' and card._deck_maniac:visible())
     stats = buckets
 '''
 
 
 class CrewDeckCollectionTests(unittest.TestCase):
-    def test_alpha_only_leaves_do_not_read_color_in_any_phase(self):
+    def test_only_progress_leaves_read_color_in_each_phase(self):
         lua = _runtime()
         lua.execute(SETUP + COUNT)
         stats = lua.globals().stats
         actual = {k: [stats[k][i] for i in range(1, 4)] for k in ('present', 'throttled', 'event')}
         self.assertEqual(actual, {
-            'present': [9, 0, 45], 'throttled': [21, 0, 105], 'event': [1, 0, 5],
+            'present': [9, 0, 90], 'throttled': [21, 0, 210], 'event': [1, 0, 10],
         })
 
     def test_live_visibility_and_unreadable_alpha_are_not_cached(self):
         lua = _runtime()
         lua.execute(SETUP + r'''
-            local shield, hp, dodge, bg = unpack(alpha_only)
+            local shield, hp, dodge, bg = unpack(published)
             shield:set_visible(false); hp:set_visible(false); dodge:set_visible(false)
             local bg_alpha = bg.alpha
             bg.alpha = function() error('temporarily unreadable') end
             R:_sync_crew_perkdeck(managers.hud, nil)
             assert(not card._deck_absorb_top:visible() and not card._deck_dodge:visible())
             assert(shield:alpha() == .8 and hp:alpha() == .6 and dodge:alpha() == .75)
-            assert(card._deck_stoic_text:text() == '40%', 'foreground still supplies Stoic ratio')
+            assert(card._deck_stoic_text:text() == '40%', 'foreground still supplies reserve ratio')
             bg.alpha = bg_alpha
             R:_sync_crew_perkdeck(managers.hud, nil)
             rip:set_visible(false)
             R:_sync_crew_perkdeck(managers.hud, nil)
-            assert(rip:alpha() == .8 and bg:alpha() == 0, 'independent Stoic background')
-            assert(card._deck_stoic_text:text() == '40%', 'preserve foreground ratio even when hidden')
+            assert(rip:alpha() == .8 and bg:alpha() == 0, 'independent reserve background')
+            assert(not card._deck_stoic_text:visible(), 'a hidden foreground is not live health')
         ''')

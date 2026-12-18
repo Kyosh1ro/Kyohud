@@ -75,7 +75,7 @@ function V:put(c, value, allow_excerpt)
         -- that live size, not the previous fit, and measure the new glyphs.
         if not c.is_counter or size ~= c.size or p:font_size() ~= size then p:set_font_size(size) end
         local fits, w, h = measured_fit(p)
-        if fits then return end
+        if fits then return w end
         if size == minimum then
             if allow_excerpt and w > 0 and w < math.huge and h > 0 and h < math.huge and fit_description(p, str) then return end
             self.fits = reject(self, "text.fit", text_detail, p, size, w, h); return
@@ -108,8 +108,6 @@ local SKILLS_SAMPLE = "M:00 00 00  E:00 00 00  T:00 00 00  G:00 00 00  F:00 00 0
 local WEAPON_LANE_W = 60
 local WEAPON_LANE_H = 30
 local WEAPON_LANE_GAP = 6
-local WEAPON_ACTIVE_ALPHA = 1
-local WEAPON_IDLE_ALPHA = 0.35
 local ARMOR_SIZE, BADGE_W, BADGE_H = 30, 20, 17
 local ICON_RETRY, ICON_MAX_FAILS = 1, 30
 
@@ -223,14 +221,25 @@ function V:header()
     local stage, days = job:current_stage(), #job:current_job_chain_data()
     local changed = self.localization ~= managers.localization
     if changed or self.level_name ~= level.name_id then
-        self:put(self.title, loc(level.name_id))
+        local title = self.title
+        title.p:set_w(self.title_width)
+        title.value = nil
+        local width = self:put(title, loc(level.name_id))
+        if width then
+            title.p:set_w(math.min(self.title_width, math.ceil(width) + 1))
+            self.ghost:set_x(title.p:right() + 5)
+        end
         self.level_name = level.name_id
     end
     if changed or self.stage ~= stage or self.days ~= days or self.difficulty_id ~= difficulty_id or self.one_down ~= one_down then
         local difficulty = upper(difficulty_id)
         if one_down then difficulty = difficulty .. " · " .. loc("menu_one_down") end
         local day = loc("hud_days_title", {DAY = stage, DAYS = days})
-        self:put(self.meta, day .. "   /   " .. difficulty)
+        local prefix = day .. "   /   "
+        self:put(self.meta, prefix .. difficulty)
+        if self.meta.p.set_range_color and tweak_data.screen_colors.risk then
+            self.meta.p:set_range_color(utf8.len(prefix), utf8.len(self.meta.value), tweak_data.screen_colors.risk)
+        end
         self.stage, self.days, self.difficulty_id, self.one_down = stage, days, difficulty_id, one_down
     end
     self.localization = managers.localization
@@ -242,27 +251,37 @@ function V:header()
         self.ghostable = ghostable
     end
     if ghostable then
-        local color = shadow and Color.white or tweak_data.screen_colors.important_1
+        local color = shadow and self.risk_blue or tweak_data.screen_colors.important_1
         if self.ghost_color ~= color then self.ghost:set_color(color); self.ghost_color = color end
     end
-    local context = ""
-    if shadow then
-        local pager = tweak_data.player.alarm_pager
-        local chances = managers.player:has_category_upgrade("player", "corpse_alarm_pager_bluff")
-            and pager.bluff_success_chance_w_skill or pager.bluff_success_chance
-        local max = #chances
-        for i, chance in ipairs(chances) do if chance == 0 then max = i-1; break end end
-        context = loc("hud_stats_pagers_used") .. "  " .. state:get_nr_successful_alarm_pager_bluffs() .. "/" .. max
-    elseif managers.player:has_category_upgrade("player", "convert_enemies") then
-        context = loc("hud_stats_enemies_converted") .. "  " .. managers.player:num_local_minions()
+    if self.shadow ~= shadow or changed or self.context_due then
+        local rt, start = self.stamp()
+        if self.shadow ~= shadow or changed then
+            self:put(self.context, upper(shadow and "ky_tab_pagers" or "ky_tab_converts"))
+            if self.pager_icon then self.pager_icon:set_visible(shadow) end
+            if self.joker_icon then self.joker_icon:set_visible(not shadow) end
+        end
+        self.shadow, self.context_due = shadow, false
+        if shadow then
+            local pager = tweak_data.player.alarm_pager
+            local chances = managers.player:has_category_upgrade("player", "corpse_alarm_pager_bluff")
+                and pager.bluff_success_chance_w_skill or pager.bluff_success_chance
+            local max = #chances
+            for i, chance in ipairs(chances) do if chance == 0 then max = i-1; break end end
+            self:put(self.context_count, state:get_nr_successful_alarm_pager_bluffs() .. "/" .. max)
+        else
+            local player = managers.player
+            local count = player.num_local_minions and player:num_local_minions()
+            self:put(self.context_count, count or 0)
+        end
+        if start then rt:_residual_record("team_tab_context", start) end
     end
-    self:put(self.context, context)
     return self.fits
 end
 
-function V:refresh_loot()
+function V:refresh_loot(defer)
     local rt, start = self.stamp()
-    local loot, money = managers.loot, managers.money
+    local loot = managers.loot
     local req, bonus = loot:get_mandatory_bags_data(), loot:get_secured_bonus_bags_amount()
     local bags = req and req.amount and req.amount > 0 and (loot:get_secured_mandatory_bags_amount() .. "/" .. req.amount
         .. (bonus > 0 and ("+" .. bonus) or "")) or tostring(bonus)
@@ -274,13 +293,45 @@ function V:refresh_loot()
         self:put(self.instant, self.cash_label .. "  " .. cash(small))
         self.small_amount = small
     end
-    local payout = money:get_potential_payout_from_current_stage()
+    self.bags = bags
+    self.pending_payout = defer
+    if defer then self:put(self.payout, DASH) else self:read_payout() end
+    if start then rt:_residual_record("team_tab_loot", start) end
+    return self.fits
+end
+
+-- A rapid reopen can reuse a confirmed payout. Events always read through;
+-- a hit never extends the original deadline, even across many short presses.
+function V:read_payout(reopen)
+    local money, job, loot = managers.money, managers.job, managers.loot
+    local now = Application:time()
+    local contract = job:current_job_id()
+    local stage, id, stars = job:current_stage(), job:current_level_id(), job:current_difficulty_stars()
+    local shadow = managers.groupai:state():whisper_mode()
+    local previous = self.data.payout
+    local getter = money.get_potential_payout_from_current_stage
+    local rt, start = self.stamp()
+    local payout
+    if reopen and previous and now and now >= previous.time and now - previous.time < 1
+        and previous.shadow == shadow and previous.money == money and previous.getter == getter and previous.loot == loot
+        and previous.job == job and previous.contract == contract and previous.stage == stage and previous.id == id and previous.stars == stars
+        and previous.bags == self.bags and previous.small == self.small_amount then
+        payout = previous.value
+        self.recheck_payout = true
+        if start then rt:_residual_record("team_tab_payout_hit", start) end
+    else
+        self.data.payout, self.recheck_payout = nil, nil
+        payout = getter(money)
+        if start then rt:_residual_record("team_tab_payout", start) end
+        if now and now >= 0 and now < math.huge and type(payout) == "number" and payout >= 0 and payout < math.huge then
+            self.data.payout = {money=money, shadow=shadow, getter=getter, loot=loot, job=job, contract=contract, stage=stage, id=id,
+                stars=stars, bags=self.bags, small=self.small_amount, value=payout, time=now}
+        end
+    end
     if self.payout.value == nil or self.payout_amount ~= payout then
         self:put(self.payout, loc("hud_day_payout", {MONEY = cash(payout)}))
         self.payout_amount = payout
     end
-    if start then rt:_residual_record("team_tab_loot", start) end
-    return self.fits
 end
 
 -- Incomplete job/profile data can make a native estimate unavailable mid-heist.
@@ -295,7 +346,34 @@ function V:experience()
     local rt, start = self.stamp()
     local xp, x = managers.experience, self.xp
     local level, cap = xp_number(xp, "current_level"), xp_number(xp, "level_cap")
-    local gain = xp_number(xp, "get_xp_dissected", true, 0, true)
+    -- Reuse a recent projection on rapid reopens. Recheck the cheap mission
+    -- amount every second, and bound staleness for other XP multipliers.
+    local mission = xp_number(xp, "mission_xp")
+    local job, previous = managers.job, self.data.estimate
+    local now = Application:time()
+    local contract = job:current_job_id()
+    local stage, id, stars = job:current_stage(), job:current_level_id(), job:current_difficulty_stars()
+    local shadow = managers.groupai:state():whisper_mode()
+    local gain
+    if self.pending_payout then
+        gain = nil -- actual level and progress are ready before the projection
+    elseif previous and now and now >= previous.time and now - previous.time < 5
+        and previous.shadow == shadow and previous.bags == self.bags
+        and previous.manager == xp and previous.getter == xp.get_xp_dissected
+        and previous.mission == mission and previous.level == level and previous.job == job
+        and previous.contract == contract and previous.stage == stage and previous.id == id and previous.stars == stars
+        and previous.payout == self.payout_amount and previous.small == self.small_amount then
+        gain = previous.gain
+        if start then rt:_residual_record("team_tab_estimate_hit", start) end
+    else
+        local timer, begin = self.stamp()
+        gain = xp_number(xp, "get_xp_dissected", true, 0, true)
+        if begin then timer:_residual_record("team_tab_estimate", begin) end
+        self.data.estimate = gain and now and now >= 0 and now < math.huge and mission and level and {
+            manager=xp, getter=xp.get_xp_dissected, shadow=shadow, bags=self.bags,
+            time=now, mission=mission, level=level, job=job, contract=contract, stage=stage, id=id, stars=stars,
+            payout=self.payout_amount, small=self.small_amount, gain=gain} or nil
+    end
     local capped = level and cap and cap > 0 and level >= cap
     local pool = capped and (xp_number(xp, "current_rank") or 0) > 0
     local amount, total
@@ -349,21 +427,28 @@ function V:crew()
     local now = self.roster.now
     for i = 1, 4 do
         local r, v = self.rows[i], src[i]
-        if v then
-            self:put(r.name, v.name); self:put(r.skills, v.ai and self.ai or v.skills or DASH)
-            self:put(r.perk, v.perk or DASH); self:put(r.ping, v.ping and (v.ping .. " ms") or DASH)
-            self:put(r.kills, v.kills or DASH); self:put(r.specials, v.specials or DASH)
-            if r.color ~= v.color then
-                r.name.p:set_color(v.color); r.rule:set_color(v.color); r.color = v.color
+        -- A complete AI row is static until its assigned loadout changes.
+        -- Missing textures retain their own retry path, without polling the unit.
+        local bot = v and v.bot_source
+        if not bot or r.painted_bot ~= bot or r.color ~= v.color then
+            if v then
+                self:put(r.name, v.name); self:put(r.skills, v.ai and self.ai or v.skills or DASH)
+                self:put(r.perk, v.perk or DASH); self:put(r.ping, v.ping and (v.ping .. " ms") or DASH)
+                self:put(r.kills, v.kills or DASH); self:put(r.specials, v.specials or DASH)
+                if r.color ~= v.color then
+                    r.name.p:set_color(v.color); r.rule:set_color(v.color); r.color = v.color
+                end
             end
+            local wrt, wstart = self.stamp()
+            self:render_weapons(r, v, now)
+            if wstart then wrt:_residual_record("team_tab_weapon_render", wstart) end
+            local art, astart = self.stamp()
+            self:render_armor(r, v, now)
+            if astart then art:_residual_record("team_tab_armor_render", astart) end
+            if r.shown ~= (v ~= nil) then r.p:set_visible(v ~= nil); r.shown = v ~= nil end
+            r.painted_bot = bot and (not v.primary_weapon or r.wp.path)
+                and (not v.bot_ability or r.ws.bot) and (not v.bot_boost or r.vest.bot) and bot or nil
         end
-        local wrt, wstart = self.stamp()
-        self:render_weapons(r, v, now)
-        if wstart then wrt:_residual_record("team_tab_weapon_render", wstart) end
-        local art, astart = self.stamp()
-        self:render_armor(r, v, now)
-        if astart then art:_residual_record("team_tab_armor_render", astart) end
-        if r.shown ~= (v ~= nil) then r.p:set_visible(v ~= nil); r.shown = v ~= nil end
     end
     return self.fits
 end
@@ -409,28 +494,51 @@ function V:add_track(panel, id)
     return self.fits
 end
 
+function V:refit_footer()
+    local rt, start = self.stamp()
+    self.fits = fit_footer(self)
+    if start then rt:_residual_record("team_tab_footer", start) end
+end
+
 function V:update(t, dt)
     self.elapsed = self.elapsed + (dt or 0)
     self.slow = self.slow + (dt or 0)
     self.xp_elapsed = self.xp_elapsed + (dt or 0)
     for i = 1, #self.realtime do self:progress(self.realtime[i]) end
     if self.slow >= 1 or t == nil then
-        self.slow = 0
+        self.slow, self.context_due = 0, true
         for i = 1, #self.seconds do self:progress(self.seconds[i]) end
     end
-    if t ~= nil and self.elapsed < .25 then return self.fits, false end
+    -- Only a timed update consumes a pending stage. Release destroys the view
+    -- and cancels both stages; an authoritative loot event supersedes payout.
+    local paid = false
+    if t ~= nil and self.pending_payout then
+        self.pending_payout, paid = nil, true
+        self:read_payout(true)
+    elseif t ~= nil and self.pending_xp then
+        self.pending_xp, self.xp_elapsed = nil, 0
+        self:experience()
+    end
+    if t ~= nil and self.elapsed < .25 then
+        if self.xp.dirty then self:refit_footer() end
+        return self.fits, false
+    end
     self.elapsed = 0
     if managers.mutators:are_mutators_active() then return reject(self, "mode.mutators"), true end
     if managers.crime_spree:is_active() then return reject(self, "mode.crime_spree"), true end
     if managers.skirmish:is_skirmish() then return reject(self, "mode.skirmish"), true end
-    if self.xp_elapsed >= 1 then self.xp_elapsed = 0; self:experience() end
+    if not paid and self.xp_elapsed >= 1 then
+        if self.recheck_payout then
+            self:read_payout()
+            self.pending_xp = true
+        else
+            self.xp_elapsed = 0
+            self:experience()
+        end
+    end
     local track = managers.music:current_track_string()
     if self.track ~= track then footer_text(self, self.music, track and track ~= "" and (self.music_label .. "  " .. track) or ""); self.track = track end
-    if self.fits and self.xp.dirty then
-        local rt, start = self.stamp()
-        self.fits = fit_footer(self)
-        if start then rt:_residual_record("team_tab_footer", start) end
-    end
+    if self.fits and self.xp.dirty then self:refit_footer() end
     return self:header() and self:crew(), true
 end
 
@@ -482,6 +590,8 @@ function V:compute_columns()
     if start then rt:_residual_record("team_tab_columns", start) end
 end
 
+local BOT_INSET = (WEAPON_LANE_W - WEAPON_LANE_H) / 2
+
 -- Only the perk column can change width. Moving the fixed-width cells
 -- doesn't invalidate their fitted text, even when a peer changes deck.
 function V:_apply_columns(previous)
@@ -508,57 +618,86 @@ function V:_apply_columns(previous)
         if previous.x_ping ~= c.x_ping then r.ping.p:set_x(c.x_ping) end
         if r.wp.bmp then r.wp.bmp:set_x(self.weapons_x + r.wp.rel_x) end
         if r.ws.bmp then r.ws.bmp:set_x(self.weapons_x + r.ws.rel_x) end
+        if r.ws.bot then r.ws.bot:set_x(self.weapons_x + r.ws.rel_x + BOT_INSET) end
     end
 end
 
-local function loadout_icon(parent, lane, id, now, method, x, y, w, h)
+local function paint_icon(parent, lane, path, x, y, w, h)
+    if not path or not texture_exists(path) then return false end
+    if not lane.bmp then
+        lane.bmp = parent:bitmap({name=lane.name,x=x,y=y,w=w,h=h,texture=path,layer=2,color=Color.white})
+        return lane.bmp ~= nil
+    end
+    if not set_bitmap_image(lane.bmp, path) then return false end
+    lane.bmp:set_visible(true)
+    return true
+end
+
+local function loadout_icon(parent, lane, id, now, method, x, y, w, h, fallback)
     if id == lane.id then
         if not id or lane.path then return lane.path end
         if lane.retry and now and now < lane.retry then return end
         if lane.fails >= ICON_MAX_FAILS then return end
     else
-        lane.id, lane.path, lane.retry, lane.fails, lane.alpha = id, nil, nil, 0, nil
+        lane.id, lane.path, lane.retry, lane.fails = id, nil, nil, 0
+        lane.placeholder = nil
     end
-    if id == nil then
-        if lane.bmp then lane.bmp:set_visible(false) end
-        return
-    end
-    local path = blackmarket_icon_path(method, id)
-    if path and texture_exists(path) then
-        if not lane.bmp then
-            lane.bmp = parent:bitmap({name=lane.name,x=x,y=y,w=w,h=h,texture=path,layer=2,color=Color.white})
-            if lane.bmp then lane.path = path end
-        elseif set_bitmap_image(lane.bmp, path) then
-            lane.bmp:set_visible(true); lane.path = path
+    if id then
+        local path = blackmarket_icon_path(method, id)
+        if paint_icon(parent, lane, path, x, y, w, h) then
+            lane.path, lane.placeholder = path, nil
+            return path
+        end
+        lane.fails = lane.fails + 1
+        lane.retry = now and now + ICON_RETRY or nil
+        -- Keep the real ID pending; a fallback must never enter the risk calculation.
+        if fallback and fallback ~= id then
+            if lane.placeholder then return end
+            if paint_icon(parent, lane, blackmarket_icon_path(method, fallback), x, y, w, h) then
+                lane.placeholder = true
+                return
+            end
         end
     end
-    if lane.path then lane.fails = 0; return lane.path end
-    lane.fails = lane.fails + 1
-    lane.retry = now and now + ICON_RETRY or nil
     if lane.bmp then lane.bmp:set_visible(false) end
 end
 
-local function weapon_alpha(lane, active)
-    local value = active and WEAPON_ACTIVE_ALPHA or WEAPON_IDLE_ALPHA
-    if lane.path and lane.alpha ~= value then
-        lane.bmp:set_alpha(value)
-        lane.alpha = value
+local function bot_icon(parent, lane, name, id, x, size, now)
+    if lane.bot_id ~= id then
+        if lane.bot then parent:remove(lane.bot) end
+        lane.bot_id, lane.bot, lane.bot_retry = id, nil, nil
+    end
+    if not id or lane.bot or (lane.bot_retry and now and now < lane.bot_retry) then return end
+    lane.bot_retry = now and now + ICON_RETRY
+    local icons = tweak_data.hud_icons
+    if not icons then return end
+    local ok, path, rect = pcall(icons.get_icon_data, icons, id)
+    if ok and texture_exists(path) then
+        lane.bot = icon(parent, name, x, 2, size, path, rect)
     end
 end
 
 function V:render_weapons(row, v, now)
-    local primary, secondary, active
-    if v then primary, secondary, active = v.primary_weapon, v.secondary_weapon, v.active_weapon end
-    loadout_icon(row.p, row.wp, primary, now, "get_weapon_icon_path", self.weapons_x, 2, WEAPON_LANE_W, WEAPON_LANE_H)
-    loadout_icon(row.p, row.ws, secondary, now, "get_weapon_icon_path", self.weapons_x + row.ws.rel_x, 2, WEAPON_LANE_W, WEAPON_LANE_H)
-    weapon_alpha(row.wp, active == 2)
-    weapon_alpha(row.ws, active == 1)
+    local human = v and not v.ai
+    local primary = v and (v.primary_weapon or (human and "amcar")) or nil
+    local secondary = human and (v.secondary_weapon or "glock_17") or nil
+    loadout_icon(row.p, row.wp, primary, now, "get_weapon_icon_path", self.weapons_x, 2,
+        WEAPON_LANE_W, WEAPON_LANE_H, human and "amcar")
+    loadout_icon(row.p, row.ws, secondary, now, "get_weapon_icon_path", self.weapons_x + row.ws.rel_x, 2,
+        WEAPON_LANE_W, WEAPON_LANE_H, "glock_17")
+    if (v and v.ai) or row.ws.bot_id then
+        bot_icon(row.p, row.ws, "bot_ability", v and v.bot_ability,
+            self.weapons_x + row.ws.rel_x + BOT_INSET, WEAPON_LANE_H, now)
+    end
 end
 
 function V:render_armor(row, v, now)
     local path = loadout_icon(row.armor, row.vest, v and v.armor, now, "get_armor_icon", row.art_x, 2, ARMOR_SIZE, ARMOR_SIZE)
+    if (v and v.ai) or row.vest.bot_id then
+        bot_icon(row.armor, row.vest, "bot_boost", v and v.bot_boost, row.art_x, ARMOR_SIZE, now)
+    end
     local risk = path and v and v.detection_risk
-    local color = risk and (v.detection_maxed and self.risk_red or self.risk_blue)
+    local color = risk and (not self.shadow and self.risk_gray or v.detection_maxed and self.risk_red or self.risk_blue)
     if row.risk == risk and row.risk_color == color then return end
     if risk then
         self:put(row.detection, risk)
@@ -582,6 +721,7 @@ function V.create(root, hud, data, build, stamp, report)
     self.specials_label = upper("ky_tab_specials")
     self.weapons_label = upper("ky_tab_weapons")
     self.armor_label = upper("ky_hud_player_armor")
+    self.risk_gray = Color(.82,.82,.82)
     self.risk_red = Color(255,255,42,0) / 255 -- vanilla maximum detection
     self.risk_blue = tweak_data.screen_colors.ghost_color or Color(255,76,166,255) / 255
     self.ping_label = upper("ky_tab_ping")
@@ -599,8 +739,18 @@ function V.create(root, hud, data, build, stamp, report)
     local mid, pay = math.floor(w*.27), b.loot:right()+6
     self.title = cell(b.header,"heist",12,2,mid-18,28,25,self.ink,nil,true)
     self.meta = cell(b.header,"day_risk",12,30,mid-18,19,16,self.accent)
-    self.ghost = icon(b.header,"stealth",mid,17,16,"guis/textures/pd2/cn_minighost")
-    self.context = cell(b.header,"context",mid+20,4,b.loot:x()-mid-24,42,16,self.soft,nil,true)
+    self.title_width = self.title.p:w()
+    self.ghost = icon(b.header,"stealth",mid,8,16,"guis/textures/pd2/cn_minighost")
+    local symbol_y, symbol_size = 25, 16
+    local cx, cw = mid + 20, b.loot:x() - mid - 24
+    self.context = cell(b.header,"context",cx,2,cw,18,15,self.soft)
+    local function context_icon(name, texture, rect)
+        if texture_exists(texture) then return icon(b.header,name,cx,b.loot:y()+symbol_y,symbol_size,texture,rect) end
+    end
+    local pager = kyohud:GetPagerIconDescriptor()
+    self.pager_icon = context_icon("pager_icon", pager.texture, pager.rect)
+    self.joker_icon = context_icon("joker_icon", kyohud.get_icon_data({skill_id="joker",skills_new={6,8}}))
+    self.context_count = cell(b.header,"context_count",cx+20,b.loot:y()+20,cw-20,26,21,self.ink)
     self.payout = cell(b.header,"payout",pay,3,w-pay-12,25,21,self.ink,"right")
     self.instant = cell(b.header,"instant_cash",pay,28,w-pay-12,20,16,self.soft,"right")
 
@@ -626,7 +776,7 @@ function V.create(root, hud, data, build, stamp, report)
     for i, key in ipairs(keys) do
         local lx = (i-1)*cw
         self:put(cell(b.loot,"label"..i,lx,2,cw-4,18,15,self.soft),upper(key))
-        if not icon(b.loot,"symbol"..i,lx,25,16,tweak_data.hud_icons:get_icon_data(i==1 and "bag_icon" or "equipment_body_bag")) then
+        if not icon(b.loot,"symbol"..i,lx,symbol_y,symbol_size,tweak_data.hud_icons:get_icon_data(i==1 and "bag_icon" or "equipment_body_bag")) then
             reject(self, "loot.icon", "slot=%d", i); return
         end
         self.loot[i] = cell(b.loot,"value"..i,lx+20,20,cw-24,26,21,self.ink)
@@ -642,7 +792,10 @@ function V.create(root, hud, data, build, stamp, report)
         for i, id in ipairs(tracked) do if not self:add_track(b.tracks[i],id) then return end end
     end
 
-    if self:refresh_loot() and self:update() then return self end
+    if self:refresh_loot(true) and self:update() then
+        self.pending_xp = true
+        return self
+    end
 end
 
 function V:_build_rows(b)

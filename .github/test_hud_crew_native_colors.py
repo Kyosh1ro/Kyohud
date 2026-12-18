@@ -210,7 +210,9 @@ class CrewNativeColorTests(unittest.TestCase):
         ''')
 
     def test_residual_probe_counts_deferred_and_synchronous_color_writes_once(self):
+        from test_hud_residual_probe import INSTALL_REPORT_LOG
         lua = crew_color_runtime()
+        lua.execute(INSTALL_REPORT_LOG)
         lua.execute(r'''
             local mgr = managers.hud
             local raw_open = io.open
@@ -218,13 +220,8 @@ class CrewNativeColorTests(unittest.TestCase):
                 if path == ModPath .. "KYO_RESIDUAL_PERF" then return {close=function() end} end
                 return raw_open(path, mode)
             end
-            local clocks, reports = 0, {}
+            local clocks, reports = 0, log_texts
             os.clock = function() clocks = clocks + 1; return clocks / 1000 end
-            local raw_log = log
-            log = function(msg, ...)
-                if msg:find("[KyoHUD][ResidualProbe]", 1, true) then reports[#reports+1] = msg end
-                return raw_log(msg, ...)
-            end
             R:_residual_load()
             io.open = raw_open
             local probe = R._residual_probe

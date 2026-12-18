@@ -499,7 +499,8 @@ class TeamTabTests(unittest.TestCase):
                         local P=getmetatable(panel_double).__index; local rect=P.text_rect; tab.measures=0
                         function P:text_rect(...) if self:name()=='measure' then tab.measures=tab.measures+1 end; return rect(self,...) end''')
                     edge(vm, 'press')
-                    self.assertIn('Bipeurs utilisés  2/4', text(vm))
+                    self.assertIn('BIPEURS' if language=='french' else 'PAGERS', text(vm))
+                    self.assertIn('2/4', text(vm))
                     vm.execute('''local root=assert(s.full.panel:child('kyohud_team_tab')); local header=root:child('header'); local team=root:child('team')
                         local function item(name)
                             local obj; c.walk(root,function(p) if p:name()==name then assert(not obj,name); obj=p end end)
@@ -536,7 +537,9 @@ class TeamTabTests(unittest.TestCase):
                     vm.globals().check_board(*CARDS)
                     opened = vm.eval('tab.measures'); self.assertGreater(opened, 0)
                     vm.execute("tab.loud=true; tab.bank('gold'); managers.experience:mission_xp_award(1800); tab.frame(.016); tab.frame(1.02)")
-                    self.assertIn('Ennemis convertis  1', text(vm)); self.assertNotIn('Bipeurs utilisés  2/4', text(vm))
+                    self.assertIn('CONVERTIS' if language=='french' else 'CONVERTS', text(vm))
+                    self.assertNotIn('2/4', text(vm))
+                    self.assertEqual(vm.eval("s.full.panel:child('kyohud_team_tab'):child('header'):child('context_count'):text()"), '1')
                     for value in ('2/2', '+3,600 XP'):
                         self.assertIn(value, text(vm))
                     self.assertEqual(vm.eval('tab.check_bands()'), widths[language]); vm.globals().check_board(*CARDS)
@@ -587,13 +590,14 @@ class TeamTabTests(unittest.TestCase):
                             assert(bar and fill and bar:w()>0 and fill:w()==math.floor(bar:w()*10590400/30000000),'XP ratio lost')
                             assert(bar:world_y()>=ref:world_y()+ref:h() and bar:world_y()+bar:h()<=bottom,'bar overwrites text')
                         end''')
+                    vm.execute('tab.frame(.016);tab.frame(.016)')
                     vm.globals().tab.line('+0 XP')
                     reads = vm.eval('tab.footer_reads')
                     vm.execute('for i=1,20 do tab.frame(.016) end; tab.frame(1.02)')
                     self.assertEqual(vm.eval('tab.footer_reads'), reads, 'unchanged held text is not measured again')
-                    vm.execute("tab.song='The Gauntlet (PAYDAY 2 Version)'; tab.gain=1234567; tab.frame(1.02)")
+                    vm.execute("tab.song='The Gauntlet (PAYDAY 2 Version)'; tab.gain=1234567; tab.frame(5.02)")
                     vm.globals().tab.line('+1,234,567 XP')
-                    vm.execute('tab.song=nil; tab.gain=nil; tab.frame(1.02)')
+                    vm.execute('tab.song=nil; tab.gain=nil; tab.frame(5.02)')
                     self.assertFalse(any('GAUNTLET' in v.upper() for v in text(vm)))
                     vm.globals().tab.line('—'); vm.globals().check_board(*CARDS)
                     edge(vm, 'release'); self.assertFalse(vm.eval('observe().found'))
@@ -604,6 +608,7 @@ class TeamTabTests(unittest.TestCase):
             with self.subTest(size=size):
                 vm = boot(size,chunks,True,None,True); prepare(vm)
                 vm.execute('hud._hud_heist_timer=nil'); edge(vm,'press')
+                vm.execute('tab.frame(.016);tab.frame(.016)')
                 shown = text(vm)
                 self.assertIn('2,400 / 10,000 XP', shown, 'show native level progress without requiring a heist clock')
                 self.assertTrue(any('1,800' in v and 'XP' in v for v in shown))
@@ -737,21 +742,22 @@ class TeamTabTests(unittest.TestCase):
             assert(observe().visible)
         ''')
         edge(vm, 'release')
-        vm.execute('''
-            tab.reports={}
-            function log(s) tab.reports[#tab.reports+1]=s end
+        from test_hud_residual_probe import INSTALL_REPORT_LOG
+        vm.execute(INSTALL_REPORT_LOG + '''
+            tab.reports=log_texts
             tab.frame(.5); tab.frame(21); tab.frame(.5)
             assert(not observe().visible and kyohud.hud.runtime._residual_probe.done)
             assert(#tab.reports==1)
         ''')
         for phase, count in (('open', 1), ('close', 1), ('throttled', 1), ('refresh', 1),
-                             ('event', 1), ('roster', 3), ('xp', 1), ('loot', 2)):
+                             ('event', 1), ('roster', 3), ('xp', 2), ('payout', 2), ('estimate', 1), ('profile', 4), ('bot_read', 4), ('context', 2), ('loot', 2)):
             self.assertIn(f'team_tab_{phase} {count} ', vm.eval('tab.reports[1]'))
 
     def test_held_loot_events_read_both_amounts_but_only_format_changes(self):
         vm = boot(SIZES[0], game(), True, None, False)
         prepare(vm)
         edge(vm, 'press')
+        vm.execute('tab.frame(.016)')
         self.assertIn('Payout $7,500', text(vm))
         vm.execute('''
             local xp = managers.experience
@@ -900,6 +906,7 @@ class TeamTabTests(unittest.TestCase):
     def test_level_cap_infamy_pool_and_unavailable_estimate_are_distinct(self):
         vm=boot(SIZES[1],game(),True,None,True); prepare(vm)
         vm.execute('xp=managers.experience; xp._global.level=100; xp._global.next_level_data=nil'); edge(vm,'press')
+        vm.execute('tab.frame(.016);tab.frame(.016)')
         self.assertIn('Maximum level',text(vm)); self.assertIn('+1,800 XP',text(vm))
         vm.execute('xp._global.rank=1; xp._global.prestige_xp_gained=12000000; tab.frame(1.1)')
         self.assertIn('INFAMY POOL · Level 100',text(vm)); self.assertIn('12,000,000 / 30,000,000 XP',text(vm))
@@ -920,7 +927,7 @@ class TeamTabTests(unittest.TestCase):
         vm.execute('peer._rpc.latency=101.2; for i=1,3 do tab.frame(.26); hud:update_stat_screen() end')
         self.assertEqual(vm.execute('return decodes,samples,projections'),(2,1,1))
         vm.execute('tab.frame(.27)'); self.assertIn('101 ms',text(vm)); self.assertNotIn('74 ms',text(vm))
-        self.assertEqual(vm.execute('return decodes,samples,projections'),(2,2,2))
+        self.assertEqual(vm.execute('return decodes,samples,projections'),(2,2,1))
         vm.execute("peer._profile.outfit_string=tab.outfit(string.rep('0_',14)..'0-2_9'); tab.frame(.26)")
         zero='M:00 00 00  E:00 00 00  T:00 00 00  G:00 00 00  F:00 00 00'
         self.assertIn(zero,text(vm)); self.assertEqual(text(vm).count('Muscle'),2)

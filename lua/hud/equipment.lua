@@ -34,7 +34,7 @@ local KINGPIN_TERMINAL_REASONS = {
     upgrade_inactive = true,
     expired = true,
 }
-local KINGPIN_VERIFY_RECEIPT = {}
+local ACTIVITY_VERIFY_RECEIPT = {}
 
 local KINGPIN_PROBE_TARGETS = {
     _capture_activity = "kingpin_publication_capture",
@@ -669,7 +669,7 @@ function M:_fresh_cooldown()
     return cooldown
 end
 
-function M:get_snapshot()
+function M:get_snapshot(scope)
     if not self._snapshot or self._invalidated then
         return {
             deployables = {},
@@ -709,6 +709,17 @@ function M:get_snapshot()
         self._detached_cache = cache
     end
 
+    -- H5 only consumes the projectile and the live cooldown. Its separate
+    -- activity guards still read the current source before and after rendering.
+    if scope == "cooldown" then
+        return {
+            source_generation = cache.source_generation,
+            source_known = cache.source_known,
+            unsupported = cache.unsupported,
+            projectile = cache.projectile,
+            cooldown = self:_fresh_cooldown()
+        }
+    end
     return {
         deployables = cache.deployables,
         selected_index = cache.selected_index,
@@ -723,6 +734,10 @@ function M:get_snapshot()
     }
 end
 
+function M:uses_shared_radial()
+    return self._projectile_id == "tag_team" or self._projectile_id == "copr_ability"
+end
+
 function M:_timed_snapshot(value)
     if type(value) == "table" and value.source == KINGPIN_ACTIVITY_SOURCE then
         local source = self:get_kingpin_activity_source()
@@ -730,6 +745,13 @@ function M:_timed_snapshot(value)
             return {known = false, active = false}
         end
         return detached(value)
+    end
+    if type(value) == "table" and value.active and self:uses_shared_radial() then
+        local source = self:_radial_activity_source()
+        if not source or value ~= source.activity then return {known = false, active = false} end
+        local result = detached(value)
+        result.remaining = source.remaining
+        return result
     end
     local result = detached(value or {known = false, active = false})
     if result.known and result.active and result.sampled_at and result.remaining then
@@ -774,16 +796,45 @@ function M:invalidate()
     self._dirty = true
 end
 
+local function jammer_data(inventory) return inventory._jammer_data end
+
 function M:_read_local_jammer_record(unit)
     if unit == nil then return nil end
     local inv_ok, inventory = safe_call(unit, "inventory")
     if not inv_ok or inventory == nil then return nil end
-    local data_ok, data = pcall(function() return inventory._jammer_data end)
+    local data_ok, data = pcall(jammer_data, inventory)
     if not data_ok or type(data) ~= "table" then return nil end
     local effect = data.effect
     if effect ~= "jamming" and effect ~= "feedback" then return nil end
     if not is_valid_known_quantity(data.t) then return nil end
-    return {inventory = inventory, data = data, effect = effect, t = data.t}
+    return data, inventory, data.t
+end
+
+-- One local radial/row contract. A loadout alone never proves activity.
+local radial_sources = {
+    [HACKER_PROJECTILE_ID] = HACKER_ACTIVITY_SOURCE,
+    tag_team = "tag_team_local",
+    copr_ability = "copr_ability_local",
+}
+
+local function active_record(pm, unit, id)
+    if id == "tag_team" then
+        -- Only the owner runs tag_team(tagged, owner); the tagged player
+        -- runs a different action. Extensions republish the native radial.
+        local action = PlayerAction and PlayerAction.TagTeam
+        local manager = pm._coroutine_mgr
+        local running = manager and manager._coroutines
+        local group = running and action and running[action.Priority]
+        local record = group and group.tag_team
+        if record and record.arg and record.arg[2] == unit then return record end
+    elseif id == "copr_ability" then
+        -- The game checks Application time here. Never compare its expiry
+        -- to the game-time sample used for the radial animation.
+        local ok, active = safe_call(pm, "has_activate_temporary_upgrade", "temporary", id)
+        local upgrades = ok and active == true and pm._temporary_upgrades
+        local temporary = upgrades and upgrades.temporary
+        if temporary then return temporary[id] end
+    end
 end
 
 function M:_capture_activity(left, total)
@@ -811,16 +862,14 @@ function M:_capture_activity(left, total)
     if left == 0 then
         self._activity = {known = true, active = false, remaining = 0}
     elseif is_valid_positive_quantity(left) and is_valid_positive_quantity(total) then
-        local clock_ok, timer = safe_call(TimerManager, "game")
-        local good, current = safe_call(clock_ok and timer or nil, "time")
-        if not good or not is_valid_known_quantity(current) then
+        now, clock = current_game_time()
+        if not now then
             self._activity = nil
             self._hacker_activity = nil
             self._hacker_activity_ok = false
             return
         end
-        clock = timer
-        now = current
+
         self._activity = {known = true, active = true, remaining = left, duration = total,
             sampled_at = now, clock_kind = "game"}
     else
@@ -828,21 +877,25 @@ function M:_capture_activity(left, total)
     end
     self._hacker_activity = nil
     self._hacker_activity_ok = false
-    if self._activity and self._activity.known and self._activity.active
-        and self._projectile_id == HACKER_PROJECTILE_ID
-        and projectile_id == HACKER_PROJECTILE_ID and now ~= nil and clock ~= nil then
-        local jammer = self:_read_local_jammer_record(self._player_unit)
-        if jammer then
+    local kind = radial_sources[projectile_id]
+    if kind and self._activity and self._activity.active and left <= total
+        and self._projectile_id == projectile_id and unit and unit == self._player_unit then
+        local jammer, inventory, record
+        if projectile_id == HACKER_PROJECTILE_ID then
+            jammer, inventory = self:_read_local_jammer_record(unit)
+        else
+            record = active_record(pm, unit, projectile_id)
+        end
+        if jammer or record then
             self._hacker_activity_serial = (self._hacker_activity_serial or 0) + 1
             local generation = self._source_generation
             local event_id = tostring(generation) .. ":" .. tostring(self._hacker_activity_serial)
-            self._activity.source = HACKER_ACTIVITY_SOURCE
+            self._activity.source = kind
             self._hacker_activity = {
-                kind = HACKER_ACTIVITY_SOURCE,
+                kind = kind,
                 event_id = event_id,
-                serial = self._hacker_activity_serial,
                 activity = self._activity,
-                projectile_id = HACKER_PROJECTILE_ID,
+                projectile_id = projectile_id,
                 manager = managers and managers.hud or nil,
                 hud_manager = self._hud_manager,
                 player_manager = pm,
@@ -858,12 +911,10 @@ function M:_capture_activity(left, total)
                 start = now,
                 last_seen = now,
                 deadline = now + left,
-                remaining = left,
                 duration = total,
-                inventory = jammer.inventory,
-                jammer = jammer.data,
-                jammer_effect = jammer.effect,
-                jammer_t = jammer.t,
+                record = record,
+                inventory = inventory,
+                jammer = jammer,
             }
         end
     end
@@ -1226,10 +1277,14 @@ end
 -- retained local event, its identity chain, its inventory record and the game
 -- clock still agree. Non-Hacker activity is never reported here.
 function M:get_hacker_activity_source()
+    if self._projectile_id == HACKER_PROJECTILE_ID then return self:_radial_activity_source() end
+end
+
+function M:_radial_activity_source()
     local prov = self._hacker_activity
     if type(prov) ~= "table" then return nil end
     if type(prov.activity) ~= "table" or prov.activity ~= self._activity
-        or prov.activity.source ~= HACKER_ACTIVITY_SOURCE
+        or prov.activity.source ~= prov.kind or radial_sources[prov.projectile_id] ~= prov.kind
         or prov.activity.known ~= true or prov.activity.active ~= true then
         return nil
     end
@@ -1245,7 +1300,7 @@ function M:get_hacker_activity_source()
         if not alive_ok or is_alive ~= true then return nil end
     end
     if prov.session ~= self._session or prov.peer_id ~= self._peer_id then return nil end
-    if self._session ~= prov.session then return nil end
+
     local session_ok, session = safe_call(managers.network, "session")
     if not session_ok or session ~= prov.session then return nil end
     local peer_ok, peer = safe_call(session, "local_peer")
@@ -1259,13 +1314,12 @@ function M:get_hacker_activity_source()
         return nil
     end
     if prov.registry ~= self._grenade_registry or prov.gpc ~= self._gpc then return nil end
-    if pm._global and pm._global.synced_grenades ~= prov.registry then return nil end
+    if not pm._global or pm._global.synced_grenades ~= prov.registry then return nil end
     if managers.game_play_central ~= prov.gpc then return nil end
     if prov.generation ~= self._source_generation then return nil end
-    if prov.projectile_id ~= HACKER_PROJECTILE_ID then return nil end
-    if self._projectile_id ~= HACKER_PROJECTILE_ID then return nil end
+    if self._projectile_id ~= prov.projectile_id then return nil end
     local got, entry = safe_call(pm, "get_synced_grenades", prov.peer_id)
-    if not got or type(entry) ~= "table" or entry.grenade ~= HACKER_PROJECTILE_ID then
+    if not got or type(entry) ~= "table" or entry.grenade ~= prov.projectile_id then
         return nil
     end
     if not is_valid_positive_quantity(prov.duration) or not is_valid_known_quantity(prov.deadline) then
@@ -1279,99 +1333,98 @@ function M:get_hacker_activity_source()
     if now < last then return nil end
     prov.last_seen = now
     if now >= prov.deadline then return nil end
-    local jammer = self:_read_local_jammer_record(prov.player_unit)
-    if not jammer or jammer.inventory ~= prov.inventory or jammer.data ~= prov.jammer then
+    if prov.projectile_id == HACKER_PROJECTILE_ID then
+        local jammer, inventory, expiry = self:_read_local_jammer_record(unit)
+        if not jammer or inventory ~= prov.inventory or jammer ~= prov.jammer
+            or now >= expiry then return nil end
+    elseif not prov.record or active_record(pm, unit, prov.projectile_id) ~= prov.record then
         return nil
     end
-    if now >= jammer.t then return nil end
-    prov.jammer_effect = jammer.effect
-    prov.jammer_t = jammer.t
     local remaining = prov.deadline - now
     if not is_valid_positive_quantity(remaining) then return nil end
     local projectiles = tweak_data and tweak_data.blackmarket and tweak_data.blackmarket.projectiles
-    local td = projectiles and projectiles[HACKER_PROJECTILE_ID]
+    local td = projectiles and projectiles[prov.projectile_id]
     local icon_id = type(td) == "table" and td.icon or nil
     local icon = self:_icon(icon_id, PROJECTILE_ICON_DEFAULT)
+    -- Keep identity and clock witnesses in prov. Only the values consumed by
+    -- the row and its runtime verifier cross this frequently queried boundary.
     return {
         kind = prov.kind,
         event_id = prov.event_id,
-        event_serial = prov.serial,
         activity = prov.activity,
-        projectile_id = HACKER_PROJECTILE_ID,
+        projectile_id = prov.projectile_id,
         manager = prov.manager,
         hud_manager = prov.hud_manager,
-        player_manager = prov.player_manager,
-        player_unit = prov.player_unit,
-        session = prov.session,
-        peer_id = prov.peer_id,
-        equipment = prov.equipment,
-        selections = prov.selections,
-        registry = prov.registry,
-        gpc = prov.gpc,
         generation = prov.generation,
-        source_generation = prov.generation,
-        clock = prov.clock,
-        start = prov.start,
-        last_seen = now,
-        deadline = prov.deadline,
         duration = prov.duration,
         remaining = remaining,
         active = true,
-        local_inventory = prov.inventory,
-        jammer = prov.jammer,
-        jammer_effect = jammer.effect,
-        jammer_t = jammer.t,
         icon_id = icon_id,
         icon = icon,
     }
+end
+
+-- Only the original verifier can certify the visible rows in this call.
+-- An interposed verifier could forward its receipt and then change the UI.
+local function verify_activity_panel(self)
+    local verifier = self.verify
+    local verified, receipt = verifier(self, ACTIVITY_VERIFY_RECEIPT)
+    if verified ~= true then return false end
+    return true, receipt == ACTIVITY_VERIFY_RECEIPT
+        and type(self._residual_phase_wrappers) == "table"
+        and self.verify == verifier
+        and self.verify == self._residual_phase_wrappers.verify
+end
+
+local function verify_activity_rows(self, source)
+    if not enabled() then return false end
+    if not live(self._root) or not live(self._parent) or type(self._rows) ~= "table" then
+        return false
+    end
+    if not hacker_root_exposed(self) then return false end
+    local verified, receipt_ok = verify_activity_panel(self)
+    if not verified then return false end
+    if type(self._texts) ~= "table" then return false end
+    if not is_valid_positive_quantity(source.duration)
+        or not is_valid_positive_quantity(source.remaining) then return false end
+    local row6 = self._rows[6]
+    if not row6 or not live(row6._root) or not live(row6._label)
+        or not live(row6._value) then return false end
+    if type(self._visible_rows) ~= "table" or self._visible_rows[6] ~= true then
+        return false
+    end
+    local expected_value = string.format("%ds", math.ceil(source.remaining))
+    local expected_progress = math.min(1, math.max(0, source.remaining / source.duration))
+    local label_ok, label = safe_call(row6._label, "text")
+    local value_ok, value = safe_call(row6._value, "text")
+    if not label_ok or label ~= self._texts.active then return false end
+    if not value_ok or value ~= expected_value then return false end
+    if not finite(row6._progress)
+        or math.abs(row6._progress - expected_progress) > 0.001 then return false end
+    if not receipt_ok and row6:verify() ~= true then return false end
+    local row4 = self._rows[4]
+    if not row4 or not live(row4._root) or not live(row4._icon) then return false end
+    if type(self._visible_rows) ~= "table" or self._visible_rows[4] ~= true then
+        return false
+    end
+    if row4._icon:visible() ~= true then return false end
+    local descriptor = row4._icon_descriptor
+    local expected_texture = type(source.icon) == "table" and source.icon.texture or nil
+    if type(source.icon_id) ~= "string" or type(expected_texture) ~= "string"
+        or type(descriptor) ~= "table" or descriptor.texture ~= expected_texture then
+        return false
+    end
+    local texture = row4._icon:texture_name()
+    if not hacker_texture_matches(texture, expected_texture) then return false end
+    if not receipt_ok and row4:verify() ~= true then return false end
+    return true
 end
 
 function M:_verify_hacker_activity(source)
     self._hacker_activity_ok = false
     source = source or self:get_hacker_activity_source()
     if type(source) ~= "table" or source.active ~= true then return false end
-    local ok, result = pcall(function()
-        if not enabled() then return false end
-        if not live(self._root) or not live(self._parent) or type(self._rows) ~= "table" then
-            return false
-        end
-        if not hacker_root_exposed(self) then return false end
-        if self:verify() ~= true then return false end
-        if type(self._texts) ~= "table" then return false end
-        if not is_valid_positive_quantity(source.duration)
-            or not is_valid_positive_quantity(source.remaining) then return false end
-        local row6 = self._rows[6]
-        if not row6 or not live(row6._root) or not live(row6._label)
-            or not live(row6._value) then return false end
-        if type(self._visible_rows) ~= "table" or self._visible_rows[6] ~= true then
-            return false
-        end
-        local expected_value = string.format("%ds", math.ceil(source.remaining))
-        local expected_progress = math.min(1, math.max(0, source.remaining / source.duration))
-        local label_ok, label = safe_call(row6._label, "text")
-        local value_ok, value = safe_call(row6._value, "text")
-        if not label_ok or label ~= self._texts.active then return false end
-        if not value_ok or value ~= expected_value then return false end
-        if not finite(row6._progress)
-            or math.abs(row6._progress - expected_progress) > 0.001 then return false end
-        if row6:verify() ~= true then return false end
-        local row4 = self._rows[4]
-        if not row4 or not live(row4._root) or not live(row4._icon) then return false end
-        if type(self._visible_rows) ~= "table" or self._visible_rows[4] ~= true then
-            return false
-        end
-        if row4._icon:visible() ~= true then return false end
-        local descriptor = row4._icon_descriptor
-        local expected_texture = type(source.icon) == "table" and source.icon.texture or nil
-        if type(source.icon_id) ~= "string" or type(expected_texture) ~= "string"
-            or type(descriptor) ~= "table" or descriptor.texture ~= expected_texture then
-            return false
-        end
-        local texture = row4._icon:texture_name()
-        if not hacker_texture_matches(texture, expected_texture) then return false end
-        if row4:verify() ~= true then return false end
-        return true
-    end)
+    local ok, result = pcall(verify_activity_rows, self, source)
     self._hacker_activity_ok = ok and result == true
     return self._hacker_activity_ok
 end
@@ -1706,54 +1759,7 @@ function M:_verify_kingpin_activity(source)
     self._kingpin_activity_ok = false
     source = source or self:get_kingpin_activity_source()
     if type(source) ~= "table" or source.active ~= true then return false end
-    local ok, result = pcall(function()
-        if not enabled() then return false end
-        if not live(self._root) or not live(self._parent) or type(self._rows) ~= "table" then
-            return false
-        end
-        if not hacker_root_exposed(self) then return false end
-        local verifier = self.verify
-        local verified, receipt = verifier(self, KINGPIN_VERIFY_RECEIPT)
-        if verified ~= true then return false end
-        local receipt_ok = receipt == KINGPIN_VERIFY_RECEIPT
-            and type(self._residual_phase_wrappers) == "table"
-            and self.verify == verifier
-            and self.verify == self._residual_phase_wrappers.verify
-        if type(self._texts) ~= "table" then return false end
-        if not is_valid_positive_quantity(source.duration)
-            or not is_valid_positive_quantity(source.remaining) then return false end
-        local row6 = self._rows[6]
-        if not row6 or not live(row6._root) or not live(row6._label)
-            or not live(row6._value) then return false end
-        if type(self._visible_rows) ~= "table" or self._visible_rows[6] ~= true then
-            return false
-        end
-        local expected_value = string.format("%ds", math.ceil(source.remaining))
-        local expected_progress = math.min(1, math.max(0, source.remaining / source.duration))
-        local label_ok, label = safe_call(row6._label, "text")
-        local value_ok, value = safe_call(row6._value, "text")
-        if not label_ok or label ~= self._texts.active then return false end
-        if not value_ok or value ~= expected_value then return false end
-        if not finite(row6._progress)
-            or math.abs(row6._progress - expected_progress) > 0.001 then return false end
-        if not receipt_ok and row6:verify() ~= true then return false end
-        local row4 = self._rows[4]
-        if not row4 or not live(row4._root) or not live(row4._icon) then return false end
-        if type(self._visible_rows) ~= "table" or self._visible_rows[4] ~= true then
-            return false
-        end
-        if row4._icon:visible() ~= true then return false end
-        local descriptor = row4._icon_descriptor
-        local expected_texture = type(source.icon) == "table" and source.icon.texture or nil
-        if type(source.icon_id) ~= "string" or type(expected_texture) ~= "string"
-            or type(descriptor) ~= "table" or descriptor.texture ~= expected_texture then
-            return false
-        end
-        local texture = row4._icon:texture_name()
-        if not hacker_texture_matches(texture, expected_texture) then return false end
-        if not receipt_ok and row4:verify() ~= true then return false end
-        return true
-    end)
+    local ok, result = pcall(verify_activity_rows, self, source)
     self._kingpin_activity_ok = ok and result == true
     return self._kingpin_activity_ok
 end
@@ -1833,10 +1839,8 @@ end
 -- Narrow internal dispatch used by the single exclusive lease. Hacker keeps its
 -- strict public getter; only the selected positive source is exposed here.
 function M:get_local_ability_activity_source()
-    local source = self:get_hacker_activity_source()
-    if type(source) == "table" and source.kind == HACKER_ACTIVITY_SOURCE then
-        return source
-    end
+    local source = self:_radial_activity_source()
+    if source then return source end
     local kingpin = self:get_kingpin_activity_source()
     if type(kingpin) == "table" and kingpin.kind == KINGPIN_ACTIVITY_SOURCE then
         return kingpin
@@ -1848,7 +1852,7 @@ function M:_verify_local_ability_activity(source)
     self._hacker_activity_ok = false
     self._kingpin_activity_ok = false
     if type(source) ~= "table" then return false end
-    if source.kind == HACKER_ACTIVITY_SOURCE then
+    if source.kind and radial_sources[source.projectile_id] == source.kind then
         return self:_verify_hacker_activity(source)
     end
     if source.kind == KINGPIN_ACTIVITY_SOURCE then
@@ -2621,6 +2625,13 @@ function M:_record_kingpin_present_cache(snap, cooldown)
     }
 end
 
+local function render_timer(row, label, value, progress)
+    local component = kyohud.hud.equipment_component
+    if not component then return false end
+    local ok, rendered = pcall(component.render_timer, row, label, value, progress)
+    return ok and rendered == true
+end
+
 function M:_present_kingpin_activity_event(source)
     self._kingpin_activity_ok = false
     if not enabled() then return false, "source" end
@@ -2750,11 +2761,7 @@ function M:_present_kingpin_activity_event(source)
     local row6 = cache.row6
     local value = string.format("%ds", math.ceil(remaining))
     local progress = math.min(1, math.max(0, remaining / duration))
-    local row6_ok, row6_rendered = pcall(function()
-        row6:render(label, value, progress)
-        return row6:verify() == true
-    end)
-    if not row6_ok or row6_rendered ~= true then return false, "render" end
+    if not render_timer(row6, label, value, progress) then return false, "render" end
     if cache.row5_visible then
         local row5 = cache.row5
         local cooldown_remaining = cooldown.remaining
@@ -2764,11 +2771,7 @@ function M:_present_kingpin_activity_event(source)
         end
         local cooldown_value = string.format("%ds", math.ceil(cooldown_remaining))
         local cooldown_progress = math.min(1, math.max(0, cooldown_remaining / cooldown.duration))
-        local row5_ok, row5_rendered = pcall(function()
-            row5:render(cooldown_label, cooldown_value, cooldown_progress)
-            return row5:verify() == true
-        end)
-        if not row5_ok or row5_rendered ~= true then return false, "render" end
+        if not render_timer(row5, cooldown_label, cooldown_value, cooldown_progress) then return false, "render" end
     end
     self:_animate_recharge()
     self:_sync_grenade_flash(self._snapshot)
@@ -2782,9 +2785,11 @@ local function ensure_visible(panel, wanted)
     if not ok or shown ~= wanted then safe_call(panel, "set_visible", wanted) end
 end
 
-local function layout_matches(panel, g)
-    return math.abs(panel:x()-g.x)<.01 and math.abs(panel:y()-g.y)<.01
-        and math.abs(panel:w()-g.w)<.01 and math.abs(panel:h()-g.h)<.01
+local function layout_matches(panel, g, certify)
+    local component = kyohud.hud.equipment_component
+    if not component then return false end
+    local ok, matches = pcall(component.layout_matches, panel, g, certify)
+    return ok and matches == true
 end
 
 function M:_present()
@@ -2871,8 +2876,7 @@ function M:_present()
     local geom=self:_geometry()
     self._layout=geom
     if not geom then safe_call(self._root,"set_visible",false);return end
-    local ok, same=pcall(layout_matches,self._root,geom)
-    if not ok or not same then safe_call(self._root,"set_shape",geom.x,geom.y,geom.w,geom.h) end
+    if not layout_matches(self._root,geom) then safe_call(self._root,"set_shape",geom.x,geom.y,geom.w,geom.h) end
 
     local probe_rt=residual_context()
     local x=0
@@ -2965,12 +2969,7 @@ function M:verify(optional_receipt_request)
     if not live(self._root) or not live(self._parent) or not self._layout or not self._rows then return false end
     local shown,visible=safe_call(self._root,"visible")
     if not shown or visible~=true then return false end
-    local g=self._layout
-
-    for _,key in ipairs({"x","y","w","h"}) do
-        local ok,value=safe_call(self._root,key)
-        if not ok or type(value)~="number" or value~=value or math.abs(value-g[key])>.05 then return false end
-    end
+    if not layout_matches(self._root,self._layout,true) then return false end
     for i,row in ipairs(self._rows) do
         if self._visible_rows and self._visible_rows[i] then
             if not row:verify() then return false end
@@ -2982,8 +2981,8 @@ function M:verify(optional_receipt_request)
     if #self._rows~=6 then return false end
     -- quality split approved 2026-11-10
     self._verify_ok_now = true
-    if optional_receipt_request == KINGPIN_VERIFY_RECEIPT then
-        return true, KINGPIN_VERIFY_RECEIPT
+    if optional_receipt_request == ACTIVITY_VERIFY_RECEIPT then
+        return true, ACTIVITY_VERIFY_RECEIPT
     end
     return true
 end
@@ -3033,69 +3032,49 @@ function M:_animate_recharge()
     end
 end
 
-function M:_throttle_hacker_activity()
-    if not enabled() then
-        self._hacker_activity_ok = false
-        return false
+local function activity_row(self)
+    local row = type(self._rows) == "table" and self._rows[6] or nil
+    if row and live(row._root) and live(row._label) and live(row._value)
+        and type(self._visible_rows) == "table" and self._visible_rows[6] == true then
+        return row
     end
-    -- A selected Kingpin source has its own fresh throttle checks; the Hacker
-    -- source can never qualify chico_injector, so skip the full verifier here.
-    if self._projectile_id == KINGPIN_PROJECTILE_ID then
-        self._hacker_activity_ok = false
-        return false
-    end
-    local row6 = type(self._rows) == "table" and self._rows[6] or nil
-    if not row6 or not live(row6._root) or not live(row6._label)
-        or not live(row6._value) then
-        self._hacker_activity_ok = false
-        return false
-    end
-    if type(self._visible_rows) ~= "table" or self._visible_rows[6] ~= true then
-        self._hacker_activity_ok = false
-        return false
-    end
-    if self:verify() ~= true or row6:verify() ~= true then
-        self._hacker_activity_ok = false
-        return false
-    end
-    local source = self:get_hacker_activity_source()
+end
+
+-- Keep both source reads: an event can expire or be replaced during render.
+-- Resolve the getter again afterwards, including if another mod replaced it.
+local function refresh_activity_timer(self, row, getter, verifier)
+    local verified, receipt = verify_activity_panel(self)
+    if not verified or type(self._rows) ~= "table" or self._rows[6] ~= row then return false end
+    if not receipt and row:verify() ~= true then return false end
+    local source = self[getter](self)
     if type(source) ~= "table" or source.active ~= true then
-        self._hacker_activity_ok = false
+        -- Reflow only while a stale shared activity row is still shown.
+        if getter == "_radial_activity_source" and self:uses_shared_radial() then self:_present() end
         return false
     end
     local remaining, duration = source.remaining, source.duration
-    if not is_valid_positive_quantity(remaining)
-        or not is_valid_positive_quantity(duration) then
-        self._hacker_activity_ok = false
-        return false
-    end
+    if not is_valid_positive_quantity(remaining) or not is_valid_positive_quantity(duration) then return false end
     local label = type(self._texts) == "table" and self._texts.active or nil
-    if type(label) ~= "string" then
-        self._hacker_activity_ok = false
-        return false
-    end
+    if type(label) ~= "string" then return false end
     local value = string.format("%ds", math.ceil(remaining))
     local progress = math.min(1, math.max(0, remaining / duration))
-    local render_ok, rendered = pcall(function()
-        row6:render(label, value, progress)
-        return row6:verify() == true
-    end)
-    if not render_ok or rendered ~= true then
-        self._hacker_activity_ok = false
-        return false
+    if not render_timer(row, label, value, progress) then return false end
+    local fresh = self[getter](self)
+    if type(fresh) ~= "table" or fresh.active ~= true or fresh.event_id ~= source.event_id then return false end
+    local ok, result = pcall(self[verifier], self, fresh)
+    return ok and result == true
+end
+
+function M:_throttle_hacker_activity()
+    -- Kingpin has its own stable-event and terminal checks.
+    if enabled() and self._projectile_id ~= KINGPIN_PROJECTILE_ID then
+        local row = activity_row(self)
+        if row and refresh_activity_timer(self, row, "_radial_activity_source", "_verify_hacker_activity") then
+            return true
+        end
     end
-    local fresh = self:get_hacker_activity_source()
-    if type(fresh) ~= "table" or fresh.active ~= true
-        or fresh.event_id ~= source.event_id then
-        self._hacker_activity_ok = false
-        return false
-    end
-    local verify_ok, verified = pcall(self._verify_hacker_activity, self, fresh)
-    if not verify_ok or verified ~= true then
-        self._hacker_activity_ok = false
-        return false
-    end
-    return true
+    self._hacker_activity_ok = false
+    return false
 end
 
 function M:_throttle_kingpin_activity()
@@ -3112,13 +3091,8 @@ function M:_throttle_kingpin_activity()
         self._kingpin_activity_ok = false
         return false
     end
-    local row6 = type(self._rows) == "table" and self._rows[6] or nil
-    if not row6 or not live(row6._root) or not live(row6._label)
-        or not live(row6._value) then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    if type(self._visible_rows) ~= "table" or self._visible_rows[6] ~= true then
+    local row6 = activity_row(self)
+    if not row6 then
         self._kingpin_activity_ok = false
         return false
     end
@@ -3135,48 +3109,11 @@ function M:_throttle_kingpin_activity()
         return true
     end
     self._throttle_seen_seq = stable_seq
-    if self:verify() ~= true or row6:verify() ~= true then
-        self._kingpin_activity_ok = false
-        return false
+    if refresh_activity_timer(self, row6, "get_kingpin_activity_source", "_verify_kingpin_activity") then
+        return true
     end
-    local source = self:get_kingpin_activity_source()
-    if type(source) ~= "table" or source.active ~= true then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    local remaining, duration = source.remaining, source.duration
-    if not is_valid_positive_quantity(remaining)
-        or not is_valid_positive_quantity(duration) then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    local label = type(self._texts) == "table" and self._texts.active or nil
-    if type(label) ~= "string" then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    local value = string.format("%ds", math.ceil(remaining))
-    local progress = math.min(1, math.max(0, remaining / duration))
-    local render_ok, rendered = pcall(function()
-        row6:render(label, value, progress)
-        return row6:verify() == true
-    end)
-    if not render_ok or rendered ~= true then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    local fresh = self:get_kingpin_activity_source()
-    if type(fresh) ~= "table" or fresh.active ~= true
-        or fresh.event_id ~= source.event_id then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    local verify_ok, verified = pcall(self._verify_kingpin_activity, self, fresh)
-    if not verify_ok or verified ~= true then
-        self._kingpin_activity_ok = false
-        return false
-    end
-    return true
+    self._kingpin_activity_ok = false
+    return false
 end
 
 function M:update(manager,t,dt)
@@ -3187,7 +3124,8 @@ function M:update(manager,t,dt)
     local runtime = kyohud.hud.runtime
     local probe = runtime and runtime._residual_probe
     if probe and probe.active and not probe.done
-        and type(runtime._residual_stamp) == "function" then
+        and type(runtime._residual_stamp) == "function"
+        and type(runtime._residual_record) == "function" then
         residual_rt = runtime
         residual_start = runtime:_residual_stamp()
     end
@@ -3202,12 +3140,14 @@ function M:update(manager,t,dt)
     -- the first tick, never every tick of an unchanged empty inventory.
     local handoff = self._dirty and self._presented_depleted ~= self._depleted_record
     if not handoff and self._last_ui and t>=self._last_ui and t-self._last_ui<.05 then
-        if residual_rt and residual_start ~= nil
-            and type(residual_rt._residual_record) == "function" then
+        if residual_rt and residual_start ~= nil then
             residual_rt:_residual_record("equipment_throttled", residual_start)
         end
         self:_throttle_grenade_flash()
+        local timer_start = residual_rt and self:uses_shared_radial()
+            and self._visible_rows and self._visible_rows[6] and residual_rt:_residual_stamp()
         self:_throttle_hacker_activity()
+        if timer_start then residual_rt:_residual_record("perk_timer", timer_start) end
         self:_throttle_kingpin_activity()
         self:_animate_recharge()
         return
@@ -3673,7 +3613,7 @@ local function install_residual_phase_wrappers()
         wrappers = {}
         M._residual_phase_wrappers = wrappers
     end
-    local function install(name, phase, returns_value)
+    local function install(name, phase, returns_value, detail)
         local current = M[name]
         if type(current) ~= "function" then return end
         if current == wrappers[name] then return end
@@ -3686,7 +3626,7 @@ local function install_residual_phase_wrappers()
                     if not rt then return original(self, ...) end
                     local start = rt:_residual_stamp()
                     local result, receipt = original(self, ...)
-                    rt:_residual_record(phase, start)
+                    rt:_residual_record(phase, start, detail)
                     return result, receipt
                 end
             else
@@ -3695,7 +3635,7 @@ local function install_residual_phase_wrappers()
                     if not rt then return original(self, ...) end
                     local start = rt:_residual_stamp()
                     local result = original(self, ...)
-                    rt:_residual_record(phase, start)
+                    rt:_residual_record(phase, start, detail)
                     return result
                 end
             end
@@ -3705,7 +3645,7 @@ local function install_residual_phase_wrappers()
                 if not rt then original(self, ...); return end
                 local start = rt:_residual_stamp()
                 original(self, ...)
-                rt:_residual_record(phase, start)
+                rt:_residual_record(phase, start, detail)
             end
         end
         wrappers[name] = wrapper
@@ -3713,27 +3653,27 @@ local function install_residual_phase_wrappers()
     end
     install("refresh", "equipment_collect", false)
     install("_capture_grenade_flash_event", "equipment_collect", false)
-    install("_fresh_cooldown", "equipment_snapshot", true)
-    install("_present", "equipment_present", false)
-    install("_present_kingpin_activity_event", "equipment_present", true)
-    install("_animate_recharge", "equipment_present", true)
-    install("_sync_grenade_flash", "equipment_present", true)
-    install("_throttle_grenade_flash", "equipment_present", true)
+    install("_fresh_cooldown", "equipment_snapshot", true, "eq_cooldown")
+    install("_present", "equipment_present", false, "eq_rows")
+    install("_present_kingpin_activity_event", "equipment_present", true, "eq_event")
+    install("_animate_recharge", "equipment_present", true, "eq_recharge")
+    install("_sync_grenade_flash", "equipment_present", true, "eq_refresh_flash")
+    install("_throttle_grenade_flash", "equipment_present", true, "eq_throttle_flash")
     install("verify", "equipment_verify", true)
     install("_capture_activity", "equipment_collect", false)
     install("_capture_kingpin_activity", "equipment_collect", true)
-    install("get_hacker_activity_source", "equipment_snapshot", true)
-    install("get_kingpin_activity_source", "equipment_snapshot", true)
-    install("get_kingpin_terminal_source", "equipment_snapshot", true)
-    install("get_local_ability_activity_source", "equipment_snapshot", true)
+    install("_radial_activity_source", "equipment_snapshot", true, "eq_radial")
+    install("get_kingpin_activity_source", "equipment_snapshot", true, "eq_kingpin")
+    install("get_kingpin_terminal_source", "equipment_snapshot", true, "eq_terminal")
+    install("get_local_ability_activity_source", "equipment_snapshot", true, "eq_source")
     install("_verify_hacker_activity", "equipment_verify", true)
     install("_verify_kingpin_activity", "equipment_verify", true)
     install("_verify_kingpin_terminal", "equipment_verify", true)
     install("_verify_local_ability_activity", "equipment_verify", true)
-    install("prepare_kingpin_activity_event", "equipment_present", true)
-    install("_prepare_kingpin_terminal_event", "equipment_present", true)
-    install("prepare_local_ability_activity_event", "equipment_present", true)
-    install("_throttle_hacker_activity", "equipment_present", true)
-    install("_throttle_kingpin_activity", "equipment_present", true)
+    install("prepare_kingpin_activity_event", "equipment_present", true, "eq_prepare_kingpin")
+    install("_prepare_kingpin_terminal_event", "equipment_present", true, "eq_prepare_terminal")
+    install("prepare_local_ability_activity_event", "equipment_present", true, "eq_prepare_local")
+    install("_throttle_hacker_activity", "equipment_present", true, "eq_throttle_activity")
+    install("_throttle_kingpin_activity", "equipment_present", true, "eq_throttle_kingpin")
 end
 install_residual_phase_wrappers()

@@ -7,6 +7,7 @@ from test_buff_order_aggregates import make_runtime
 class ProviderProbeTests(unittest.TestCase):
     def test_real_hud_callback_counts_stable_and_expiring_frames_only_while_active(self):
         lua = make_runtime()
+        from test_hud_residual_probe import INSTALL_REPORT_LOG
         lua.execute('''
             local real_open = io.open
             io.open = function(path, mode)
@@ -21,9 +22,9 @@ class ProviderProbeTests(unittest.TestCase):
             kyohud.settings.enable_hud_foundation = true
             managers.player = {player_unit=function() return {} end}
             assert(kyohud:TryRegisterGameInfoBridge())
-            local tick, reads, reports = Hooks.callbacks.KH_UpdateHUD, 0, {}
+        ''' + INSTALL_REPORT_LOG + '''
+            local tick, reads, reports = Hooks.callbacks.KH_UpdateHUD, 0, log_texts
             os.clock = function() reads = reads + 1; return reads * .001 end
-            log = function(message) reports[#reports+1] = message end
             local t = 100
             TimerManager.game = function() return {time=function() return t end} end
             assert(provider:add_timed_stack('grinder',{t=t,expire_t=107}))

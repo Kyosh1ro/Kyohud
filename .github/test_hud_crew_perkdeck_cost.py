@@ -21,6 +21,7 @@ from test_hud_crew_perkdeck import _runtime
 ACTIVE = r'''
     local leaf = deck_radial:bitmap({name = "radial_absorb_shield_active"})
     leaf:set_shape(0, 0, 40, 40); leaf:set_visible(true); leaf:set_alpha(1)
+leaf:set_color(Color(1,.3,1,1))
     C:update(managers.hud, 1.2, 0.05)
     R:update(managers.hud, 1.3, 0.05)
     R:update(managers.hud, 1.4, 0.05)
@@ -124,6 +125,7 @@ class CrewPerkdeckCostTests(unittest.TestCase):
             local shield = deck_radial:child("radial_absorb_shield_active")
             local health = deck_radial:bitmap({name = "radial_absorb_health_active"})
             health:set_shape(0, 0, 40, 40); health:set_visible(true); health:set_alpha(1)
+        health:set_color(Color(1,.2,1,1))
             R:update(managers.hud, 1.5, 0.05)
             assert(shown:visible() and health:alpha() == 0 and card:verify_deck(),
                 "both sources share the certified outline")

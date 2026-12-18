@@ -21,13 +21,18 @@ local function sanitize_number(value)
     return value
 end
 
+-- Resolve and invoke inside the same protected scope, including on swaps.
+local function invoke_method(obj, name, ...)
+    local fn = obj[name]
+    if type(fn) ~= "function" then return false end
+    return true, fn(obj, ...)
+end
+
 local function safe_method(obj, name, ...)
     local t = type(obj)
     if t ~= "table" and t ~= "userdata" then return false end
-    local ok_fn, fn = pcall(function() return obj[name] end)
-    if not ok_fn or type(fn) ~= "function" then return false end
-    local ok, r1, r2, r3, r4 = pcall(fn, obj, ...)
-    if not ok then return false end
+    local ok, called, r1, r2, r3, r4 = pcall(invoke_method, obj, name, ...)
+    if not ok or not called then return false end
     return true, r1, r2, r3, r4
 end
 
@@ -160,10 +165,12 @@ local function snapshot_slot(slot_data)
     }
 end
 
+local function player_unit_now()
+    return managers.player and managers.player:player_unit()
+end
+
 local function get_player_unit()
-    local ok, player_unit = pcall(function()
-        return managers.player and managers.player:player_unit()
-    end)
+    local ok, player_unit = pcall(player_unit_now)
     if not ok or not player_unit then return nil end
     if not check_alive(player_unit) then return nil end
     return player_unit
@@ -176,10 +183,12 @@ local function get_inventory(player_unit)
     return inventory
 end
 
+local function player_state_now()
+    return managers.player and managers.player:current_state()
+end
+
 local function get_current_state()
-    local ok, state = pcall(function()
-        return managers.player and managers.player:current_state()
-    end)
+    local ok, state = pcall(player_state_now)
     if not ok or not state then return nil end
     if type(state) == "table" then
         return state.name
@@ -576,7 +585,7 @@ function weapons:_apply()
     local _, w = safe_method(self._root, "w")
     local _, h = safe_method(self._root, "h")
     if not near(x, g.x) or not near(y, g.y) or not near(w, g.w) or not near(h, g.h) then
-        pcall(function() self._root:set_shape(g.x, g.y, g.w, g.h) end)
+        safe_method(self._root, "set_shape", g.x, g.y, g.w, g.h)
     end
     local snap=self._current_snapshot
     if not snap or not snap.slots or not self._cards then self._layout_cache=nil;return end
@@ -625,10 +634,21 @@ function weapons:_apply()
     if start and rt._residual_record then rt:_residual_record("counter_layout",start) end
 end
 
+local function sync_visibility(root, valid)
+    if root:visible() ~= valid then root:set_visible(valid) end
+end
+
+local function separator_matches(self, lc)
+    local p=self._separator
+    return check_alive(p) and p:visible() and near(p:x(),self._separator_x)
+        and near(p:y(),12*lc.e) and near(p:w(),lc.e) and near(p:h(),lc.h-22*lc.e)
+        and separator_white(p) and separator_alpha(p)
+end
+
 function weapons:_render()
     local snap = weapons._current_snapshot
     if not self._layout_cache or not snap or not snap.slots then
-        if self._root and check_alive(self._root) then pcall(function() self._root:set_visible(false) end) end
+        if self._root and check_alive(self._root) then safe_method(self._root, "set_visible", false) end
         return
     end
     if not self._cards then return end
@@ -639,7 +659,7 @@ function weapons:_render()
     end
     local valid = self:verify()
     if self._root and check_alive(self._root) then
-        pcall(function() if self._root:visible() ~= valid then self._root:set_visible(valid) end end)
+        pcall(sync_visibility, self._root, valid)
     end
 end
 
@@ -655,12 +675,7 @@ function weapons:verify()
     local ok_h, ah = safe_method(self._root, "h")
     if not ok_x or not ok_y or not ok_w or not ok_h then return false end
     if not near(ax, lc.x) or not near(ay, lc.y) or not near(aw, lc.w) or not near(ah, lc.h) then return false end
-    local sep_ok,sep_valid=pcall(function()
-        local p=self._separator
-        return check_alive(p) and p:visible() and near(p:x(),self._separator_x)
-            and near(p:y(),12*lc.e) and near(p:w(),lc.e) and near(p:h(),lc.h-22*lc.e)
-            and separator_white(p) and separator_alpha(p)
-    end)
+    local sep_ok, sep_valid = pcall(separator_matches, self, lc)
     if not sep_ok or not sep_valid then return false end
     if not self._cards or #self._cards ~= 2 then return false end
     for i = 1, 2 do
@@ -726,12 +741,20 @@ function weapons:update(manager, t, dt)
     -- quality split approved 2026-11-10: main block ran, not a throttle return.
     self._update_ran_now = true
     if type(t) ~= "number" or t ~= t then return end
+    local rt = kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    local measure = probe and probe.active and not probe.done and probe.mode == nil
+        and type(rt._residual_stamp) == "function" and type(rt._residual_record) == "function"
     if self._last_poll == nil or t < self._last_poll or t - self._last_poll >= 0.5 then
         self._last_poll = t
+        local start = measure and rt:_residual_stamp()
         self:refresh(manager or self._manager)
+        if start then rt:_residual_record("weapon_poll", start) end
     end
     if self._root and check_alive(self._root) and self._parent and check_alive(self._parent) then
         self:_apply()
+        local start = measure and rt:_residual_stamp()
         self:_render()
+        if start then rt:_residual_record("weapon_render", start) end
     end
 end

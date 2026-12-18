@@ -3306,7 +3306,15 @@ end
 -- All required lookups fail closed together. Recheck every name and parent on
 -- every pass, without allocating a protected closure for each Diesel call.
 local function belongs(child, parent)
-    return child and a_panel_alive(child) and child:parent() == parent
+    if not child then return false end
+    -- Both callers (target resolution and VIP coverage) run under pcall.
+    -- An unreadable handle must reject the entire native replacement.
+    if type(alive) == "function" then
+        if alive(child) ~= true then return false end
+    elseif not a_panel_alive(child) then
+        return false
+    end
+    return child:parent() == parent
 end
 
 local function frame_leaves(box, held)
@@ -3648,6 +3656,12 @@ function A:_release_native()
     return true
 end
 
+-- Only the owned panel. A failed getter must not prevent a fallback hide.
+local function sync_root_visibility(panel, wanted)
+    local ok, visible = a_read_method(panel, "visible")
+    if not ok or visible ~= wanted then a_safe_call(panel, "set_visible", wanted) end
+end
+
 function A:_sync_native_visibility(t)
     local should_fallback = false
     if self._state.presenting ~= true then
@@ -3670,12 +3684,12 @@ function A:_sync_native_visibility(t)
         end
         self:_hide_outgoing()
         if self._root_panel and a_panel_alive(self._root_panel) then
-            a_safe_call(self._root_panel, "set_visible", false)
+            sync_root_visibility(self._root_panel, false)
         end
         return false
     end
 
-    a_safe_call(self._root_panel, "set_visible", true)
+    sync_root_visibility(self._root_panel, true)
 
     if not self:_verify_render_frame(t, false) then
         self:_handle_render_failure()

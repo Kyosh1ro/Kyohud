@@ -76,6 +76,8 @@
   "ky_tab_kills": "Éliminations",
   "ky_tab_specials": "Spéciaux",
   "ky_tab_weapons": "Armes",
+  "ky_tab_pagers": "Bipeurs",
+  "ky_tab_converts": "Convertis",
 
   "ky_opt_enable_equipment_desc": "Ajoute les déployables, câbles, charges du lançable ou de la capacité et les durées observées du joueur local. Nécessite la base HUD. Équipements spéciaux et sac porté restent natifs. Désactivé par défaut ; aucun masquage natif.",
   "ky_hud_equipment_deployable": "ÉQUIPEMENT",

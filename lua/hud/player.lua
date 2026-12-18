@@ -533,7 +533,34 @@ local function verify_downs_text_fit(self, dl)
         and w<=dl.downs_text.w+.5 and h<=dl.downs_text.h+.5
 end
 
+-- Called only inside a protected reader. Match safe_call's method contract.
+local function live_scalar(obj, key)
+    local method = obj[key]
+    if type(method) ~= "function" then return nil end
+    return (method(obj))
+end
+
+-- Keep the per-axis exception diagnostics when tracing. Otherwise the four
+-- consecutive reads can share one protected call, not a geometry snapshot.
+local function live_geometry(prim)
+    local x = live_scalar(prim, "x")
+    if not is_finite(x) then return end
+    local y = live_scalar(prim, "y")
+    if not is_finite(y) then return end
+    local w = live_scalar(prim, "w")
+    if not is_finite(w) then return end
+    local h = live_scalar(prim, "h")
+    if is_finite(h) then return x, y, w, h end
+end
+
 local function chk_geom(prim, desired)
+    local rt = kyohud.hud.runtime
+    if not rt or not rt._maniac_diag_active then
+        local ok, x, y, w, h = pcall(live_geometry, prim)
+        return ok and x ~= nil and math.abs(x - desired.x) <= 0.5
+            and math.abs(y - desired.y) <= 0.5 and math.abs(w - desired.w) <= 0.5
+            and math.abs(h - desired.h) <= 0.5
+    end
     local s1, ax = safe_call(prim, "x")
     if s1 ~= CALL_OK or not is_finite(ax) then maniac_diag("full", "geometry_getter", "x", desired.x, ax); return false end
     local s2, ay = safe_call(prim, "y")
@@ -879,6 +906,15 @@ function P:verify_perk(kind)
     return true
 end
 
+local function stats_multiplier()
+    local gui = tweak_data and tweak_data.gui
+    return gui and gui.stats_present_multiplier
+end
+
+local function local_player_unit()
+    return managers.player:player_unit()
+end
+
 function P:_capture_and_render(mgr, checked_gauge)
     local actors = kyohud.hud.actors
     if not actors or type(actors.refresh) ~= "function" then return end
@@ -888,32 +924,22 @@ function P:_capture_and_render(mgr, checked_gauge)
         slot = HUDManager.PLAYER_PANEL
     end
     if not slot then return end
+    local rt = kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    local start = probe and probe.active and not probe.done and not probe.mode and rt:_residual_stamp()
     actors:refresh(mgr or self._manager)
     local snapshot = actors:get_actor(slot)
-    local mult = nil
-    local ok_td, td = pcall(function() return tweak_data end)
-    if ok_td and td then
-        local ok_gui, gui = pcall(function() return td.gui end)
-        if ok_gui and gui then
-            local ok_mult, m = pcall(function() return gui.stats_present_multiplier end)
-            if ok_mult and is_finite(m) then
-                mult = m
-            end
-        end
-    end
+    if start then rt:_residual_record("player_actor", start) end
+    local ok, mult = pcall(stats_multiplier)
+    if not ok or not is_finite(mult) then mult = nil end
     self:render(snapshot, mult, checked_gauge)
-    local rt = kyohud.hud.runtime
-    local unit = nil
-    local damage = nil
-    local unit_ok, live_unit = pcall(function()
-        return managers.player:player_unit()
-    end)
+    -- Re-read both live identities after rendering; never use the actor snapshot as proof.
+    local unit, damage
+    local unit_ok, live_unit = pcall(local_player_unit)
     if unit_ok and live_unit then
         unit = live_unit
-        local cd_ok, live_damage = pcall(function()
-            return live_unit:character_damage()
-        end)
-        if cd_ok then damage = live_damage end
+        local status, live_damage = safe_call(live_unit, "character_damage")
+        if status == CALL_OK then damage = live_damage end
     end
     local health = snapshot and snapshot.health or nil
     local armor = snapshot and snapshot.armor or nil

@@ -1546,10 +1546,10 @@ install_crew_color(HUDTeammate)
 -- stays the deck sync's decision: keeping a held leaf at 0 never exposes or
 -- hides anything that sync did not already settle.
 local CREW_DECK_DELAYED = {
-    radial_delayed_damage_armor = true, radial_delayed_damage_health = true,
+    radial_delayed_damage_armor = "armor", radial_delayed_damage_health = "health",
 }
 local CREW_DECK_DIRTY_MAX = 32
-local crew_deck_dirty, crew_deck_dirty_n = {}, 0
+local crew_deck_dirty, crew_deck_channels, crew_deck_dirty_n = {}, {}, 0
 
 local function crew_deck_check_chain(entry, radial, parent, name, leaf)
     local entry_panel, player = entry._panel, entry._player_panel
@@ -1722,9 +1722,10 @@ local function crew_deck_write(entry, radial, parent, name, leaf, method, fn, ..
     local settings = kyohud.settings
     if not settings or settings.enable_crew ~= true then return fn(leaf, ...) end
     if method == "set_alpha" and crew_deck_defer_alpha(entry, radial, leaf, (...)) then return end
-    if crew_deck_dirty_n < CREW_DECK_DIRTY_MAX then
+    if method ~= "set_visible" and crew_deck_dirty_n < CREW_DECK_DIRTY_MAX then
         crew_deck_dirty_n = crew_deck_dirty_n + 1
         crew_deck_dirty[crew_deck_dirty_n] = leaf
+        crew_deck_channels[crew_deck_dirty_n] = name == "radial_custom" and "custom" or CREW_DECK_DELAYED[name]
     end
     if method ~= "set_color" and method ~= "set_alpha" then return fn(leaf, ...) end
     local state, rt = crew_deck_state(entry, radial, leaf)
@@ -1745,26 +1746,42 @@ local function crew_deck_write(entry, radial, parent, name, leaf, method, fn, ..
     return fn(leaf, ...)
 end
 
--- End of one native batch (a relay body or one animation resume). A leaf the
--- native just left visible and unmasked is not held yet: run the ordinary deck
--- sync now, before control returns to the renderer, so it renders, certifies
--- and leases (or fails closed) exactly as on a presented frame. A batch whose
--- leaves all stayed masked costs two reads per written leaf.
+-- Custom and debt setters can change a hidden-by-lease ratio or end it
+-- without exposing a single leaf. Compare with the last displayed scalar;
+-- this is a dirty signal only, never a substitute for live certification.
+local function red_channel(c) return c.r end
 local function crew_deck_after_batch(entry, radial)
     local n = crew_deck_dirty_n
     if n == 0 then return end
     crew_deck_dirty_n = 0
-    local exposed = false
+    local rt = runtime()
+    local decks = rt and rt._crew_perkdeck
+    local binding = decks and decks[entry._id]
+    local data = binding and binding.radial == radial and binding.data
+    local changed = false
     for i = 1, n do
-        local leaf = crew_deck_dirty[i]
-        crew_deck_dirty[i] = nil
-        if not exposed and read(leaf, "visible") == true then
-            local alpha = read(leaf, "alpha")
-            if not finite(alpha) or alpha > 0 then exposed = true end
+        local leaf, channel = crew_deck_dirty[i], crew_deck_channels[i]
+        crew_deck_dirty[i], crew_deck_channels[i] = nil, nil
+        if not changed then
+            local shown = read(leaf, "visible") == true
+            if shown then
+                local alpha = read(leaf, "alpha")
+                changed = not finite(alpha) or alpha > 0
+            end
+            if not changed and channel and data then
+                local old = channel == "custom" and data.dodge and data.dodge.ratio
+                    or data.delayed and data.delayed[channel]
+                if old then
+                    if not shown then changed = true
+                    else
+                        local ok, r = pcall(red_channel, read(leaf, "color"))
+                        changed = not ok or r ~= old
+                    end
+                end
+            end
         end
     end
-    if not exposed then return end
-    local rt = runtime()
+    if not changed then return end
     local pos, token = crew_color_position(rt, entry)
     if not pos or token == nil or type(rt._sync_crew_perkdeck) ~= "function" then return end
     pcall(rt._sync_crew_perkdeck, rt, rt._manager, nil)

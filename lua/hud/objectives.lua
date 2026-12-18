@@ -42,9 +42,10 @@ O._sync_in_progress = O._sync_in_progress or false
 
 local function copy_sub_objectives(src)
     if type(src) ~= "table" then return nil end
-    local out = {}
+    local out
     for _, sub in pairs(src) do
         if type(sub) == "table" and sub.id then
+            out = out or {}
             out[sub.id] = {
                 id = sub.id,
                 text = sub.text,
@@ -52,7 +53,6 @@ local function copy_sub_objectives(src)
             }
         end
     end
-    if next(out) == nil then return nil end
     return out
 end
 
@@ -75,168 +75,120 @@ local function copy_objective_scalar(objective)
     }
 end
 
+local function objective_manager() return managers.objectives end
+local function active_registry(manager) return manager:get_active_objectives() end
+local function current_id() return managers.hud._hud_objectives._active_objective_id end
+
+local function append_objective(manager, registry, id, pending)
+    local scalar = copy_objective_scalar(registry[id])
+    if not scalar then return end
+    if pending == nil then
+        local delayed = manager._delayed_presentation
+        local params = delayed and delayed.activate_params
+        pending = params and params.id == id or false
+    end
+    scalar.pending = pending
+    O._active[#O._active + 1] = scalar
+    O._by_id[id] = #O._active
+end
+
 function O:snapshot(manager)
     if type(manager) ~= "table" then return false end
 
-    local ok, registry = pcall(function() return manager:get_active_objectives() end)
+    local ok, registry = pcall(active_registry, manager)
     if not ok or type(registry) ~= "table" then return false end
 
-    local ids = {}
-    for id in pairs(registry) do
-        ids[#ids + 1] = id
-    end
-
-    local active_id = nil
-    if managers and managers.hud and managers.hud._hud_objectives then
-        active_id = managers.hud._hud_objectives._active_objective_id
-    end
-
-    if O._snapshot_manager ~= manager then
+    local changed = O._snapshot_manager ~= manager
+    local previous = O._active
+    if changed then
         O:_cancel_all_completion_animations()
         O._snapshot_manager = manager
-        O._active = {}
-        O._by_id = {}
+    end
+    O._active, O._by_id = {}, {}
+    if changed then
         O:_clear_completion_history()
-
-        table.sort(ids)
-
-        if active_id then
-            for i, id in ipairs(ids) do
-                if id == active_id then
-                    table.remove(ids, i)
-                    ids[#ids + 1] = active_id
-                    break
-                end
-            end
-        end
-
-        for _, id in ipairs(ids) do
-            local scalar = copy_objective_scalar(registry[id])
-            if scalar then
-                local pending = false
-                if manager._delayed_presentation and manager._delayed_presentation.activate_params
-                    and manager._delayed_presentation.activate_params.id == id then
-                    pending = true
-                end
-                scalar.pending = pending
-                O._active[#O._active + 1] = scalar
-                O._by_id[id] = #O._active
-            end
-        end
     else
-        local old_pending = {}
-        local known = {}
-        local retained_ids = {}
-        for _, entry in ipairs(O._active) do
-            old_pending[entry.id] = entry.pending
-            if registry[entry.id] then
-                retained_ids[#retained_ids + 1] = entry.id
-                known[entry.id] = true
-            end
+        -- Rebuild scalars in presentation order. The fresh index also tells
+        -- us which entries survived; no separate retained/pending maps.
+        for _, entry in ipairs(previous) do
+            if registry[entry.id] then append_objective(manager, registry, entry.id, entry.pending) end
         end
-
-        local new_ids = {}
-        for _, id in ipairs(ids) do
-            if not known[id] then
-                new_ids[#new_ids + 1] = id
-            end
-        end
-        table.sort(new_ids)
-
-        if active_id then
-            for i, id in ipairs(new_ids) do
-                if id == active_id then
-                    table.remove(new_ids, i)
-                    new_ids[#new_ids + 1] = active_id
-                    break
-                end
-            end
-        end
-
-        O._active = {}
-        O._by_id = {}
-
-        local build = function(id)
-            local scalar = copy_objective_scalar(registry[id])
-            if not scalar then return end
-            local p = old_pending[id]
-            if p == nil then
-                p = false
-                if manager._delayed_presentation and manager._delayed_presentation.activate_params
-                    and manager._delayed_presentation.activate_params.id == id then
-                    p = true
-                end
-            end
-            scalar.pending = p
-            O._active[#O._active + 1] = scalar
-            O._by_id[id] = #O._active
-        end
-
-        for _, id in ipairs(retained_ids) do
-            build(id)
-        end
-        for _, id in ipairs(new_ids) do
-            build(id)
-        end
-        self:_cancel_orphan_successor_slots()
     end
 
+    local added
+    for id in pairs(registry) do
+        if not O._by_id[id] then
+            added = added or {}
+            added[#added + 1] = id
+        end
+    end
+    if added then
+        if #added > 1 then table.sort(added) end
+        local native = managers and managers.hud and managers.hud._hud_objectives
+        local active_id = native and native._active_objective_id
+        local last
+        for _, id in ipairs(added) do
+            if id == active_id then last = id else append_objective(manager, registry, id) end
+        end
+        if last then append_objective(manager, registry, last) end
+    end
+    if not changed then self:_cancel_orphan_successor_slots() end
     return true
 end
 
-function O:select_visible(limit)
-    local ok, result = pcall(function()
-        local n = limit
-        if n == nil then
-            n = kyohud.settings and kyohud.settings.objectives_visible_limit
-        end
-        if n == nil then n = 1 end
-        if type(n) ~= "number" then return nil end
-        if n ~= n then return nil end
-        if n == math.huge or n == -math.huge then return nil end
-        if math.floor(n) ~= n then return nil end
-        n = math.floor(n)
-        if n < 1 then n = 1 end
-        if n > 3 then n = 3 end
+local function select_visible(limit)
+    local n = limit
+    if n == nil then
+        n = kyohud.settings and kyohud.settings.objectives_visible_limit
+    end
+    if n == nil then n = 1 end
+    if type(n) ~= "number" then return nil end
+    if n ~= n then return nil end
+    if n == math.huge or n == -math.huge then return nil end
+    if math.floor(n) ~= n then return nil end
+    n = math.floor(n)
+    if n < 1 then n = 1 end
+    if n > 3 then n = 3 end
 
-        local native_current_id = nil
-        local native_instance_exists = false
-        if managers and managers.hud and managers.hud._hud_objectives then
-            native_instance_exists = true
-            local ok_aid, aid = pcall(function()
-                return managers.hud._hud_objectives._active_objective_id
-            end)
-            if ok_aid and aid ~= nil then
-                native_current_id = aid
-            end
+    local native_current_id = nil
+    local native_instance_exists = false
+    if managers and managers.hud and managers.hud._hud_objectives then
+        native_instance_exists = true
+        local ok_aid, aid = pcall(current_id)
+        if ok_aid and aid ~= nil then
+            native_current_id = aid
         end
+    end
 
-        local chosen_id = nil
-        if native_instance_exists then
-            if native_current_id and O._by_id[native_current_id] then
-                chosen_id = native_current_id
-            end
+    local chosen_id = nil
+    if native_instance_exists then
+        if native_current_id and O._by_id[native_current_id] then
+            chosen_id = native_current_id
+        end
+    else
+        if O._last_hud_presented_id and O._by_id[O._last_hud_presented_id] then
+            chosen_id = O._last_hud_presented_id
         else
-            if O._last_hud_presented_id and O._by_id[O._last_hud_presented_id] then
-                chosen_id = O._last_hud_presented_id
-            else
-                for i = #O._active, 1, -1 do
-                    local entry = O._active[i]
-                    if not entry.pending then
-                        chosen_id = entry.id
-                        break
-                    end
+            for i = #O._active, 1, -1 do
+                local entry = O._active[i]
+                if not entry.pending then
+                    chosen_id = entry.id
+                    break
                 end
             end
         end
+    end
 
-        if not chosen_id then return {} end
+    if not chosen_id then return {} end
 
-        local idx = O._by_id[chosen_id]
-        if not idx or not O._active[idx] then return {} end
-        local entry = O._active[idx]
-        return {entry}
-    end)
+    local idx = O._by_id[chosen_id]
+    if not idx or not O._active[idx] then return {} end
+    local entry = O._active[idx]
+    return {entry}
+end
+
+function O:select_visible(limit)
+    local ok, result = pcall(select_visible, limit)
 
     if not ok then return nil end
     return result
@@ -293,14 +245,17 @@ local function mount_panel_alive(p)
     return p ~= nil
 end
 
+local function mount_invoke(obj, method_name, ...)
+    local method = obj[method_name]
+    if type(method) ~= "function" then return MOUNT_CALL_MISSING, nil end
+    return MOUNT_CALL_OK, (method(obj, ...))
+end
+
 local function mount_safe_call(obj, method_name, ...)
     if obj == nil then return MOUNT_CALL_MISSING, nil end
-    local ok_get, method_or_err = pcall(function() return obj[method_name] end)
-    if not ok_get then return MOUNT_CALL_ERROR, nil end
-    if type(method_or_err) ~= "function" then return MOUNT_CALL_MISSING, nil end
-    local ok_call, result = pcall(method_or_err, obj, ...)
-    if not ok_call then return MOUNT_CALL_ERROR, nil end
-    return MOUNT_CALL_OK, result
+    local ok, status, result = pcall(mount_invoke, obj, method_name, ...)
+    if not ok then return MOUNT_CALL_ERROR, nil end
+    return status, result
 end
 
 local function mount_is_finite(v)
@@ -1935,6 +1890,26 @@ function O:_sync_decorations()
     end
 end
 
+local DECORATION_KEYS = {"bg", "marker"}
+local function verify_slot_decoration(self, g, slot, i)
+    local visible = slot.text:visible() and slot.text:text() ~= ""
+    local a = slot.text:alpha()
+    local completion = i <= MAX_SLOTS and self._slot_completion[i]
+    local active = completion and completion.active
+    if not o_color_matches_ref(slot.text:color(), active and HUD_ACCENT_COLOR or HUD_DEFAULT_COLOR) then return false end
+    if not o_color_matches_ref(slot.amount:color(), active and HUD_ACCENT_COLOR or HUD_AMOUNT_COLOR) then return false end
+    for _, key in ipairs(DECORATION_KEYS) do
+        local p = slot[key]
+        if not mount_panel_alive(p) or p:visible() ~= visible then return false end
+        local x,y,w,h = o_decoration_shape(g,slot,key)
+        if x == nil then return false end
+        if not o_shape_matches(p:x(),p:y(),p:w(),p:h(),x,y,w,h,0.5) then return false end
+        if math.abs(p:alpha()-a*(key == "bg" and 0.72 or 1)) > 0.01 then return false end
+        if not o_color_matches_ref(p:color(),o_decoration_color(key)) then return false end
+    end
+    return true
+end
+
 function O:_verify_decorations()
     local g = self._layout_cache
     if not g or not mount_panel_alive(self._content_panel) then return false end
@@ -1943,24 +1918,7 @@ function O:_verify_decorations()
     for i = 1, MAX_SLOTS+1 do
         local slot = i <= MAX_SLOTS and self._slot_prims[i] or self._coordinated_slide_extra
         if slot then
-            local valid,result = pcall(function()
-                local visible = slot.text:visible() and slot.text:text() ~= ""
-                local a = slot.text:alpha()
-                local completion = i <= MAX_SLOTS and self._slot_completion[i]
-                local active = completion and completion.active
-                if not o_color_matches_ref(slot.text:color(), active and HUD_ACCENT_COLOR or HUD_DEFAULT_COLOR) then return false end
-                if not o_color_matches_ref(slot.amount:color(), active and HUD_ACCENT_COLOR or HUD_AMOUNT_COLOR) then return false end
-                for _, key in ipairs({"bg","marker"}) do
-                    local p = slot[key]
-                    if not mount_panel_alive(p) or p:visible() ~= visible then return false end
-                    local x,y,w,h = o_decoration_shape(g,slot,key)
-                    if x == nil then return false end
-                    if not o_shape_matches(p:x(),p:y(),p:w(),p:h(),x,y,w,h,0.5) then return false end
-                    if math.abs(p:alpha()-a*(key == "bg" and 0.72 or 1)) > 0.01 then return false end
-                    if not o_color_matches_ref(p:color(),o_decoration_color(key)) then return false end
-                end
-                return true
-            end)
+            local valid,result = pcall(verify_slot_decoration, self, g, slot, i)
             if not valid or not result then return false end
         elseif i <= MAX_SLOTS then return false end
     end
@@ -2345,7 +2303,12 @@ function O:_update_layout()
     end
 end
 
-function O:_verify_render()
+local function read_slot_property(slot, field, method)
+    local prim = slot[field]
+    return (prim[method](prim))
+end
+
+local function verify_objective_render(self)
     if not self._layout_cache then return false end
     if not self._root_panel or not mount_panel_alive(self._root_panel) then return false end
     local geom = self._layout_cache
@@ -2380,7 +2343,7 @@ function O:_verify_render()
         return false
     end
 
-    local ok_vis, vis = pcall(function() return self._root_panel:visible() end)
+    local ok_vis, vis = pcall(read_slot_property, self, "_root_panel", "visible")
     if not ok_vis or type(vis) ~= "boolean" then
         return false
     end
@@ -2388,8 +2351,9 @@ function O:_verify_render()
         return false
     end
 
-    local entries = O:select_visible()
-    if not entries then entries = {} end
+    -- One projection per proof, never retained across updates or callbacks.
+    local displayed, history_slots
+    local fit_sig = o_layout_fit_sig(geom)
     for i = 1, MAX_SLOTS do
         local slot = self._slot_prims[i]
         if not slot then return false end
@@ -2411,16 +2375,16 @@ function O:_verify_render()
             local expected_color = HUD_ACCENT_COLOR
 
             local expected_display = completion.display_text or completion.source_text or ""
-            local ok_t, t = pcall(function() return slot.text:text() end)
+            local ok_t, t = pcall(read_slot_property, slot, "text", "text")
             if not ok_t or type(t) ~= "string" then return false end
             if t ~= expected_display then return false end
-            local ok_v, v = pcall(function() return slot.text:visible() end)
+            local ok_v, v = pcall(read_slot_property, slot, "text", "visible")
             if not ok_v or type(v) ~= "boolean" then return false end
             if v ~= true then return false end
-            local ok_fs, fs = pcall(function() return slot.text:font_size() end)
+            local ok_fs, fs = pcall(read_slot_property, slot, "text", "font_size")
             if not ok_fs or not (mount_is_finite(fs) and fs > 0) then return false end
             if math.abs(fs - geom.font_size) > 0.5 then return false end
-            local ok_c, c = pcall(function() return slot.text:color() end)
+            local ok_c, c = pcall(read_slot_property, slot, "text", "color")
             if not ok_c or not o_color_matches_ref(c, expected_color) then return false end
             local text_w = geom.text_w
             local expected_text_y = completion.title_y_base
@@ -2445,22 +2409,22 @@ function O:_verify_render()
             elseif not p1 then
                 expected_t_alpha = expected_pulse * (1.0 - eased_exit)
             end
-            local ok_ta, ta = pcall(function() return slot.text:alpha() end)
+            local ok_ta, ta = pcall(read_slot_property, slot, "text", "alpha")
             if not ok_ta or not mount_is_finite(ta) then return false end
             if math.abs(ta - expected_t_alpha) > 0.05 then return false end
 
             local expected_amount = completion.amount_text or ""
-            local ok_at, at = pcall(function() return slot.amount:text() end)
+            local ok_at, at = pcall(read_slot_property, slot, "amount", "text")
             if not ok_at or type(at) ~= "string" then return false end
             if at ~= expected_amount then return false end
-            local ok_av, av = pcall(function() return slot.amount:visible() end)
+            local ok_av, av = pcall(read_slot_property, slot, "amount", "visible")
             if not ok_av or type(av) ~= "boolean" then return false end
             local expected_amt_vis = expected_amount ~= ""
             if av ~= expected_amt_vis then return false end
-            local ok_afs, afs = pcall(function() return slot.amount:font_size() end)
+            local ok_afs, afs = pcall(read_slot_property, slot, "amount", "font_size")
             if not ok_afs or not (mount_is_finite(afs) and afs > 0) then return false end
             if math.abs(afs - geom.amount_font_size) > 0.5 then return false end
-            local ok_ac, ac = pcall(function() return slot.amount:color() end)
+            local ok_ac, ac = pcall(read_slot_property, slot, "amount", "color")
             if not ok_ac or not o_color_matches_ref(ac, expected_color) then return false end
             local amount_w = geom.amount_w
             local expected_amt_y = completion.amount_y_base
@@ -2486,15 +2450,15 @@ function O:_verify_render()
             elseif not p1 then
                 expected_a_alpha = expected_pulse * COMPLETION_AMOUNT_DIM * (1.0 - eased_exit)
             end
-            local ok_aa, aa = pcall(function() return slot.amount:alpha() end)
+            local ok_aa, aa = pcall(read_slot_property, slot, "amount", "alpha")
             if not ok_aa or not mount_is_finite(aa) then return false end
             if math.abs(aa - expected_a_alpha) > 0.05 then return false end
 
             if slot.strike and mount_panel_alive(slot.strike) then
-                local ok_sv, sv = pcall(function() return slot.strike:visible() end)
+                local ok_sv, sv = pcall(read_slot_property, slot, "strike", "visible")
                 if not ok_sv or type(sv) ~= "boolean" then return false end
                 if sv ~= false then return false end
-                local ok_sw, sw = pcall(function() return slot.strike:w() end)
+                local ok_sw, sw = pcall(read_slot_property, slot, "strike", "w")
                 if not ok_sw or not mount_is_finite(sw) then return false end
                 if math.abs(sw) > 1.0 then return false end
             end
@@ -2503,23 +2467,23 @@ function O:_verify_render()
                     local extra = self._coordinated_slide_extra
                     if not extra then return false end
                     if not extra.text or not mount_panel_alive(extra.text) then return false end
-                    local ok_ev, ev = pcall(function() return extra.text:visible() end)
+                    local ok_ev, ev = pcall(read_slot_property, extra, "text", "visible")
                     if not ok_ev or type(ev) ~= "boolean" then return false end
                     if ev ~= true then return false end
-                    local ok_et, et = pcall(function() return extra.text:text() end)
+                    local ok_et, et = pcall(read_slot_property, extra, "text", "text")
                     if not ok_et or type(et) ~= "string" then return false end
                     local expected_extra_text = completion.successor_pending_entry and (completion.successor_pending_entry.text or "") or ""
-                    if extra._fit_source == expected_extra_text and extra._fit_sig == o_layout_fit_sig(geom) then
+                    if extra._fit_source == expected_extra_text and extra._fit_sig == fit_sig then
                         expected_extra_text = extra._fit_display or expected_extra_text
                     end
                     if et ~= expected_extra_text then return false end
-                    local ok_efs, efs = pcall(function() return extra.text:font_size() end)
+                    local ok_efs, efs = pcall(read_slot_property, extra, "text", "font_size")
                     if not ok_efs or not (mount_is_finite(efs) and efs > 0) then return false end
                     if math.abs(efs - geom.font_size) > 0.5 then return false end
-                    local ok_ea, ea = pcall(function() return extra.text:alpha() end)
+                    local ok_ea, ea = pcall(read_slot_property, extra, "text", "alpha")
                     if not ok_ea or not mount_is_finite(ea) then return false end
                     if math.abs(ea - eased_exit) > 0.05 then return false end
-                    local ok_ey, ey = pcall(function() return extra.text:y() end)
+                    local ok_ey, ey = pcall(read_slot_property, extra, "text", "y")
                     if not ok_ey or not mount_is_finite(ey) then return false end
                     local expected_extra_y = -geom.row_h + (0 - (-geom.row_h)) * eased_exit
                     if math.abs(ey - expected_extra_y) > 0.5 then return false end
@@ -2534,19 +2498,19 @@ function O:_verify_render()
                     if emw > text_w + 1.0 then return false end
                     if emh > geom.row_h + 1.0 then return false end
                     if not extra.amount or not mount_panel_alive(extra.amount) then return false end
-                    local ok_eav, eav = pcall(function() return extra.amount:visible() end)
+                    local ok_eav, eav = pcall(read_slot_property, extra, "amount", "visible")
                     if not ok_eav or type(eav) ~= "boolean" then return false end
                     local expected_amt = completion.successor_pending_entry and mount_format_amount(completion.successor_pending_entry) or ""
                     local should_show = expected_amt ~= ""
                     if eav ~= should_show then return false end
-                    local ok_eat, eat = pcall(function() return extra.amount:text() end)
+                    local ok_eat, eat = pcall(read_slot_property, extra, "amount", "text")
                     if not ok_eat or type(eat) ~= "string" then return false end
                     if eat ~= expected_amt then return false end
-                    local ok_eafs, eafs = pcall(function() return extra.amount:font_size() end)
+                    local ok_eafs, eafs = pcall(read_slot_property, extra, "amount", "font_size")
                     if not ok_eafs or not (mount_is_finite(eafs) and eafs > 0) then return false end
                     if math.abs(eafs - geom.amount_font_size) > 0.5 then return false end
                     if should_show then
-                        local ok_eaa, eaa = pcall(function() return extra.amount:alpha() end)
+                        local ok_eaa, eaa = pcall(read_slot_property, extra, "amount", "alpha")
                         if not ok_eaa or not mount_is_finite(eaa) then return false end
                         if math.abs(eaa - eased_exit) > 0.05 then return false end
                     end
@@ -2576,16 +2540,16 @@ function O:_verify_render()
                         local snap_row_h = geom.row_h
                         local snap_display = snap_source
                         local snap_fit = self._slot_fit_cache[si]
-                        if snap_fit and snap_fit.source == snap_source and snap_fit.sig == o_layout_fit_sig(geom) then
+                        if snap_fit and snap_fit.source == snap_source and snap_fit.sig == fit_sig then
                             snap_display = snap_fit.display
                         end
-                        local ok_ht, ht = pcall(function() return hist_slot.text:text() end)
+                        local ok_ht, ht = pcall(read_slot_property, hist_slot, "text", "text")
                         if not ok_ht or type(ht) ~= "string" then return false end
                         if ht ~= snap_display then return false end
-                        local ok_hv, hv = pcall(function() return hist_slot.text:visible() end)
+                        local ok_hv, hv = pcall(read_slot_property, hist_slot, "text", "visible")
                         if not ok_hv or type(hv) ~= "boolean" then return false end
                         if hv ~= true then return false end
-                        local ok_hfs, hfs = pcall(function() return hist_slot.text:font_size() end)
+                        local ok_hfs, hfs = pcall(read_slot_property, hist_slot, "text", "font_size")
                         if not ok_hfs or not (mount_is_finite(hfs) and hfs > 0) then return false end
                         if math.abs(hfs - geom.font_size) > 0.5 then return false end
                         local expected_y
@@ -2604,13 +2568,13 @@ function O:_verify_render()
                         if not hmok then return false end
                         if hmw > snap_text_w + 1.0 then return false end
                         if hmh > geom.row_h + 1.0 then return false end
-                        local ok_hc, hc = pcall(function() return hist_slot.text:color() end)
+                        local ok_hc, hc = pcall(read_slot_property, hist_slot, "text", "color")
                         if not ok_hc or not o_color_matches_ref(hc, HUD_DEFAULT_COLOR) then return false end
                         local expected_ha = COMPLETION_HISTORY_ALPHA
                         if is_coordinated and not p1 and is_hist and (si + 1 > _vis_limit) then
                             expected_ha = COMPLETION_HISTORY_ALPHA * (1.0 - eased_exit)
                         end
-                        local ok_ha, ha = pcall(function() return hist_slot.text:alpha() end)
+                        local ok_ha, ha = pcall(read_slot_property, hist_slot, "text", "alpha")
                         if not ok_ha or not mount_is_finite(ha) then return false end
                         if math.abs(ha - expected_ha) > 0.05 then return false end
                         local snap_amt = ""
@@ -2621,14 +2585,14 @@ function O:_verify_render()
                                 snap_amt = math.floor(snap_entry.current_amount or 0) .. "/" .. math.floor(snap_entry.amount)
                             end
                         end
-                        local ok_hat, hat = pcall(function() return hist_slot.amount:text() end)
+                        local ok_hat, hat = pcall(read_slot_property, hist_slot, "amount", "text")
                         if not ok_hat or type(hat) ~= "string" then return false end
                         if hat ~= snap_amt then return false end
                         local snap_amt_show = snap_amt ~= ""
-                        local ok_hav, hav = pcall(function() return hist_slot.amount:visible() end)
+                        local ok_hav, hav = pcall(read_slot_property, hist_slot, "amount", "visible")
                         if not ok_hav or type(hav) ~= "boolean" then return false end
                         if hav ~= snap_amt_show then return false end
-                        local ok_hafs, hafs = pcall(function() return hist_slot.amount:font_size() end)
+                        local ok_hafs, hafs = pcall(read_slot_property, hist_slot, "amount", "font_size")
                         if not ok_hafs or not (mount_is_finite(hafs) and hafs > 0) then return false end
                         if math.abs(hafs - geom.amount_font_size) > 0.5 then return false end
                         local snap_amount_w = geom.amount_w
@@ -2643,7 +2607,7 @@ function O:_verify_render()
                         if not hamok then return false end
                         if hamw > snap_amount_w + 1.0 then return false end
                         if hamh > geom.row_h + 1.0 then return false end
-                        local ok_haa, haa = pcall(function() return hist_slot.amount:alpha() end)
+                        local ok_haa, haa = pcall(read_slot_property, hist_slot, "amount", "alpha")
                         if not ok_haa or not mount_is_finite(haa) then return false end
                         local expected_a_ha = COMPLETION_HISTORY_ALPHA
                         if is_coordinated and not p1 and is_hist and (si + 1 > _vis_limit) then
@@ -2662,13 +2626,13 @@ function O:_verify_render()
             local expected_y_offset = COMPLETION_RISE * (1.0 - eased)
             local expected_display = completion.successor_display or completion.successor_text or ""
             local text_w = geom.text_w
-            local ok_t, t = pcall(function() return slot.text:text() end)
+            local ok_t, t = pcall(read_slot_property, slot, "text", "text")
             if not ok_t or type(t) ~= "string" then return false end
             if t ~= expected_display then return false end
-            local ok_v, v = pcall(function() return slot.text:visible() end)
+            local ok_v, v = pcall(read_slot_property, slot, "text", "visible")
             if not ok_v or type(v) ~= "boolean" then return false end
             if v ~= true then return false end
-            local ok_fs, fs = pcall(function() return slot.text:font_size() end)
+            local ok_fs, fs = pcall(read_slot_property, slot, "text", "font_size")
             if not ok_fs or not (mount_is_finite(fs) and fs > 0) then return false end
             if math.abs(fs - geom.font_size) > 0.5 then return false end
             local expected_text_y = completion.title_y_base + expected_y_offset
@@ -2679,9 +2643,9 @@ function O:_verify_render()
             if math.abs(tw - text_w) > tol then return false end
             if math.abs(th - geom.row_h) > tol then return false end
             local fit = self._slot_fit_cache[i]
-            if fit and fit.source == (completion.successor_text or "") and fit.sig == o_layout_fit_sig(geom) then
-                local ok_w, w = pcall(function() return slot.text:w() end)
-                local ok_h, h = pcall(function() return slot.text:h() end)
+            if fit and fit.source == (completion.successor_text or "") and fit.sig == fit_sig then
+                local ok_w, w = pcall(read_slot_property, slot, "text", "w")
+                local ok_h, h = pcall(read_slot_property, slot, "text", "h")
                 if ok_w and ok_h and mount_is_finite(w) and mount_is_finite(h) then
                     if w > text_w + 1.0 then return false end
                     if h > geom.row_h + 1.0 then return false end
@@ -2691,19 +2655,19 @@ function O:_verify_render()
             if not mok then return false end
             if mw > text_w + 1.0 then return false end
             if mh > geom.row_h + 1.0 then return false end
-            local ok_ta, ta = pcall(function() return slot.text:alpha() end)
+            local ok_ta, ta = pcall(read_slot_property, slot, "text", "alpha")
             if not ok_ta or not mount_is_finite(ta) then return false end
             if math.abs(ta - expected_alpha) > 0.05 then return false end
 
             local expected_amount = completion.successor_amount or ""
-            local ok_at, at = pcall(function() return slot.amount:text() end)
+            local ok_at, at = pcall(read_slot_property, slot, "amount", "text")
             if not ok_at or type(at) ~= "string" then return false end
             if at ~= expected_amount then return false end
-            local ok_av, av = pcall(function() return slot.amount:visible() end)
+            local ok_av, av = pcall(read_slot_property, slot, "amount", "visible")
             if not ok_av or type(av) ~= "boolean" then return false end
             local expected_amt_vis = expected_amount ~= ""
             if av ~= expected_amt_vis then return false end
-            local ok_afs, afs = pcall(function() return slot.amount:font_size() end)
+            local ok_afs, afs = pcall(read_slot_property, slot, "amount", "font_size")
             if not ok_afs or not (mount_is_finite(afs) and afs > 0) then return false end
             if math.abs(afs - geom.amount_font_size) > 0.5 then return false end
             local amount_w = geom.amount_w
@@ -2719,12 +2683,12 @@ function O:_verify_render()
             if not amok then return false end
             if amw > amount_w + 1.0 then return false end
             if amh > geom.row_h + 1.0 then return false end
-            local ok_aa, aa = pcall(function() return slot.amount:alpha() end)
+            local ok_aa, aa = pcall(read_slot_property, slot, "amount", "alpha")
             if not ok_aa or not mount_is_finite(aa) then return false end
             if math.abs(aa - expected_alpha) > 0.05 then return false end
 
             if slot.strike and mount_panel_alive(slot.strike) then
-                local ok_sv, sv = pcall(function() return slot.strike:visible() end)
+                local ok_sv, sv = pcall(read_slot_property, slot, "strike", "visible")
                 if not ok_sv or type(sv) ~= "boolean" then return false end
                 if sv ~= false then return false end
             end
@@ -2733,15 +2697,17 @@ function O:_verify_render()
                 -- Slot is owned by another completion's coordinated slide snapshot;
                 -- fully validated by that completion's active branch above.
             else
-            local displayed, history_slots = self:_compute_displayed_entries()
-            if not displayed then displayed = {} end
-            if not history_slots then history_slots = {} end
+            if not displayed then
+                displayed, history_slots = self:_compute_displayed_entries()
+                if not displayed then displayed = {} end
+                if not history_slots then history_slots = {} end
+            end
             local entry = displayed[i]
             local is_history = history_slots[i] == true
             local source_text = (entry and type(entry.text) == "string") and entry.text or ""
             local fit = self._slot_fit_cache[i]
             local expected_display
-            if fit and fit.source == source_text and fit.sig == o_layout_fit_sig(geom) then
+            if fit and fit.source == source_text and fit.sig == fit_sig then
                 expected_display = fit.display
             else
                 expected_display = source_text
@@ -2752,14 +2718,14 @@ function O:_verify_render()
             end
 
             if slot.text and mount_panel_alive(slot.text) then
-                local ok_t, t = pcall(function() return slot.text:text() end)
+                local ok_t, t = pcall(read_slot_property, slot, "text", "text")
                 if not ok_t or type(t) ~= "string" then return false end
                 if t ~= expected_display then return false end
-                local ok_v, v = pcall(function() return slot.text:visible() end)
+                local ok_v, v = pcall(read_slot_property, slot, "text", "visible")
                 if not ok_v or type(v) ~= "boolean" then return false end
                 local expected_vis = entry ~= nil and source_text ~= ""
                 if v ~= expected_vis then return false end
-                local ok_fs, fs = pcall(function() return slot.text:font_size() end)
+                local ok_fs, fs = pcall(read_slot_property, slot, "text", "font_size")
                 if not ok_fs or not (mount_is_finite(fs) and fs > 0) then return false end
                 if math.abs(fs - geom.font_size) > 0.5 then return false end
                 local text_y = (i - 1) * geom.row_h
@@ -2767,9 +2733,9 @@ function O:_verify_render()
                 local tok, tx, ty, tw, th = o_read_prim_shape(slot.text)
                 if not tok then return false end
                 if not o_shape_matches(tx, ty, tw, th, 0, text_y, text_w, geom.row_h, tol) then return false end
-                if fit and fit.source == source_text and fit.sig == o_layout_fit_sig(geom) then
-                    local ok_w, w = pcall(function() return slot.text:w() end)
-                    local ok_h, h = pcall(function() return slot.text:h() end)
+                if fit and fit.source == source_text and fit.sig == fit_sig then
+                    local ok_w, w = pcall(read_slot_property, slot, "text", "w")
+                    local ok_h, h = pcall(read_slot_property, slot, "text", "h")
                     if ok_w and ok_h and mount_is_finite(w) and mount_is_finite(h) then
                         if w > text_w + 1.0 then return false end
                         if h > geom.row_h + 1.0 then return false end
@@ -2780,20 +2746,20 @@ function O:_verify_render()
                 if mw > text_w + 1.0 then return false end
                 if mh > geom.row_h + 1.0 then return false end
                 local expected_alpha = is_history and COMPLETION_HISTORY_ALPHA or 1.0
-                local ok_ta, ta = pcall(function() return slot.text:alpha() end)
+                local ok_ta, ta = pcall(read_slot_property, slot, "text", "alpha")
                 if not ok_ta or not mount_is_finite(ta) then return false end
                 if math.abs(ta - expected_alpha) > 0.05 then return false end
             end
 
             if slot.amount and mount_panel_alive(slot.amount) then
-                local ok_t, t = pcall(function() return slot.amount:text() end)
+                local ok_t, t = pcall(read_slot_property, slot, "amount", "text")
                 if not ok_t or type(t) ~= "string" then return false end
                 if t ~= expected_amount then return false end
-                local ok_v, v = pcall(function() return slot.amount:visible() end)
+                local ok_v, v = pcall(read_slot_property, slot, "amount", "visible")
                 if not ok_v or type(v) ~= "boolean" then return false end
                 local expected_vis = entry ~= nil and mount_format_amount(entry) ~= nil
                 if v ~= expected_vis then return false end
-                local ok_fs, fs = pcall(function() return slot.amount:font_size() end)
+                local ok_fs, fs = pcall(read_slot_property, slot, "amount", "font_size")
                 if not ok_fs or not (mount_is_finite(fs) and fs > 0) then return false end
                 if math.abs(fs - geom.amount_font_size) > 0.5 then return false end
                 local amount_y = (i - 1) * geom.row_h
@@ -2811,6 +2777,18 @@ function O:_verify_render()
         end
     end
     return true
+end
+
+function O:_verify_render()
+    local rt = kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    if not probe or not probe.active or probe.done or probe.mode then
+        return verify_objective_render(self)
+    end
+    local start = rt:_residual_stamp()
+    local valid = verify_objective_render(self)
+    rt:_residual_record("objective_verify", start)
+    return valid
 end
 
 function O:_resolve_native_leaves()
@@ -3096,7 +3074,7 @@ function O:mount(manager)
     local parent = mount_get_runtime_root()
     if not parent then return end
 
-    local ok_om, om = pcall(function() return managers.objectives end)
+    local ok_om, om = pcall(objective_manager)
     if ok_om and type(om) == "table" then
         self:snapshot(om)
     end
@@ -3252,9 +3230,13 @@ function O:update(manager, t, dt)
         self:_release_native()
         return
     end
-    local ok_om, om = pcall(function() return managers.objectives end)
+    local ok_om, om = pcall(objective_manager)
     if ok_om and type(om) == "table" then
+        local rt = kyohud.hud.runtime
+        local probe = rt and rt._residual_probe
+        local start = probe and probe.active and not probe.done and not probe.mode and rt:_residual_stamp()
         self:snapshot(om)
+        if start then rt:_residual_record("objective_snapshot", start) end
     end
     self:_update_layout()
     self:_ensure_slot_prims()

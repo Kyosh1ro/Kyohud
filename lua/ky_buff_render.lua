@@ -1510,7 +1510,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             -- On garde d'abord l'existence de l'entrée synchronisée.
             local synced = player_manager.get_synced_grenades
                 and player_manager:get_synced_grenades(peer_id)
-            if not (synced and synced.amount ~= nil) then return nil end
+        if not (synced and synced.amount ~= nil and synced.grenade == C.POCKET_ECM_GRENADE_ID) then return nil end
             return player_manager:get_grenade_amount(peer_id)
         end)
         amount = ok and tonumber(amount) or nil
@@ -1530,21 +1530,19 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         if self._debug_preview_active then return end
 
         local deck_entry = KH.EquippedPerkDeckEntry(self)
-        local _, base_specialization_id = KH.CurrentPerkDeckIds()
-        local grenade_ok, grenade_id = pcall(function()
-            return managers.blackmarket and managers.blackmarket:equipped_grenade()
-        end)
-        local hacker_equipped = base_specialization_id == C.HACKER_SPECIALIZATION_ID
-            and grenade_ok and grenade_id == C.POCKET_ECM_GRENADE_ID
-
-        if not hacker_equipped then
+    -- Copycat can equip the same ECM. The live loadout and peer registry
+    -- must agree before borrowing the shared grenade cooldown.
+    local grenade_ok, grenade_id = pcall(function()
+        return managers.blackmarket and managers.blackmarket:equipped_grenade()
+    end)
+    local amount = grenade_ok and grenade_id == C.POCKET_ECM_GRENADE_ID and equipped_pocket_ecm_amount()
+    if not amount then
             deck_entry.value_text = nil
             self:remove_buff(C.POCKET_ECM_COOLDOWN_ID)
             return
         end
 
-        local amount = equipped_pocket_ecm_amount()
-        deck_entry.value_text = amount and ("x" .. tostring(amount)) or nil
+    deck_entry.value_text = "x" .. tostring(amount)
 
         local remaining = pocket_ecm_cooldown_remaining()
         if not self:is_buff_visible(C.POCKET_ECM_COOLDOWN_ID)

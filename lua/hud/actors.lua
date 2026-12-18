@@ -100,26 +100,30 @@ local function player_panel_slot()
     return nil
 end
 
-local function safe_get(fn)
-    local ok, val = pcall(fn)
+local function safe_get(fn, ...)
+    local ok, val = pcall(fn, ...)
     if ok then return val end
     return nil
 end
 
-local function lookup_method(obj, key)
+local function read_field(obj, key)
     return obj[key]
+end
+
+-- Keep lookup and invocation inside a single guard. An actual nil result
+-- is distinct from a missing method or a failed engine call.
+local function invoke(obj, key, ...)
+    local fn = obj[key]
+    if type(fn) ~= "function" then return nil, false end
+    return fn(obj, ...), true
 end
 
 local function safe_invoke(obj, method_name, ...)
     if type(obj) ~= "table" and type(obj) ~= "userdata" then
         return nil, false
     end
-    local method_lookup_ok, method = pcall(lookup_method, obj, method_name)
-    if not method_lookup_ok or type(method) ~= "function" then
-        return nil, false
-    end
-    local ok, result = pcall(method, obj, ...)
-    if ok then return result, true end
+    local ok, result, called = pcall(invoke, obj, method_name, ...)
+    if ok then return result, called end
     return nil, false
 end
 
@@ -140,9 +144,9 @@ local function snapshot_color(src)
     if type(src) ~= "table" and type(src) ~= "userdata" then
         return nil
     end
-    local r = safe_get(function() return src.r end)
-    local g = safe_get(function() return src.g end)
-    local b = safe_get(function() return src.b end)
+    local r = safe_get(read_field, src, "r")
+    local g = safe_get(read_field, src, "g")
+    local b = safe_get(read_field, src, "b")
     if type(r) ~= "number" or not finite(r) or r < 0 or r > 1 then return nil end
     if type(g) ~= "number" or not finite(g) or g < 0 or g > 1 then return nil end
     if type(b) ~= "number" or not finite(b) or b < 0 or b > 1 then return nil end
@@ -199,12 +203,14 @@ local function resolve_unit_token(unit)
     return tok
 end
 
+local function player_unit()
+    local pm = managers and managers.player
+    if not pm then return nil end
+    return pm:player_unit()
+end
+
 local function resolve_local_unit()
-    local unit = safe_get(function()
-        local pm = managers and managers.player
-        if not pm then return nil end
-        return pm:player_unit()
-    end)
+    local unit = safe_get(player_unit)
     if unit and alive(unit) then
         return unit
     end
@@ -224,10 +230,12 @@ local function resolve_local_peer_id()
     if ok and type(id) == "number" then return id, peer, session end
 end
 
+local function unit_live(unit)
+    return alive(unit)
+end
+
 local function collect_equipped_weapon(unit)
-    local unit_alive = safe_get(function()
-        return alive(unit)
-    end)
+    local unit_alive = safe_get(unit_live, unit)
     if not unit_alive then return nil end
 
     local inventory = safe_invoke(unit, "inventory")
@@ -241,9 +249,7 @@ local function collect_equipped_weapon(unit)
 
     local equipped_unit = safe_invoke(inventory, "equipped_unit")
     if not equipped_unit then return nil end
-    local eq_alive = safe_get(function()
-        return alive(equipped_unit)
-    end)
+    local eq_alive = safe_get(unit_live, equipped_unit)
     if not eq_alive then return nil end
 
     local unit_by_sel = safe_invoke(inventory, "unit_by_selection", equipped_selection)
@@ -298,6 +304,11 @@ local function _snapshot_shallow(t)
     return copy
 end
 
+local function read_registry(pm, key)
+    local data = pm._global
+    return data and data[key]
+end
+
 local function _resolve_pm_context(channel)
     local session = safe_get(function()
         if type(managers) ~= "table" or type(managers.network) ~= "table" then
@@ -312,13 +323,13 @@ local function _resolve_pm_context(channel)
     local registry_source = nil
     if type(pm) == "table" or type(pm) == "userdata" then
         if channel == "deployable" then
-            registry_source = safe_get(function() return pm._global and pm._global.synced_deployables end)
+            registry_source = safe_get(read_registry, pm, "synced_deployables")
         elseif channel == "cable_ties" then
-            registry_source = safe_get(function() return pm._global and pm._global.synced_cable_ties end)
+            registry_source = safe_get(read_registry, pm, "synced_cable_ties")
         elseif channel == "grenade" then
-            registry_source = safe_get(function() return pm._global and pm._global.synced_grenades end)
+            registry_source = safe_get(read_registry, pm, "synced_grenades")
         elseif channel == "ammo" then
-            registry_source = safe_get(function() return pm._global and pm._global.synced_ammo_info end)
+            registry_source = safe_get(read_registry, pm, "synced_ammo_info")
         end
     end
     return session, pm, registry_source
@@ -847,15 +858,15 @@ local function on_revives(self, i, amount)
     entry.downs = math.max(amount - 1, 0)
 end
 
+local function condition_visible(panel)
+    local icon = panel._condition_icon
+    if not icon or not alive(icon) or type(icon.visible) ~= "function" then return nil end
+    return icon:visible()
+end
+
 local function read_native_condition(panel)
     if type(panel) ~= "table" then return nil end
-    local ok, visible = pcall(function()
-        local icon = panel._condition_icon
-        if not icon or not alive(icon) or type(icon.visible) ~= "function" then
-            return nil
-        end
-        return icon:visible()
-    end)
+    local ok, visible = pcall(condition_visible, panel)
     if ok then return visible end
     return nil
 end
@@ -925,17 +936,21 @@ function ACT._read_local_maniac_ratios(pm)
     end
 end
 
+local function current_player_manager()
+    if type(managers) == "table" then return managers.player end
+end
+
 function ACT._seed_health_effects(cd, max_health, effects)
     if type(effects) ~= "table" then return end
 
-    local delayed = {known = false}
+    local delayed
     local amount, amount_ok = safe_invoke(cd, "remaining_delayed_damage")
     if amount_ok and type(amount) == "number" and finite(amount) and amount >= 0 then
         delayed = {known = true, amount = amount}
     end
-    effects.delayed_damage = delayed
+    effects.delayed_damage = delayed or {known = false}
 
-    local stored = {known = false}
+    local stored
     local stored_amount, stored_ok = safe_invoke(cd, "armor_stored_health")
     local max_amount, max_ok = safe_invoke(cd, "max_armor_stored_health")
     if type(max_health) == "number" and finite(max_health) and max_health > 0
@@ -951,15 +966,12 @@ function ACT._seed_health_effects(cd, max_health, effects)
         if max_ratio < 0 then max_ratio = 0.0 end
         stored = {known = true, ratio = ratio, max_ratio = max_ratio}
     end
-    effects.stored_health = stored
+    effects.stored_health = stored or {known = false}
 
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     local pm_ok = type(pm) == "table" or type(pm) == "userdata"
 
-    local absorption = {known = false}
+    local absorption
     if pm_ok then
         local absorb_amount, absorb_ok = safe_invoke(pm, "damage_absorption")
         if absorb_ok and type(absorb_amount) == "number" and finite(absorb_amount)
@@ -967,9 +979,9 @@ function ACT._seed_health_effects(cd, max_health, effects)
             absorption = {known = true, amount = absorb_amount}
         end
     end
-    effects.absorption = absorption
+    effects.absorption = absorption or {known = false}
 
-    local info_meter = {known = false}
+    local info_meter
     if pm_ok then
         local stacked, stacked_ok = safe_invoke(pm, "has_category_upgrade", "player", "cocaine_stacking")
         if stacked_ok and type(stacked) == "boolean" then
@@ -983,9 +995,9 @@ function ACT._seed_health_effects(cd, max_health, effects)
             end
         end
     end
-    effects.info_meter = info_meter
+    effects.info_meter = info_meter or {known = false}
 
-    local copr = {known = false}
+    local copr
     if pm_ok then
         local active, active_ok = safe_invoke(pm, "has_activate_temporary_upgrade", "temporary", "copr_ability")
         if active_ok and type(active) == "boolean" then
@@ -1000,7 +1012,7 @@ function ACT._seed_health_effects(cd, max_health, effects)
             end
         end
     end
-    effects.copr = copr
+    effects.copr = copr or {known = false}
 end
 
 function ACT._effects_target(mgr, slot)
@@ -1238,14 +1250,10 @@ local function _refresh_crew_roster(manager)
         return
     end
 
-    local local_peer = safe_get(function()
-        return session:local_peer()
-    end)
+    local local_peer = safe_invoke(session, "local_peer")
     local local_peer_id = nil
     if type(local_peer) == "table" then
-        local_peer_id = safe_get(function()
-            return local_peer:id()
-        end)
+        local_peer_id = safe_invoke(local_peer, "id")
     end
 
     if type(local_peer) ~= "table" or type(local_peer_id) ~= "number" then
@@ -1253,9 +1261,7 @@ local function _refresh_crew_roster(manager)
         return
     end
 
-    local characters = safe_get(function()
-        return criminals:characters()
-    end)
+    local characters = safe_invoke(criminals, "characters")
     if type(characters) ~= "table" then
         abort_roster_qualify()
         return
@@ -1290,9 +1296,7 @@ local function _refresh_crew_roster(manager)
                     identity_key = "b" .. tostring(rec.name)
                 else
                     if type(peer_id) == "number" then
-                        local peer = safe_get(function()
-                            return session:peer(peer_id)
-                        end)
+                        local peer = safe_invoke(session, "peer", peer_id)
                         if type(peer) == "table" then
                             identity_key = peer
                             peer_obj = peer
@@ -1333,9 +1337,7 @@ local function _refresh_crew_roster(manager)
                 else
                     local live_token = nil
                     if cur.rec and cur.rec.unit then
-                        local unit_alive = safe_get(function()
-                            return alive(cur.rec.unit)
-                        end)
+                        local unit_alive = safe_get(unit_live, cur.rec.unit)
                         if unit_alive then
                             live_token = resolve_unit_token(cur.rec.unit)
                         end
@@ -1418,23 +1420,15 @@ local function _refresh_crew_roster(manager)
             }
 
             if not c.is_ai then
-                local peer = safe_get(function()
-                    return session:peer(c.rec.peer_id)
-                end)
+                local peer = safe_invoke(session, "peer", c.rec.peer_id)
                 if type(peer) == "table" then
-                    local n_val = safe_get(function()
-                        return peer:name()
-                    end)
+                    local n_val = safe_invoke(peer, "name")
                     if n_val ~= nil then entry.name = n_val end
-                    local lvl = safe_get(function()
-                        return peer:level()
-                    end)
+                    local lvl = safe_invoke(peer, "level")
                     if type(lvl) == "number" and finite(lvl) and lvl >= 0 and lvl == math.floor(lvl) then
                         entry.level = lvl
                     end
-                    local rnk = safe_get(function()
-                        return peer:rank()
-                    end)
+                    local rnk = safe_invoke(peer, "rank")
                     if type(rnk) == "number" and finite(rnk) and rnk >= 0 and rnk == math.floor(rnk) then
                         entry.rank = rnk
                     end
@@ -1450,68 +1444,14 @@ local function _refresh_crew_roster(manager)
                 entry.name = loc_name or c.rec.name
 
                 local unit = c.rec.unit
-                local unit_alive = safe_get(function()
-                    return alive(unit)
-                end)
+                local unit_alive = safe_get(unit_live, unit)
                 if unit_alive then
-                    local cd = safe_get(function()
-                        if type(unit.character_damage) ~= "function" then
-                            return nil
-                        end
-                        return unit:character_damage()
-                    end)
+                    local cd = safe_invoke(unit, "character_damage")
                     if type(cd) == "table" then
-                        local dead_ok = true
-                        local dead_val = nil
-                        if type(cd.dead) == "function" then
-                            local ok, val = pcall(function() return cd:dead() end)
-                            if ok then
-                                dead_val = val
-                            else
-                                dead_ok = false
-                            end
-                        else
-                            dead_ok = false
-                        end
-
-                        local fatal_ok = true
-                        local fatal_val = nil
-                        if type(cd.fatal) == "function" then
-                            local ok, val = pcall(function() return cd:fatal() end)
-                            if ok then
-                                fatal_val = val
-                            else
-                                fatal_ok = false
-                            end
-                        else
-                            fatal_ok = false
-                        end
-
-                        local bleed_ok = true
-                        local bleed_val = nil
-                        if type(cd.bleed_out) == "function" then
-                            local ok, val = pcall(function() return cd:bleed_out() end)
-                            if ok then
-                                bleed_val = val
-                            else
-                                bleed_ok = false
-                            end
-                        else
-                            bleed_ok = false
-                        end
-
-                        local arrest_ok = true
-                        local arrest_val = nil
-                        if type(cd.arrested) == "function" then
-                            local ok, val = pcall(function() return cd:arrested() end)
-                            if ok then
-                                arrest_val = val
-                            else
-                                arrest_ok = false
-                            end
-                        else
-                            arrest_ok = false
-                        end
+                        local dead_val, dead_ok = safe_invoke(cd, "dead")
+                        local fatal_val, fatal_ok = safe_invoke(cd, "fatal")
+                        local bleed_val, bleed_ok = safe_invoke(cd, "bleed_out")
+                        local arrest_val, arrest_ok = safe_invoke(cd, "arrested")
 
                         local phase = nil
                         if dead_val then
@@ -1574,9 +1514,7 @@ local function _refresh_crew_roster(manager)
             end
 
             if c.rec.unit then
-                local unit_alive = safe_get(function()
-                    return alive(c.rec.unit)
-                end)
+                local unit_alive = safe_get(unit_live, c.rec.unit)
                 if unit_alive then
                     entry.unit_id = resolve_unit_token(c.rec.unit)
 
@@ -1585,10 +1523,7 @@ local function _refresh_crew_roster(manager)
                         local turret_hidden = false
                         local turret_unknown = false
                         if not c.is_ai and type(c.peer_id) == "number" then
-                            local pm = safe_get(function()
-                                if type(managers) ~= "table" then return nil end
-                                return managers.player
-                            end)
+                            local pm = safe_get(current_player_manager)
                             if type(pm) == "table" or type(pm) == "userdata" then
                                 local turret, getter_ok = safe_invoke(pm, "get_player_turret_for_peer", c.peer_id)
                                 if getter_ok then
@@ -1707,7 +1642,7 @@ function ACT:refresh(manager)
         entry._condition_inferred = true
     end
 
-    local cd = safe_get(function() return unit:character_damage() end)
+    local cd = safe_invoke(unit, "character_damage")
     if type(cd) ~= "table" then
         entry.health = nil
         entry.armor = nil
@@ -1718,8 +1653,8 @@ function ACT:refresh(manager)
         return
     end
 
-    local h = safe_get(function() return cd:get_real_health() end)
-    local mh = safe_get(function() return cd:_max_health() end)
+    local h = safe_invoke(cd, "get_real_health")
+    local mh = safe_invoke(cd, "_max_health")
     if h ~= nil or mh ~= nil then
         entry.health = build_entry(h, mh)
         entry.health.provenance = "local"
@@ -1727,8 +1662,8 @@ function ACT:refresh(manager)
         entry.health = nil
     end
 
-    local a = safe_get(function() return cd:get_real_armor() end)
-    local ma = safe_get(function() return cd:_max_armor() end)
+    local a = safe_invoke(cd, "get_real_armor")
+    local ma = safe_invoke(cd, "_max_armor")
     if a ~= nil or ma ~= nil then
         entry.armor = build_entry(a, ma)
         entry.armor.provenance = "local"
@@ -1740,7 +1675,7 @@ function ACT:refresh(manager)
         entry.armor = nil
     end
 
-    local r = safe_get(function() return cd:get_revives() end)
+    local r = safe_invoke(cd, "get_revives")
     if type(r) == "number" and finite(r) then
         entry.revives = r
         entry.downs = math.max(r - 1, 0)

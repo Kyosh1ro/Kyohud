@@ -85,16 +85,32 @@ class TeamTabKillTests(unittest.TestCase):
         ''')
         self.assertEqual(vm.eval('protected'), 0, 'disabled tracking must not enter the protected native reader')
 
-    def test_manifest_and_reloads_have_exactly_two_event_hooks(self):
+    def test_manifest_and_reloads_have_death_departure_and_roster_hooks(self):
         import json
         vm = runtime()
         vm.execute('saved=kyohud.team_tab_kills;saved.sentinel={};saved_count=saved.counts')
         install(vm)
         self.assertTrue(vm.eval('saved==kyohud.team_tab_kills and saved.counts==saved_count and saved.sentinel~=nil'))
         self.assertEqual(set(vm.globals().installed.keys()), {'KyoHUD_TeamTabDeath', 'KyoHUD_TeamTabDeparture'})
+        vm.execute('''RequiredScript='lib/managers/criminalsmanager'
+            local function stock() return 7 end
+            CriminalsManager={add_character=stock,set_unit=stock,_remove=stock}''')
+        for _ in range(2):
+            vm.execute(KILLS.read_text('utf-8-sig'))
+        for key in ('add_character', 'set_unit', '_remove'):
+            self.assertTrue(vm.globals().installed['KyoHUD_TabRoster_' + key])
+            vm.execute(f'''data.bots={{}}; assert(CriminalsManager.{key}({{}})==7 and data.bots)
+                assert(CriminalsManager.{key}(managers.criminals)==7 and not data.bots)''')
+        for cls in ('TeamAIMovement', 'HuskTeamAIMovement'):
+            vm.globals().RequiredScript = 'lib/units/player_team/' + cls.lower()
+            vm.execute(f'{cls}={{add_weapons=function() return 7 end}}')
+            vm.execute(KILLS.read_text('utf-8-sig'))
+            vm.execute(f'''local u={{}}; data.bots={{{{unit=u}},{{unit={{}}}}}}
+                assert({cls}.add_weapons({{_unit=u}})==7 and not data.bots[1] and data.bots[2])''')
         hooks = json.loads((ROOT / 'mod.txt').read_text('utf-8-sig'))['hooks']
         self.assertEqual([h['hook_id'] for h in hooks if h['script_path']=='lua/hud/team_tab_kills.lua'],
-                         ['lib/managers/enemymanager','lib/network/base/basenetworksession'])
+                         ['lib/managers/criminalsmanager','lib/units/player_team/teamaimovement',
+                          'lib/units/player_team/huskteamaimovement','lib/managers/enemymanager','lib/network/base/basenetworksession'])
 
     def test_closed_tab_observes_human_deaths_before_first_press(self):
         vm = runtime()

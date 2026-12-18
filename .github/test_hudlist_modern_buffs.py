@@ -227,11 +227,12 @@ class HUDListModernBuffTests(unittest.TestCase):
             Hooks.post.replenish_grenades(manager, 35)
             assert(kyohud.hudlist:get_buff("chico_injector_debuff") == nil)
             assert(kyohud.hudlist:get_buff("copr_ability_debuff") ~= nil)
+            manager._timers.replenish_grenades = nil  -- _update_timers removes before callback
             Hooks.post._on_grenade_cooldown_end(manager)
             assert(kyohud.hudlist:get_buff("copr_ability_debuff") == nil)
 
             equipped = "unknown_modded_ability"
-            manager._timers.replenish_grenades.t = 150
+            manager._timers.replenish_grenades = {t = 150}
             Hooks.post.replenish_grenades(manager, 45)
             assert(kyohud.hudlist:get_buff("unknown_modded_ability_debuff") == nil)
             assert(kyohud.hudlist_catalog:resolve_dynamic("grenade", equipped) == nil)
@@ -511,7 +512,7 @@ class HUDListModernBuffTests(unittest.TestCase):
     def test_contexts_install_exact_non_destructive_hooks_and_no_tag_team_listener(self):
         expected = {
             "lib/managers/playermanager": 25,
-            "lib/units/beings/player/playerdamage": 6,
+            "lib/units/beings/player/playerdamage": 7,
             "lib/units/beings/player/playerinventory": 4,
             "lib/utils/temporarypropertymanager": 2,
             "lib/player_actions/skills/playeractiontagteam": 0,

@@ -204,9 +204,9 @@ class InteractionBar(unittest.TestCase):
 
     def test_bounded_probe_waits_for_a_timed_action_and_reports_once(self):
         lua = boot()
-        lua.execute('''
-            local reads, reports = 0, {}
-            function log(msg) table.insert(reports,msg) end
+        from test_hud_residual_probe import INSTALL_REPORT_LOG
+        lua.execute(INSTALL_REPORT_LOG + '''
+            local reads, reports = 0, log_texts
             function os.clock() reads=reads+1; return reads*.001 end
             manager:show_interaction_bar(0,8); manager:set_interaction_bar_width(1,8); manager:hide_interaction_bar(false)
             assert(reads==0 and #reports==0)

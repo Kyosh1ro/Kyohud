@@ -260,11 +260,11 @@ class DelayedDamageDeckTests(CrewPerkdeckBase):
             local armor = delayed:bitmap({name = "radial_delayed_damage_armor"})
             armor:set_shape(0, 0, 60, 60)
             armor:set_visible(true)
-            armor:set_alpha(0.8)
+            armor:set_color(Color(1,.4,1,1)); armor:set_alpha(0.8)
             local health = delayed:bitmap({name = "radial_delayed_damage_health"})
             health:set_shape(0, 0, 60, 60)
             health:set_visible(true)
-            health:set_alpha(0.6)
+            health:set_color(Color(1,.2,1,1)); health:set_alpha(0.6)
         ''')
         _run(lua, "_deck_delayed_armor",
             ["radial_delayed_damage_armor", "radial_delayed_damage_health"])

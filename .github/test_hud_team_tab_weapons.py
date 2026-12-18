@@ -4,7 +4,7 @@ Independent end-to-end fixture; no installed files or mod code are changed.
 The original PAYDAY 2 callbacks come from game_chunks (KYOHUD_PD2_LUA gating);
 everything else is the shared Tab board. Stock getters with inventory side
 effects (equipped_primary/secondary) are booby-trapped: the real inventory
-selection/unit methods must be the only source.
+selection must not determine either icon or its color.
 """
 import unittest
 
@@ -187,7 +187,7 @@ class TeamTabWeaponTests(unittest.TestCase):
             tab.recs[4].taken=false
             function managers.job:current_stage() return 2 end
             hud._hud_statsscreen:update(21,.25)
-            assert(calls.alpha==2 and calls.days==1 and not calls.list[3] and observe().visible)
+            assert(calls.alpha==0 and calls.days==1 and not calls.list[3] and observe().visible)
             tweak_data.skilltree.specializations[18]={name_id='ky_tab_deck_long'}
             tab_strings.ky_tab_deck_long='Super Long Perk Name'
             s.session:local_peer()._profile.outfit_string=tab.outfit('00_12_03_00_00_18_06_00_00_23_06_00_00_16_00-18_9')
@@ -198,7 +198,7 @@ class TeamTabWeaponTests(unittest.TestCase):
             local a,b=provider:rows(hud),provider:rows(hud)
             assert(a~=b and a[4]~=b[4])
         ''')
-        self.assertEqual(ids(vm, 2), [('akm', 1), ('deagle', .35)])
+        self.assertEqual(ids(vm, 2), [('akm', 1), ('deagle', 1)])
         board.edge(vm, 'release')
         vm.execute('local count=calls.rows; tab.frame(.5); assert(not observe().visible and calls.rows==count)')
 
@@ -223,18 +223,16 @@ class TeamTabWeaponTests(unittest.TestCase):
                                  'local primary then secondary must actually be painted in order')
                 self.assertEqual([w for w, a in ids(vm, 2)], ['akm', 'deagle'],
                                  'unmodded peer primary then secondary must actually be painted in order')
-                self.assertEqual([w for w, a in ids(vm, 3)], ['r870'], 'the armed bot must show its one actual weapon')
+                self.assertEqual(ids(vm, 3), [('r870', 1)], 'only the real bot weapon belongs in primary')
                 self.assertEqual(ids(vm, 1), [], 'the bot without any inventory must paint nothing')
-                self.assertGreater(ids(vm, 4)[0][1], ids(vm, 4)[1][1],
-                                   'local equipped primary must be brighter than the stowed secondary')
-                self.assertLess(ids(vm, 2)[0][1], ids(vm, 2)[1][1],
-                                'remote secondary must be brighter while selection 1 is equipped')
+                steady = ids(vm, 4), ids(vm, 2)
+                self.assertEqual(steady, ([('new_m4', 1), ('glock_17', 1)], [('akm', 1), ('deagle', 1)]))
                 counters = vm.execute('return tab.weapon_paths, tab.weapon_db')
                 self.assertGreater(counters[1], db_before_open, 'initial Tab lookup must be counted')
                 self.assertGreater(counters[0], 0, 'initial icons must be resolved through the real icon path lookup')
                 vm.execute('tab.self_inv._equipped_selection=1;tab.peer_inv._equipped_selection=2;tab.frame(.26)')
-                self.assertLess(ids(vm, 4)[0][1], ids(vm, 4)[1][1], 'local bright/dim must follow the swapped selection')
-                self.assertGreater(ids(vm, 2)[0][1], ids(vm, 2)[1][1], 'peer bright/dim must follow the swapped selection')
+                self.assertEqual((ids(vm, 4), ids(vm, 2)), steady)
+                self.assertEqual(vm.execute('return tab.weapon_paths, tab.weapon_db'), counters)
                 vm.execute("tab.newcomer=NetworkPeer:new(2,'New Arrival',0,0,nil); s.session:_register_peer(tab.newcomer); "
                            "tab.newcomer._profile={outfit_string=tab.outfit('0')}; tab.newcomer._rpc={latency=30}; tab.frame(.26)")
                 self.assertTrue(vm.eval('tab.recs[2].unit==tab.remote_unit'),
@@ -242,10 +240,9 @@ class TeamTabWeaponTests(unittest.TestCase):
                 self.assertTrue(vm.eval("notice_gui.visible(assert(tab.label(s.full.panel:child('kyohud_team_tab')"
                                         ":child('team'):child('row_2'),'New Arrival')))"),
                                 'the replacement peer must still be listed, only its weapons cleared')
-                self.assertEqual(ids(vm, 2), [], 'replacing peer 2 must clear the stale paint of the old unit')
+                self.assertEqual(ids(vm, 2), [('amcar', 1), ('glock_17', 1)], 'no stale weapon on replacement')
                 self.assertEqual([w for w, a in ids(vm, 4)], ['new_m4', 'glock_17'], 'other rows keep their loadout icons')
-                self.assertEqual(vm.execute('return tab.weapon_paths, tab.weapon_db'), counters,
-                                 'slot swap and stale peer replacement must not resolve icon paths or re-check the DB')
+                self.assertEqual(vm.eval('tab.weapon_paths'), counters[0]+2, 'only the placeholders need resolution')
                 board.edge(vm, 'release')
                 self.assertFalse(vm.eval('observe().found'), 'the board must fully retire on release')
 

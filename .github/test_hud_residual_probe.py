@@ -166,6 +166,26 @@ FRAME_QPC_RUNTIME_INSTALL = r'''
     }
 '''
 
+INSTALL_REPORT_LOG = r'''
+    local real_log = log
+    log_texts = {}
+    -- Most regression tests count logical reports, not transport fragments.
+    -- Keep the raw transport test independent of this reassembly.
+    local parts = {}
+    log = function(message, ...)
+        local a, b, body = tostring(message):match("^%[KyoHUD%]%[ResidualProbe%] (%d+)/(%d+) (.+)$")
+        if a then
+            assert(tonumber(a) == #parts + 1 and #message <= 1600)
+            parts[#parts + 1] = body
+            if #parts < tonumber(b) then return end
+            message = "[KyoHUD][ResidualProbe] " .. table.concat(parts, " ")
+            parts = {}
+        end
+        log_texts[#log_texts + 1] = tostring(message)
+        return real_log(message, ...)
+    end
+'''
+
 INSTALL_CLOCK_AND_LOG_COUNTERS = r'''
     local real_clock = os.clock
     clock_reads = 0
@@ -173,13 +193,7 @@ INSTALL_CLOCK_AND_LOG_COUNTERS = r'''
         clock_reads = clock_reads + 1
         return real_clock()
     end
-    local real_log = log
-    log_texts = {}
-    log = function(message, ...)
-        log_texts[#log_texts + 1] = tostring(message)
-        return real_log(message, ...)
-    end
-'''
+''' + INSTALL_REPORT_LOG
 
 
 def _rearm_with_sentinel(lua):
@@ -215,6 +229,49 @@ def _roots_preserved(testcase, lua):
 
 
 class ResidualProbeGateTests(unittest.TestCase):
+    def test_bounded_report_and_cooldown_only_reads(self):
+        from test_hud_perk_transitions import LocalActivities
+        for projectile in ('tag_team', 'copr_ability'):
+            with self.subTest(projectile=projectile):
+                lua = LocalActivities.runtime(projectile)
+                lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
+                _rearm_with_sentinel(lua)
+                lua.execute(r'''
+                    -- Real os.clock can quantize both short updates to zero.
+                    os.clock=function() clock_reads=clock_reads+1;return clock_reads/1000 end
+                    actions.tag_team={arg={{},player_unit}}
+                    pm._temporary_upgrades.temporary.copr_ability={expire_time=81}
+                    _R:update(_m,10,.05); _R:update(_m,15,.05)
+                    publish(6,6); covered(...,6,6)
+                    local reads, timed, fresh = 0, _E._timed_snapshot, _E._fresh_cooldown
+                    local timers = 0
+                    _E._timed_snapshot=function(...) reads=reads+1;return timed(...) end
+                    _E._fresh_cooldown=function(...) timers=timers+1;return fresh(...) end
+                    _R:_coordinate_h5_native_duplicates()
+                    assert(timers>0 and reads==0, 'unused activity copies: '..reads)
+                    assert(_E:get_snapshot().activity.active and reads==1)
+                    _R:update(_m,15.01,.01); covered(...,6,6)
+                    local raw={}
+                    log=function(s) raw[#raw+1]=s end
+                    _R:update(_m,35.1,.05)
+                    assert(#raw>1 and #raw<=32)
+                    local parts={}
+                    for i,line in ipairs(raw) do
+                        assert(#line<=1600)
+                        local a,b,body=line:match('^%[KyoHUD%]%[ResidualProbe%] (%d+)/(%d+) (.+)$')
+                        assert(tonumber(a)==i and tonumber(b)==#raw)
+                        parts[i]=body
+                    end
+                    local text=table.concat(parts,' ')
+                    for _,key in ipairs({'alerts ', 'eq_cooldown ', 'eq_radial ', 'eq_refresh_flash ',
+                        'h5_local ', 'h5_crew ', 'peak_update_ms=', 'peak_eq_cooldown=', 'peak_h5_crew='}) do
+                        assert(text:find(key,1,true),key)
+                    end
+                    local ph=_R._residual_probe.phases
+                    assert(ph.eq_cooldown.count>0 and ph.eq_radial.count>0 and ph.h5_local.count>0)
+                    local n=#raw; _R:_residual_finish(); assert(#raw==n)
+                ''', projectile)
+
     def test_absent_sentinel_has_no_probe_and_no_diagnostic_calls(self):
         """No sentinel file: no probe, no os.clock read, no log during R:update."""
         lua = _local_runtime()

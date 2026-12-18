@@ -798,8 +798,8 @@ class HookAuditTests(unittest.TestCase):
             lua.execute(HUDLIST)
         lua.execute('''
             local total = #Hooks.installed
-            assert(total == 37,
-                "expected 37 total hooks across all contexts, got " .. total)
+            assert(total == 38,
+                "expected 38 total hooks across all contexts, got " .. total)
         ''')
 
 

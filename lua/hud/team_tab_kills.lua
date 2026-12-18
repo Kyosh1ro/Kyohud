@@ -1,5 +1,5 @@
 -- Live native deaths are observations, not end-screen totals. No update hook,
--- roster poll, HUD write or networking here; work runs only on a death/read.
+-- roster poll, HUD write or networking here; roster events only invalidate cached gear.
 local KH = rawget(_G, "kyohud") or rawget(_G, "Kyosh1roHUD") or {}
 _G.kyohud, _G.Kyosh1roHUD = KH, KH
 local K = KH.team_tab_kills
@@ -114,7 +114,34 @@ if not K then
 end
 
 -- Shared initialization must not suppress registration in a later context.
-if RequiredScript == "lib/managers/enemymanager" then
+if RequiredScript == "lib/managers/criminalsmanager" then
+    -- set_unit can reassign an AI loadout without replacing the unit (host or client).
+    local function changed(manager)
+        local data = KH.team_tab_data
+        if data and managers and manager == managers.criminals then data.bots = nil end
+    end
+    for _, method in ipairs({"add_character", "set_unit", "_remove"}) do
+        if type(CriminalsManager[method]) == "function" then
+            Hooks:PostHook(CriminalsManager, method, "KyoHUD_TabRoster_" .. method, changed)
+        end
+    end
+elseif RequiredScript == "lib/units/player_team/teamaimovement"
+    or RequiredScript == "lib/units/player_team/huskteamaimovement" then
+    -- The fallback inventory can be populated after the character was assigned.
+    local movement, id = TeamAIMovement, "KyoHUD_TabBotWeapons"
+    if RequiredScript == "lib/units/player_team/huskteamaimovement" then
+        movement, id = HuskTeamAIMovement, "KyoHUD_TabHuskBotWeapons"
+    end
+    if movement and type(movement.add_weapons) == "function" then
+        Hooks:PostHook(movement, "add_weapons", id, function(actor)
+            local bots = KH.team_tab_data and KH.team_tab_data.bots
+            if not bots or not actor._unit then return end
+            for slot = 1, 4 do
+                if bots[slot] and bots[slot].unit == actor._unit then bots[slot] = nil end
+            end
+        end)
+    end
+elseif RequiredScript == "lib/managers/enemymanager" then
     Hooks:PostHook(EnemyManager, "on_enemy_died", "KyoHUD_TeamTabDeath", function(manager, victim, info)
         K:on_death(manager, victim, info)
     end)

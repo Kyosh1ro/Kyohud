@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_hud_assault_render import _lua_with_assault_state
-from test_hud_residual_probe import _rearm_with_sentinel
+from test_hud_residual_probe import INSTALL_REPORT_LOG, _rearm_with_sentinel
 
 DT = 1.0 / 60.0
 
@@ -41,7 +41,7 @@ end
 _G._t = t
 '''
 
-PROFILE = r'''
+PROFILE = INSTALL_REPORT_LOG + r'''
 local RT = kyohud.hud.runtime
 local A = kyohud.hud.assault
 _G._phase = {
@@ -63,11 +63,7 @@ os.clock = function()
     return _G._probe_clock.value
 end
 
-_G._probe_logs = {}
-log = function(message, ...)
-    _G._probe_logs[#_G._probe_logs + 1] = tostring(message)
-    return nil
-end
+_G._probe_logs = log_texts
 
 RT:_residual_tick(2)
 RT:_residual_tick(7.1)

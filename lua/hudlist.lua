@@ -152,6 +152,7 @@ function Provider:get_player_actions()
 end
 
 function Provider:reset()
+    self._grinder_owner, self._armor_break_owner = nil, nil
     self._buffs = {}
     self._arrival_order = {}
     self._team_sources = {}
@@ -399,21 +400,16 @@ function Provider:activate_team_source(peer, category, upgrade, level, value)
     if not peer or peer < 0 or peer % 1 ~= 0 or not level or level % 1 ~= 0 then
         return false
     end
-    local id, event_id = Catalog:resolve_team_public(category, upgrade, level)
+    local id = Catalog:resolve_team_public(category, upgrade, level)
     if not id then return false end
 
     local sources = self._team_sources[id] or {}
     self._team_sources[id] = sources
-    sources[team_source_key(peer, category, upgrade)] = {
-        peer = peer,
-        category = category,
-        upgrade = upgrade,
-        level = level,
-        value = finite_number(value),
-        event_id = event_id,
-        public_id = id,
-        provenance = peer == 0 and "local" or "synchronized",
-    }
+    local key = team_source_key(peer, category, upgrade)
+    local prior = sources[key]
+    value = finite_number(value)
+    if prior and prior.level == level and prior.value == value and self._buffs[id] then return true end
+    sources[key] = {peer = peer, level = level, value = value}
     self:_recalculate_team(id)
     return true
 end
@@ -450,6 +446,7 @@ end
 function Provider:_deactivate(source, id, data)
     if not self._buffs[id] then return false end
     self._buffs[id] = nil
+    if id == "grinder" then self._grinder_owner = nil end
     for index, active_id in ipairs(self._arrival_order) do
         if active_id == id then
             table.remove(self._arrival_order, index)
@@ -466,7 +463,27 @@ local function sampled_time(clock, t, app_t, player_t)
     return t
 end
 
+local function local_damage(manager)
+    local player = manager:player_unit()
+    return alive(player) and player:character_damage()
+end
+
+-- The upgrade's Application deadline is the cooldown. PlayerDamage writes
+-- the actual protection timer after the upgrade callback, and ticks it by dt.
+-- Observe it only during this window, without creating a second countdown.
+local function update_armor_protection(provider, damage)
+    local ok, current = pcall(local_damage, managers and managers.player)
+    local remaining = ok and current == damage and finite_number(damage._can_take_dmg_timer)
+    if not remaining or remaining <= 0 then
+        provider._armor_break_owner = nil
+        provider:_deactivate("buff", "armor_break_invulnerable")
+    elseif not provider._buffs.armor_break_invulnerable then
+        provider:event("buff", "activate", "armor_break_invulnerable")
+    end
+end
+
 function Provider:update(t, app_t, player_t)
+    if self._armor_break_owner then update_armor_protection(self, self._armor_break_owner) end
     -- Explicit single-time calls simulate all clocks. Live HUD updates supply
     -- no overrides: nil means not sampled yet, false means unavailable this tick.
     if t ~= nil then t = finite_number(t) or false end
@@ -655,7 +672,10 @@ local function emit_temporary_upgrade(manager, category, upgrade, level)
         level = level,
     })
 
-    if id == "copycat_health_invul" then
+    if id == "armor_break_invulnerable_debuff" and managers and manager == managers.player then
+        local found, damage = pcall(local_damage, manager)
+        if found and damage then Provider._armor_break_owner = damage end
+    elseif id == "copycat_health_invul" then
         local values_ok, values = pcall(function()
             return manager:upgrade_value("temporary", "mrwi_health_invulnerable")
         end)
@@ -738,11 +758,32 @@ local function emit_player_property(manager, property)
     })
 end
 
-local function team_value(manager, category, upgrade)
-    local ok, value = pcall(function()
-        return manager:team_upgrade_value(category, upgrade, 0)
-    end)
-    return ok and finite_number(value) or nil
+-- The team level selects an upgrade value, not the deck tier used by
+-- the presentation. team_upgrade_value can return another peer's bonus.
+local function team_rank(category, upgrade)
+    local group = Catalog.mappings.team[category]
+    local mapping = group and group[upgrade]
+    if mapping then return mapping.level end
+end
+
+local function publish_team(manager, peer, category, upgrade, level)
+    local rank = team_rank(category, upgrade)
+    if not rank then return end
+    local values = tweak_data and tweak_data.upgrades and tweak_data.upgrades.values
+    local group = values and values.team and values.team[category]
+    local levels = group and group[upgrade]
+    local value
+    if type(levels) == "table" then
+        value = levels[level]
+        if value == nil then return end
+    elseif level == 1 then
+        -- During initialization the common first level can precede tweak data.
+        local ok, current = pcall(function() return manager:team_upgrade_value(category, upgrade, 0) end)
+        if ok then value = current end
+    else
+        return
+    end
+    Provider:activate_team_source(peer, category, upgrade, rank, value)
 end
 
 local function direct_id(id)
@@ -956,8 +997,17 @@ local function update_grenade_cooldown(manager)
     Provider._active_grenade_cooldown_id = public_id
 end
 
-local function end_grenade_cooldown()
+local function end_grenade_cooldown(manager)
     if Provider._active_grenade_cooldown_id then
+        -- _update_timers removes the old timer BEFORE invoking the callback.
+        -- A nested replenish_grenades can already have published the next one.
+        local timer = manager and manager._timers and manager._timers.replenish_grenades
+        local deadline = timer and finite_number(timer.t)
+        local active = Provider._buffs[Provider._active_grenade_cooldown_id]
+        if deadline and active and active.expire_t == deadline
+            and Catalog:resolve_dynamic("grenade", equipped_grenade_id()) == Provider._active_grenade_cooldown_id then
+            return
+        end
         Provider:event("buff", "deactivate", Provider._active_grenade_cooldown_id)
         Provider._active_grenade_cooldown_id = nil
     end
@@ -1123,6 +1173,15 @@ local function emit_new_biker_stacks(manager)
     end
 end
 
+local function purge_grinder(damage)
+    if Provider._grinder_owner ~= damage then return end
+    local stacks = damage._damage_to_hot_stack
+    if not stacks or not stacks[1] then
+        Provider._grinder_owner = nil
+        Provider:_deactivate("buff", "grinder")
+    end
+end
+
 local grinder_snapshots = setmetatable({}, { __mode = "k" })
 local function snapshot_grinder(damage)
     local entries = {}
@@ -1141,6 +1200,10 @@ local function emit_new_grinder_stacks(damage)
         local next_tick = finite_number(native and native.next_tick)
         local ticks_left = finite_number(native and native.ticks_left)
         if next_tick and ticks_left and ticks_left > 0 then
+            if Provider._grinder_owner ~= damage then
+                Provider:_deactivate("buff", "grinder")
+                Provider._grinder_owner = damage
+            end
             Provider:add_timed_stack("grinder", { clock = "game",
                 expire_t = next_tick + (ticks_left - 1) * tick_time,
                 producer = "add_damage_to_hot" })
@@ -1280,10 +1343,7 @@ local function clear_passives_on_bleedout(damage)
 end
 
 local function update_passives_after_skills(manager)
-    local ok, damage = pcall(function()
-        local player = manager:player_unit()
-        return alive(player) and player:character_damage()
-    end)
+    local ok, damage = pcall(local_damage, manager)
     if ok and damage then
         passive_health_ratios[damage] = nil
         update_passive_health(damage)
@@ -1341,8 +1401,7 @@ if RequiredScript == "lib/managers/playermanager"
     Hooks:PostHook(PlayerManager, "aquire_team_upgrade",
         "KyoHUD_HUDList_AquireTeamUpgrade", function(manager, upgrade)
             if type(upgrade) ~= "table" then return end
-            Provider:activate_team_source(0, upgrade.category, upgrade.upgrade,
-                upgrade.value, team_value(manager, upgrade.category, upgrade.upgrade))
+            publish_team(manager, 0, upgrade.category, upgrade.upgrade, upgrade.value)
         end)
 
     Hooks:PostHook(PlayerManager, "unaquire_team_upgrade",
@@ -1350,17 +1409,17 @@ if RequiredScript == "lib/managers/playermanager"
             if type(upgrade) ~= "table" then return end
             local categories = manager._global and manager._global.team_upgrades
             local category_state = categories and categories[upgrade.category]
-            if not category_state or category_state[upgrade.upgrade] == nil then
-                Provider:deactivate_team_source(0, upgrade.category, upgrade.upgrade, upgrade.value)
+            local remaining = category_state and category_state[upgrade.upgrade]
+            if remaining then
+                publish_team(manager, 0, upgrade.category, upgrade.upgrade, remaining)
+            else
+                Provider:deactivate_team_source(0, upgrade.category, upgrade.upgrade,
+                    team_rank(upgrade.category, upgrade.upgrade))
             end
         end)
 
     Hooks:PostHook(PlayerManager, "add_synced_team_upgrade",
-        "KyoHUD_HUDList_AddSyncedTeamUpgrade",
-        function(manager, peer_id, category, upgrade, level)
-            Provider:activate_team_source(peer_id, category, upgrade, level,
-                team_value(manager, category, upgrade))
-        end)
+        "KyoHUD_HUDList_AddSyncedTeamUpgrade", publish_team)
 
     Hooks:PreHook(PlayerManager, "peer_dropped_out",
         "KyoHUD_HUDList_PeerDroppedOut", function(manager, peer)
@@ -1485,7 +1544,11 @@ elseif RequiredScript == "lib/units/beings/player/playerdamage"
             clear_passives_on_bleedout(damage)
         end)
     Hooks:PostHook(PlayerDamage, "_check_bleed_out",
-        "KyoHUD_HUDList_UppersCooldown", update_uppers_cooldown)
+        "KyoHUD_HUDList_UppersCooldown", function(damage)
+            purge_grinder(damage)
+            update_uppers_cooldown(damage)
+        end)
+    Hooks:PostHook(PlayerDamage, "on_downed", "KyoHUD_HUDList_GrinderDown", purge_grinder)
 elseif RequiredScript == "lib/units/beings/player/playermovement"
         and not KH._hudlist_loaded_scripts[RequiredScript] then
     KH._hudlist_loaded_scripts[RequiredScript] = true

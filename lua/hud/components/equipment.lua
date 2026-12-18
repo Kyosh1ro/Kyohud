@@ -27,8 +27,16 @@ local function live(p)
     local ok, result = pcall(alive, p)
     return ok and result == true
 end
+-- Read one live Diesel tuple. A present but faulty shape getter must
+-- reject certification, not fall back to an older or partial rectangle.
+local function geometry(p)
+    local get=p.shape
+    if get~=nil then return get(p) end
+    return p:x(),p:y(),p:w(),p:h()
+end
 local function shape(p, x, y, w, h)
-    if p:x() ~= x or p:y() ~= y or p:w() ~= w or p:h() ~= h then p:set_shape(x, y, w, h) end
+    local px,py,pw,ph=geometry(p)
+    if px ~= x or py ~= y or pw ~= w or ph ~= h then p:set_shape(x, y, w, h) end
 end
 local function remove(parent, root)
     if not live(parent) or not live(root) then return end
@@ -69,22 +77,29 @@ local function measure(p)
     return w, h
 end
 local function geom(p,x,y,w,h)
-    return near(p:x(),x) and near(p:y(),y) and near(p:w(),w) and near(p:h(),h)
+    local px,py,pw,ph=geometry(p)
+    return near(px,x) and near(py,y) and near(pw,w) and near(ph,h),pw,ph
+end
+function C.layout_matches(panel,g,certify)
+    if certify then return geom(panel,g.x,g.y,g.w,g.h) end
+    local x,y,w,h=geometry(panel)
+    return math.abs(x-g.x)<.01 and math.abs(y-g.y)<.01
+        and math.abs(w-g.w)<.01 and math.abs(h-g.h)<.01
 end
 local function rect(p,r)
-    return near(p:x(),r[1]) and near(p:y(),r[2]) and near(p:w(),r[3]) and near(p:h(),r[4])
+    return geom(p,r[1],r[2],r[3],r[4])
 end
-local function verify_text(p,e,cell)
+local function verify_text(p,e,cell,width,height)
     if cell and not e then return false end
     if p:text()~=e.text then return false end
     if not near(p:font_size(),e.size) then return false end
     if cell then
         local w,h=measure(p)
-        if not w or w>p:w()+.5 or h>p:h()+.5 then return false end
+        if not w or w>width+.5 or h>height+.5 then return false end
     else
         if not p:visible() then return false end
         local tw,th=measure(p)
-        if tw and (tw>p:w()+.05 or th>p:h()+.05) then return false end
+        if tw and (tw>width+.05 or th>height+.05) then return false end
     end
     return true
 end
@@ -144,6 +159,21 @@ function Row:_live()
         and live(self._track) and live(self._fill)
 end
 
+local function update_timer(self,g,value)
+    if self._static_value ~= value then
+        self._static_value = value
+        self._expected_value=self:_fit(self._value,"value",value or "--",g.h*.56)
+        self._value:set_color(WHITE)
+        self._value:set_alpha(1)
+        self._value:set_visible(true)
+        if type(self._value.set_align)=="function" then self._value:set_align("center") end
+    end
+    shape(self._fill,0,g.h-3,g.w*(self._progress or 0),2)
+    local shown=self._progress~=nil
+    if self._fill:visible()~=shown then self._fill:set_visible(shown) end
+    if self._track:visible()~=shown then self._track:set_visible(shown) end
+end
+
 function Row:render(label, value, progress, selected, icon)
     if self._tile then return self:_render_cell(label,value,progress,selected,icon) end
     self._verified = false
@@ -157,19 +187,7 @@ function Row:render(label, value, progress, selected, icon)
         and self._static_icon == icon
     local ok
     if static_same then
-        ok=pcall(function()
-            if self._static_value ~= value then
-                self._static_value = value
-                self._expected_value=self:_fit(self._value,"value",value or "--",g.h*.56)
-                self._value:set_color(WHITE)
-                self._value:set_alpha(1)
-                self._value:set_visible(true)
-                if type(self._value.set_align)=="function" then self._value:set_align("center") end
-            end
-            shape(self._fill,0,g.h-3,g.w*(self._progress or 0),2)
-            self._fill:set_visible(self._progress~=nil)
-            self._track:set_visible(self._progress~=nil)
-        end)
+        ok=pcall(update_timer,self,g,value)
         if not ok then self._static_geometry = nil end
     else
         ok=pcall(function()
@@ -222,14 +240,15 @@ local function verify_temporal_body(self)
     if not geom(self._root,g.x,g.y,g.w,g.h) or not self._root:visible() then return false end
     if not style(self._label,self._selected and ACCENT or DIM,1) or not style(self._value,WHITE,1)
         or not style(self._track,DIM,.2) or not style(self._fill,ACCENT,1) then return false end
-    if not geom(self._label,self._icon_offset or 0,0,g.w*.61-(self._icon_offset or 0),g.h-4)
-        or not geom(self._value,g.w*.62,0,g.w*.38,g.h-4)
-        or not geom(self._track,0,g.h-3,g.w,2)
+    local label_ok,lw,lh=geom(self._label,self._icon_offset or 0,0,g.w*.61-(self._icon_offset or 0),g.h-4)
+    if not label_ok then return false end
+    local value_ok,vw,vh=geom(self._value,g.w*.62,0,g.w*.38,g.h-4)
+    if not value_ok or not geom(self._track,0,g.h-3,g.w,2)
         or not geom(self._fill,0,g.h-3,g.w*(self._progress or 0),2) then return false end
     local lp,le=self._label,self._expected_label
     local vp,ve=self._value,self._expected_value
-    if not verify_text(lp,le,false) then return false end
-    if not verify_text(vp,ve,false) then return false end
+    if not verify_text(lp,le,false,lw,lh) then return false end
+    if not verify_text(vp,ve,false,vw,vh) then return false end
     if self._icon_descriptor then
         if not live(self._icon) or not self._icon:visible() then return false end
         local r=self._icon_descriptor.rect
@@ -248,6 +267,18 @@ function Row:verify()
     if not self:_live() or not self._geometry or not self._expected_label or not self._expected_value then return false end
     local ok,result=pcall(verify_temporal_body,self)
     return ok and result == true
+end
+
+-- A temporal render ends with a complete readback. Only its immediate,
+-- unwrapped caller may consume that proof. A wrapper can mutate after
+-- forwarding the render, so it always incurs the independent check.
+local temporal_render, temporal_verify = Row.render, Row.verify
+function C.render_timer(row,label,value,progress)
+    local render, verify = row.render, row.verify
+    local builtin = not row._tile and render==temporal_render and verify==temporal_verify
+    render(row,label,value,progress)
+    if builtin and row.render==render and row.verify==verify then return row._verified==true end
+    return row:verify()==true
 end
 
 function Row:cell_width(value,e,both)
@@ -598,12 +629,49 @@ function Row:render_grenade_flash(alpha, scale, event_mode)
     return true
 end
 
+local function hide_flash(flash)
+    flash:set_visible(false)
+end
+
 function Row:_hide_grenade_flash(rejected)
     self._flash_active = false
     self._flash_rejected = rejected == true
     local flash = self._grenade_flash
-    if live(flash) then
-        pcall(function() flash:set_visible(false) end)
+    if live(flash) then pcall(hide_flash, flash) end
+    return true
+end
+
+-- All lookups and calls are covered by the same protected read. A failure
+-- anywhere invalidates the flash, including a hidden flash still on screen.
+local function verify_flash(self, flash)
+    if not self._flash_active then return flash:visible() == false end
+    if not self._root or flash:parent() ~= self._root then return false end
+    if self._root:child(FLASH_NAME) ~= flash then return false end
+    local shape = self._flash_shape
+    if type(shape) ~= "table" or #shape ~= 4 or not rect(flash,shape) then return false end
+    if flash:visible() ~= true then return false end
+    local alpha = flash:alpha()
+    if not finite(alpha) or math.abs(alpha - self._flash_alpha) > .005 then return false end
+    local color = flash:color()
+    if not color then return false end
+    local expected = self._flash_mode == "event" and EVENT_COLOR or WHITE
+    if not finite(color.r) or math.abs(color.r - expected.r) > .001
+        or not finite(color.g) or math.abs(color.g - expected.g) > .001
+        or not finite(color.b) or math.abs(color.b - expected.b) > .001 then return false end
+    if flash:layer() ~= FLASH_LAYER then return false end
+    local texture = flash:texture_name()
+    if texture ~= self._flash_texture then
+        local desired = Idstring(self._flash_texture)
+        if not desired or texture:key() ~= desired:key() then return false end
+    end
+    -- An absent atlas getter is native; the producer binds the crop via
+    -- set_image. If a getter exists, require all four live coordinates.
+    local crop = self._flash_rect
+    if type(crop) ~= "table" or #crop ~= 4 then return false end
+    local getter = flash.texture_rect
+    if type(getter) == "function" then
+        local x,y,w,h = getter(flash)
+        return near(x,crop[1]) and near(y,crop[2]) and near(w,crop[3]) and near(h,crop[4])
     end
     return true
 end
@@ -611,59 +679,8 @@ end
 function Row:_verify_grenade_flash()
     if self._flash_rejected == true then return false end
     local flash = self._grenade_flash
-    if not self._flash_active then
-        if live(flash) then
-            local ok, visible = pcall(function() return flash:visible() end)
-            return ok and visible == false
-        end
-        return true
-    end
-    if not live(flash) or not self._root then return false end
-    local ok, result = pcall(function()
-        if flash:parent() ~= self._root then return false end
-        if self._root:child(FLASH_NAME) ~= flash then return false end
-        local shape = self._flash_shape
-        if type(shape) ~= "table" or #shape ~= 4 then return false end
-        if not near(flash:x(), shape[1]) or not near(flash:y(), shape[2])
-            or not near(flash:w(), shape[3]) or not near(flash:h(), shape[4]) then return false end
-        local ok_v, visible = pcall(function() return flash:visible() end)
-        if not ok_v or visible ~= true then return false end
-        local ok_a, alpha = pcall(function() return flash:alpha() end)
-        if not ok_a or not finite(alpha) or math.abs(alpha - self._flash_alpha) > .005 then return false end
-        local ok_c, color = pcall(function() return flash:color() end)
-        if not ok_c or not color then return false end
-        local expected = self._flash_mode == "event" and EVENT_COLOR or WHITE
-        if not finite(color.r) or math.abs(color.r - expected.r) > .001
-            or not finite(color.g) or math.abs(color.g - expected.g) > .001
-            or not finite(color.b) or math.abs(color.b - expected.b) > .001 then return false end
-        local ok_l, layer = pcall(function() return flash:layer() end)
-        if not ok_l or not finite(layer) or layer ~= FLASH_LAYER then return false end
-        local ok_t, texture = pcall(function() return flash:texture_name() end)
-        if not ok_t then return false end
-        local expected = self._flash_texture
-        if texture ~= expected then
-            local ok_id, desired = pcall(Idstring, expected)
-            if not ok_id or not desired then return false end
-            local ok_key, key = pcall(function() return texture:key() end)
-            local ok_want, want = pcall(function() return desired:key() end)
-            if not ok_key or not ok_want or key ~= want then return false end
-        end
-        local rect = self._flash_rect
-        if type(rect) ~= "table" or #rect ~= 4 then return false end
-        local getter = flash.texture_rect
-        if type(getter) == "function" then
-            local ok_r, rx, ry, rw, rh = pcall(getter, flash)
-            if not ok_r or not finite(rx) or not finite(ry)
-                or not finite(rw) or not finite(rh) then return false end
-            if not near(rx, rect[1]) or not near(ry, rect[2])
-                or not near(rw, rect[3]) or not near(rh, rect[4]) then return false end
-        end
-        -- Native Bitmap exposes no texture_rect getter, so the atlas crop cannot be
-        -- read back or certified here. The crop remains bound by the set_image
-        -- producer in render_grenade_flash; the verifier never rewrites it and
-        -- certifies only texture_name plus actual geometry/style/parent/visibility.
-        return true
-    end)
+    if not live(flash) then return not self._flash_active end
+    local ok, result = pcall(verify_flash, self, flash)
     return ok and result == true
 end
 
@@ -697,12 +714,15 @@ local function verify_cell_body(self)
         or not rect(self._cell_bg,s.background) or not rect(self._cell_cut,s.cut)
         or not style(self._cell_bg,WHITE,.05)
         or not style(self._cell_cut,WHITE,.05)) then return false end
-    if not self._root:visible() or not geom(self._root,g.x,g.y,g.w,g.h)
-        or not rect(self._label,s.label) or not rect(self._value,s.value) then return false end
+    if not self._root:visible() or not geom(self._root,g.x,g.y,g.w,g.h) then return false end
+    local label_ok,lw,lh=rect(self._label,s.label)
+    if not label_ok then return false end
+    local value_ok,vw,vh=rect(self._value,s.value)
+    if not value_ok then return false end
     local lp,le=self._label,self._expected_label
     local vp,ve=self._value,self._expected_value
-    if not verify_text(lp,le,true) then return false end
-    if not verify_text(vp,ve,true) then return false end
+    if not verify_text(lp,le,true,lw,lh) then return false end
+    if not verify_text(vp,ve,true,vw,vh) then return false end
     if not self._value:visible() or not style(self._value,WHITE,1) then return false end
     if type(self._value.align)~="function" or self._value:align()~="center" then return false end
     if self._track:visible() or self._fill:visible() then return false end

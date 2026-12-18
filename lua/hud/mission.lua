@@ -151,9 +151,22 @@ local function panel_alive(p)
     return p ~= nil
 end
 
+local function read_field(obj, key)
+    return obj[key]
+end
+
+local function timer_of(self)
+    return self._manager and self._manager._hud_heist_timer
+end
+
+local function read_text_rect(prim) return prim:text_rect() end
+local function read_text(prim) return prim:text() end
+local function read_visible(prim) return prim:visible() end
+local function read_font_size(prim) return prim:font_size() end
+
 local function safe_call(obj, method_name, ...)
     if obj == nil then return CALL_MISSING, nil end
-    local ok_get, method_or_err = pcall(function() return obj[method_name] end)
+    local ok_get, method_or_err = pcall(read_field, obj, method_name)
     if not ok_get then return CALL_ERROR, nil end
     if type(method_or_err) ~= "function" then return CALL_MISSING, nil end
     local ok_call, result = pcall(method_or_err, obj, ...)
@@ -244,9 +257,9 @@ end
 
 function M:_is_timer_enabled()
     if not self._manager then return true end
-    local ok_ht, ht = pcall(function() return self._manager._hud_heist_timer end)
+    local ok_ht, ht = pcall(timer_of, self)
     if not ok_ht or not ht then return true end
-    local ok_en, en = pcall(function() return ht._enabled end)
+    local ok_en, en = pcall(read_field, ht, "_enabled")
     if ok_en and en == false then return false end
     return true
 end
@@ -310,12 +323,12 @@ function M:_try_acquire_native()
     if not self._render_verified then return false end
     if is_vr() then return false end
     if kyohud.settings.enable_mission ~= true then return false end
-    local ok_ht, ht = pcall(function() return self._manager._hud_heist_timer end)
+    local ok_ht, ht = pcall(timer_of, self)
     if not ok_ht or not ht then return false end
-    local ok_en, en = pcall(function() return ht._enabled end)
+    local ok_en, en = pcall(read_field, ht, "_enabled")
     if ok_en and en == false then return false end
     if not self._timer_known then return false end
-    local ok_tt, tt = pcall(function() return ht._timer_text end)
+    local ok_tt, tt = pcall(read_field, ht, "_timer_text")
     if not ok_tt or not tt then return false end
     if not panel_alive(tt) then return false end
     if self._native_timer_text and self._native_timer_text ~= tt then return false end
@@ -391,9 +404,9 @@ end
 function M:_check_native_leaf()
     if not self._native_timer_text then
         if self._native_tainted_leaf then
-            local ok_ht, ht = pcall(function() return self._manager and self._manager._hud_heist_timer end)
+            local ok_ht, ht = pcall(timer_of, self)
             if ok_ht and ht then
-                local ok_tt, tt = pcall(function() return ht._timer_text end)
+                local ok_tt, tt = pcall(read_field, ht, "_timer_text")
                 if ok_tt and tt ~= self._native_tainted_leaf then
                     self._native_tainted_leaf = nil
                 end
@@ -402,9 +415,9 @@ function M:_check_native_leaf()
         return
     end
     if not self._manager then return end
-    local ok_ht, ht = pcall(function() return self._manager._hud_heist_timer end)
+    local ok_ht, ht = pcall(timer_of, self)
     if not ok_ht or not ht then return end
-    local ok_tt, tt = pcall(function() return ht._timer_text end)
+    local ok_tt, tt = pcall(read_field, ht, "_timer_text")
     if not ok_tt or not tt then return end
     if tt == self._native_timer_text then return end
     self:_release_native()
@@ -436,29 +449,31 @@ local function actual_shape_matches(obj, desired)
     return true
 end
 
+local function read_ink(prim, expected)
+    local c = prim:color()
+    return math.abs(c.r-expected.r) < 0.001
+        and math.abs(c.g-expected.g) < 0.001
+        and math.abs(c.b-expected.b) < 0.001
+end
+
 local function ink_matches(prim, expected)
     if not panel_alive(prim) then return false end
-    local ok, result = pcall(function()
-        local c = prim:color()
-        return math.abs(c.r-expected.r) < 0.001
-            and math.abs(c.g-expected.g) < 0.001
-            and math.abs(c.b-expected.b) < 0.001
-    end)
+    local ok, result = pcall(read_ink, prim, expected)
     return ok and result
 end
 
+local function sync_ink(p, expected)
+    if not panel_alive(p) or ink_matches(p, expected) then return end
+    local status, alpha = safe_call(p, "alpha")
+    safe_call(p, "set_color", expected)
+    if status == CALL_OK then safe_call(p, "set_alpha", alpha) end
+end
+
 function M:_sync_inks()
-    for _, item in ipairs({
-        {self._timer_prim, TIMER_COLOR}, {self._title_prim, TITLE_COLOR},
-        {self._bags_label_prim, LABEL_COLOR}, {self._bags_prim, LABEL_COLOR}
-    }) do
-        local p = item[1]
-        if panel_alive(p) and not ink_matches(p, item[2]) then
-            local status, alpha = safe_call(p, "alpha")
-            safe_call(p, "set_color", item[2])
-            if status == CALL_OK then safe_call(p, "set_alpha", alpha) end
-        end
-    end
+    sync_ink(self._timer_prim, TIMER_COLOR)
+    sync_ink(self._title_prim, TITLE_COLOR)
+    sync_ink(self._bags_label_prim, LABEL_COLOR)
+    sync_ink(self._bags_prim, LABEL_COLOR)
 end
 
 local function bg_color_channels(prim)
@@ -477,12 +492,14 @@ local function bg_color_matches(prim, r, g, b)
         and math.abs(cb - b) < 0.001
 end
 
+local BACKGROUND_KEYS = {"timer", "title", "bags"}
+
 function M:_sync_backgrounds()
     local g = self._layout_cache
     if not g or not panel_alive(self._root_panel) then return end
     if self._background_root ~= self._root_panel then self._backgrounds = {}; self._background_root = self._root_panel end
     self._backgrounds = self._backgrounds or {}
-    for _, key in ipairs({"timer", "title", "bags"}) do
+    for _, key in ipairs(BACKGROUND_KEYS) do
         local shape = g[key .. "_bg"]
         local p = self._backgrounds[key]
         local expected_r = key == "timer" and 0 or 11/255
@@ -516,25 +533,41 @@ function M:_sync_backgrounds()
     end
 end
 
+local function background_matches(self, p, key)
+    local c = p:color()
+    local expected = key == "timer" and 0 or 1
+    local visible = not self._render_failed and (key ~= "timer" or (self._timer_known and self:_is_timer_enabled()))
+    return math.abs(c.r - expected * 11/255) < 0.001
+        and math.abs(c.g - expected * 13/255) < 0.001
+        and math.abs(c.b - expected * 17/255) < 0.001
+        and math.abs(p:alpha() - (key == "timer" and 0.86 or 0.80)) < 0.001
+        and p:visible() == (visible == true)
+end
+
 function M:_verify_backgrounds()
     local g = self._layout_cache
     if not g then return false end
-    for _, key in ipairs({"timer", "title", "bags"}) do
+    for _, key in ipairs(BACKGROUND_KEYS) do
         local p = self._backgrounds and self._backgrounds[key]
         if not panel_alive(p) or not actual_shape_matches(p, g[key .. "_bg"]) then return false end
-        local ok, valid = pcall(function()
-            local c = p:color()
-            local expected = key == "timer" and 0 or 1
-            local visible = not self._render_failed and (key ~= "timer" or (self._timer_known and self:_is_timer_enabled()))
-            return math.abs(c.r - expected * 11/255) < 0.001
-                and math.abs(c.g - expected * 13/255) < 0.001
-                and math.abs(c.b - expected * 17/255) < 0.001
-                and math.abs(p:alpha() - (key == "timer" and 0.86 or 0.80)) < 0.001
-                and p:visible() == (visible == true)
-        end)
+        local ok, valid = pcall(background_matches, self, p, key)
         if not ok or not valid then return false end
     end
     return true
+end
+
+local function label_matches(self, p, shape, text, fs)
+    local _,_,w,h = p:text_rect()
+    return p:text() == text and p:visible() == (not self._render_failed)
+        and math.abs(p:font_size()-fs) <= 0.5
+        and is_finite_num(w) and is_finite_num(h)
+        and w <= shape.w+0.5 and h <= shape.h+0.5
+end
+
+local function verify_label(self, p, shape, text, fs)
+    if not panel_alive(p) or not actual_shape_matches(p, shape) then return false end
+    local ok, valid = pcall(label_matches, self, p, shape, text, fs)
+    return ok and valid
 end
 
 function M:_verify_labels(check_timer)
@@ -545,33 +578,22 @@ function M:_verify_labels(check_timer)
         check_timer = self._timer_known and self:_is_timer_enabled() or false
     end
     local fit = self._title_fit
-    local labels = {
-        {self._title_prim, g.title, fit and fit.text, g.font_size, true},
-        {self._bags_label_prim, g.bags_label, self._bags_label_text, 14*g.e, true},
-        {self._bags_prim, g.bags, self._bags_known and tostring(self._bags_count) or "--", 18*g.e, true}
-    }
-    if check_timer then
-        labels[#labels+1] = {self._timer_prim,g.timer,self._timer_text,g.font_size,true}
-    end
+    -- Snapshot the expected labels before engine calls, not the live readings.
+    local title, label, bags, timer = self._title_prim, self._bags_label_prim, self._bags_prim, self._timer_prim
+    local title_text, label_text = fit and fit.text, self._bags_label_text
+    local bags_text = self._bags_known and tostring(self._bags_count) or "--"
+    local timer_text, fs, e = self._timer_text, g.font_size, g.e
+    local title_box, label_box, bags_box, timer_box = g.title, g.bags_label, g.bags, g.timer
     if not ink_matches(self._title_prim, TITLE_COLOR)
         or not ink_matches(self._bags_label_prim, LABEL_COLOR)
         or not ink_matches(self._bags_prim, LABEL_COLOR) then return false end
     if check_timer
         and not ink_matches(self._timer_prim, TIMER_COLOR) then return false end
     if not fit or fit.source ~= (self._title_text or "") or fit.w ~= g.title.w or fit.fs ~= g.font_size then return false end
-    for _, item in ipairs(labels) do
-        local p, shape, text, fs = item[1],item[2],item[3],item[4]
-        if not panel_alive(p) or not actual_shape_matches(p,shape) then return false end
-        local ok, valid = pcall(function()
-            local _,_,w,h = p:text_rect()
-            return p:text() == text and p:visible() == (not self._render_failed)
-                and math.abs(p:font_size()-fs) <= 0.5
-                and is_finite_num(w) and is_finite_num(h)
-                and w <= shape.w+0.5 and h <= shape.h+0.5
-        end)
-        if not ok or not valid then return false end
-    end
-    return true
+    return verify_label(self, title, title_box, title_text, fs)
+        and verify_label(self, label, label_box, label_text, 14*e)
+        and verify_label(self, bags, bags_box, bags_text, 18*e)
+        and (not check_timer or verify_label(self, timer, timer_box, timer_text, fs))
 end
 
 local function trace_native_reject(self, diag, failure, role, stage, depth)
@@ -833,7 +855,7 @@ function M:_verify_render(restoring_objectives)
         return self:_mission_trace_verdict(false, "timer_geometry")
     end
     -- The active timer shape was already read by _verify_labels above.
-    local ok_text, text = pcall(function() return self._timer_prim:text() end)
+    local ok_text, text = pcall(read_text, self._timer_prim)
     if not ok_text or type(text) ~= "string" then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_text_read")
@@ -843,12 +865,12 @@ function M:_verify_render(restoring_objectives)
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_text")
     end
-    local ok_vis, vis = pcall(function() return self._timer_prim:visible() end)
+    local ok_vis, vis = pcall(read_visible, self._timer_prim)
     if not ok_vis or vis ~= true then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_visible")
     end
-    local ok_fs, fs = pcall(function() return self._timer_prim:font_size() end)
+    local ok_fs, fs = pcall(read_font_size, self._timer_prim)
     if not ok_fs or type(fs) ~= "number" or fs <= 0 then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_font_size")
@@ -903,9 +925,9 @@ end
 
 local function capture_timer(mgr, is_realfeed)
     if not mgr then return end
-    local ok_ht, ht = pcall(function() return mgr._hud_heist_timer end)
+    local ok_ht, ht = pcall(read_field, mgr, "_hud_heist_timer")
     if not ok_ht or ht == nil then return end
-    local ok_en, enabled = pcall(function() return ht._enabled end)
+    local ok_en, enabled = pcall(read_field, ht, "_enabled")
     if ok_en and enabled == false then
         M._timer_known = false
         M._timer_text = nil
@@ -915,9 +937,9 @@ local function capture_timer(mgr, is_realfeed)
         end
         return
     end
-    local ok_tt, tt = pcall(function() return ht._timer_text end)
+    local ok_tt, tt = pcall(read_field, ht, "_timer_text")
     if not ok_tt or tt == nil then return end
-    local ok_text, text = pcall(function() return tt:text() end)
+    local ok_text, text = pcall(read_text, tt)
     if not ok_text or type(text) ~= "string" then return end
     if is_realfeed then
         M._timer_text = text
@@ -980,7 +1002,7 @@ function M:_resolve_title()
 end
 
 function M:_resolve_bags()
-    local ok_lm, lm = pcall(function() return managers.loot end)
+    local ok_lm, lm = pcall(read_field, managers, "loot")
     if not ok_lm or not lm then
         self._bags_known = false
         self._bags_count = nil
@@ -1181,7 +1203,7 @@ function M:_sync_timer_prim()
     if read_status ~= CALL_OK or actual_text ~= text then
         local status, _ = safe_call(self._timer_prim, "set_text", text)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._timer_prim:text() end)
+            local ok_rb, rb = pcall(read_text, self._timer_prim)
             if ok_rb and rb == text then
                 self._cached_timer_text = text
             end
@@ -1192,7 +1214,7 @@ function M:_sync_timer_prim()
     if should_show ~= self._cached_timer_visible then
         local status, _ = safe_call(self._timer_prim, "set_visible", should_show)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._timer_prim:visible() end)
+            local ok_rb, rb = pcall(read_visible, self._timer_prim)
             if ok_rb and rb == should_show then
                 self._cached_timer_visible = should_show
             end
@@ -1210,7 +1232,7 @@ function M:_sync_title_prim()
     if not fit or fit.prim ~= self._title_prim or fit.source ~= source or fit.w ~= geom.title.w or fit.fs ~= geom.font_size then
         local p = self._title_prim
         safe_call(p, "set_text", source)
-        local ok, _, _, w, h = pcall(function() return p:text_rect() end)
+        local ok, _, _, w, h = pcall(read_text_rect, p)
         if not ok or not is_finite_num(w) or not is_finite_num(h) then self._title_fit = nil; return end
         local text = source
         if w > geom.title.w then
@@ -1224,7 +1246,7 @@ function M:_sync_title_prim()
                 local mid = math.floor((lo+hi)/2)
                 local candidate = source:sub(1, ends[mid]) .. "..."
                 safe_call(p, "set_text", candidate)
-                local status, _, _, mw, mh = pcall(function() return p:text_rect() end)
+                local status, _, _, mw, mh = pcall(read_text_rect, p)
                 if status and is_finite_num(mw) and is_finite_num(mh)
                     and mw <= geom.title.w and mh <= geom.title.h then
                     best = candidate; lo = mid+1
@@ -1242,7 +1264,7 @@ function M:_sync_title_prim()
     if read_status ~= CALL_OK or actual_text ~= text then
         local status, _ = safe_call(self._title_prim, "set_text", text)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._title_prim:text() end)
+            local ok_rb, rb = pcall(read_text, self._title_prim)
             if ok_rb and rb == text then
                 self._cached_title_text = text
             end
@@ -1252,7 +1274,7 @@ function M:_sync_title_prim()
     if should_show ~= self._cached_title_visible then
         local status, _ = safe_call(self._title_prim, "set_visible", should_show)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._title_prim:visible() end)
+            local ok_rb, rb = pcall(read_visible, self._title_prim)
             if ok_rb and rb == should_show then
                 self._cached_title_visible = should_show
             end
@@ -1268,7 +1290,7 @@ function M:_sync_bags_prim()
     if read_status ~= CALL_OK or actual_text ~= text then
         local status, _ = safe_call(self._bags_prim, "set_text", text)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._bags_prim:text() end)
+            local ok_rb, rb = pcall(read_text, self._bags_prim)
             if ok_rb and rb == text then
                 self._cached_bags_text = text
             end
@@ -1278,7 +1300,7 @@ function M:_sync_bags_prim()
     if should_show ~= self._cached_bags_visible then
         local status, _ = safe_call(self._bags_prim, "set_visible", should_show)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._bags_prim:visible() end)
+            local ok_rb, rb = pcall(read_visible, self._bags_prim)
             if ok_rb and rb == should_show then
                 self._cached_bags_visible = should_show
             end
@@ -1297,7 +1319,7 @@ function M:_sync_bags_label_prim()
     if read_status ~= CALL_OK or actual_text ~= text then
         local status, _ = safe_call(self._bags_label_prim, "set_text", text)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._bags_label_prim:text() end)
+            local ok_rb, rb = pcall(read_text, self._bags_label_prim)
             if ok_rb and rb == text then
                 self._cached_bags_label_text = text
             end
@@ -1307,7 +1329,7 @@ function M:_sync_bags_label_prim()
     if should_show ~= self._cached_bags_label_visible then
         local status, _ = safe_call(self._bags_label_prim, "set_visible", should_show)
         if status == CALL_OK then
-            local ok_rb, rb = pcall(function() return self._bags_label_prim:visible() end)
+            local ok_rb, rb = pcall(read_visible, self._bags_label_prim)
             if ok_rb and rb == should_show then
                 self._cached_bags_label_visible = should_show
             end
@@ -1796,7 +1818,7 @@ function M:update(manager, t, dt)
                     if resolved ~= self._cached_title_text then
                         local status, _ = safe_call(self._title_prim, "set_text", self._title_text)
                         if status == CALL_OK then
-                            local ok_rb, rb = pcall(function() return self._title_prim:text() end)
+                            local ok_rb, rb = pcall(read_text, self._title_prim)
                             if ok_rb and rb == self._title_text then
                                 self._cached_title_text = self._title_text
                             end
@@ -1806,7 +1828,7 @@ function M:update(manager, t, dt)
             end
         end
         if not self._bags_known then
-            local ok_lm, lm = pcall(function() return managers.loot end)
+            local ok_lm, lm = pcall(read_field, managers, "loot")
             if ok_lm and lm then
                 self:_resolve_bags()
                 if self._bags_prim and panel_alive(self._bags_prim) then
@@ -1814,7 +1836,7 @@ function M:update(manager, t, dt)
                     if new_text ~= self._cached_bags_text then
                         local status, _ = safe_call(self._bags_prim, "set_text", new_text)
                         if status == CALL_OK then
-                            local ok_rb, rb = pcall(function() return self._bags_prim:text() end)
+                            local ok_rb, rb = pcall(read_text, self._bags_prim)
                             if ok_rb and rb == new_text then
                                 self._cached_bags_text = new_text
                             end

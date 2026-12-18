@@ -189,7 +189,10 @@ local function refresh(a, method, t, dt)
     local pw, ph = panel_size(a.parent)
     if not (w and h and w > 0 and h > 0 and w == pw and h == ph) then return refused("hold", "root.resized") end
     if method == "loot_value_updated" then return a.view:refresh_loot(), true end
-    if method == "on_ext_inventory_changed" and not a.view:refresh_loot() then return false, true end
+    if method == "on_ext_inventory_changed" then
+        a.view.roster.force = true
+        if not a.view:refresh_loot() then return false, true end
+    end
     return a.view:update(t, dt)
 end
 
@@ -287,6 +290,17 @@ local function arm(hud)
         -- A cold press may replace this candidate in the factory. Report only if
         -- the original show_stats_screen actually returns without our table.
         trace.arm_reason, trace.key, trace.src = ok and reason or "writer.error", key, ok and src or original
+    end
+end
+
+-- The screen routes are detached between presses. Invalidate even when
+-- the next notification has the same bag count and cash value.
+local function rewards_changed(hud)
+    if hud == managers.hud then data.payout, data.estimate = nil, nil end
+end
+for _, key in ipairs({"loot_value_updated", "on_ext_inventory_changed"}) do
+    if type(HUDManager[key]) == "function" then
+        Hooks:PreHook(HUDManager, key, "KyoHUD_TabReward_" .. key, rewards_changed)
     end
 end
 

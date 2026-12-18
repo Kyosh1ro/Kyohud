@@ -23,6 +23,7 @@ local function source()
     local rec = stats and stats._global and stats._global.session
     if session ~= net or heist ~= rec then
         session, heist, peers = net, rec, {}
+        D.estimate, D.payout, D.bots = nil, nil, nil
     end
     return net, stats
 end
@@ -136,16 +137,8 @@ local function read_build(r, peer, now)
     decode_build(r, token, trees, decks)
 end
 
--- Weapon loadout for the team tab. Published primary/secondary ids come from
--- the outfit string already carried by r (read_build's single peer profile
--- fetch), resolved once per factory through UpgradesManager. Drawn ids prefer
--- the live slot units of the row's own inventory; a published id fills a slot
--- only when that slot has no live unit, and an alive but unsupported unit
--- never passes the published item off as held. equipped_primary and
--- equipped_secondary are never called: on a cold cache those getters can
--- sell/acquire weapons. Shown means the engine confirms enabled() and
--- visible(); eligibility requires a nonempty state string outside the hidden
--- set, and for remotes the player-turret registry check.
+-- Humans use their published loadout, never their currently drawn weapon.
+-- Crafted inventory getters can sell/acquire equipment; avoid them entirely.
 local PRIMARY_SEL, SECONDARY_SEL = 2, 1
 local FACTORY_CACHE_MAX = 96
 local factory_cache, factory_order = {}, {}
@@ -244,74 +237,6 @@ local function resolve_factory(factory)
     return weapon_id
 end
 
--- Unit name fallback: a canonical playable id is confirmed first, and the
--- factory resolver is only tried when the name is not itself a weapon id.
-local function weapon_id_from_name(name_id)
-    if type(name_id) ~= "string" or name_id == "" then return nil end
-    if name_id:find("crew", 1, true) then return nil end
-    if valid_weapon(name_id) then return name_id end
-    return resolve_factory(name_id)
-end
-
--- A native _factory_id is authoritative. If present but unsupported the result
--- is nil; it is never substituted with a generic NPC get_name_id. Without a
--- factory, the non-NPC name is preferred over the generic crew default.
-local function unit_weapon_id(unit)
-    local base = get(unit, "base")
-    if not base then return nil end
-    local factory = field(base, "_factory_id")
-    if type(factory) == "string" and factory ~= "" then
-        return resolve_factory(factory:gsub("_npc$", ""))
-    end
-    return weapon_id_from_name(get(base, "non_npc_name_id") or get(base, "get_name_id"))
-end
-
-local HIDDEN_LOCAL_STATES = { mask_off = true, clean = true, civilian = true, player_turret = true, turret = true }
-local HIDDEN_REMOTE_STATES = { mask_off = true, clean = true, civilian = true, player_turret = true }
-
-local function local_eligible()
-    local state = get(managers.player, "current_state")
-    if type(state) ~= "string" or state == "" then return false end
-    return not HIDDEN_LOCAL_STATES[state]
-end
-
-local function remote_eligible(u)
-    local mov = get(u, "movement")
-    local state = mov and get(mov, "current_state_name")
-    if type(state) ~= "string" or state == "" then return false end
-    return not HIDDEN_REMOTE_STATES[state]
-end
-
-local function remote_turret_hidden(id)
-    local pm = managers and managers.player
-    local fn = pm and pm.get_player_turret_for_peer
-    if type(fn) ~= "function" then return false end
-    local ok, turret = pcall(fn, pm, id)
-    if not ok then return false end
-    return turret ~= nil and is_alive(turret)
-end
-
--- The remote occupant is strictly peer:unit(); a stale rec.unit is never
--- substituted, and a live peer unit conflicting with the recorded one is
--- rejected. Local prefers its own peer unit, then the current player unit,
--- and rejects conflicting live identities.
-local function human_unit(peer, rec, me)
-    if peer == me then
-        local pu = get(peer, "unit")
-        local lu = get(managers.player, "player_unit")
-        if is_alive(pu) then
-            if is_alive(lu) and pu ~= lu then return nil end
-            return pu
-        end
-        return is_alive(lu) and lu or nil
-    end
-    local u = get(peer, "unit")
-    if not is_alive(u) then return nil end
-    local ru = rec and rec.unit
-    if ru ~= nil and ru ~= u then return nil end
-    return u
-end
-
 -- Raw factory tokens come from r.outfit (set by read_build; never a second
 -- peer profile fetch), reparsed only when the outfit or the two native outfit
 -- indexes change. Missing indexes are never final: parsing is retried until
@@ -345,83 +270,58 @@ local function published_loadout(r)
     return primary, secondary
 end
 
--- A drawn weapon counts as shown only when the engine reports enabled() and
--- visible() true; the row keeps it, dimmed, otherwise.
-local function weapon_shown(w)
-    return get(w, "enabled") == true and get(w, "visible") == true
+-- Unit name fallback: a canonical playable id is confirmed first, and the
+-- factory resolver is only tried when the name is not itself a weapon id.
+local function weapon_id_from_name(name_id)
+    if type(name_id) ~= "string" or name_id == "" then return nil end
+    if name_id:find("crew", 1, true) then return nil end
+    if valid_weapon(name_id) then return name_id end
+    return resolve_factory(name_id)
 end
 
-local function slot_unit(inv, sel)
-    local w = get(inv, "unit_by_selection", sel)
-    return is_alive(w) and w or nil
+-- A native _factory_id is authoritative. If present but unsupported the result
+-- is nil; it is never substituted with a generic NPC get_name_id. Without a
+-- factory, the non-NPC name is preferred over the generic crew default.
+local function unit_weapon_id(unit)
+    local base = get(unit, "base")
+    if not base then return nil end
+    local factory = field(base, "_factory_id")
+    if type(factory) == "string" and factory ~= "" then
+        return resolve_factory(factory:gsub("_npc$", ""))
+    end
+    return weapon_id_from_name(get(base, "non_npc_name_id") or get(base, "get_name_id"))
 end
 
--- One inventory read per row and one read per live selection unit. Each slot
--- draws the validated id of its own alive slot unit; the published id is used
--- only when that slot has no live unit. Active requires a confirmed eligible
--- nonempty string state, a selected 1/2 slot whose live unit is the equipped
--- one, an exact known id for that slot, and a weapon the engine reports shown
--- through enabled() and visible().
-local function human_weapons(rec, peer, id, me, pw, sw)
-    local is_me = peer == me
-    local u = human_unit(peer, rec, me)
-    local inv = u and get(u, "inventory") or nil
-    local active
+-- AI has no peer profile. Resolve one real slot on arrival/replacement and
+-- invalidate on add_weapons rather than polling an incomplete inventory.
+local function bot_weapon(unit)
+    local inv = get(unit, "inventory")
     if inv then
-        local punit, sunit = slot_unit(inv, PRIMARY_SEL), slot_unit(inv, SECONDARY_SEL)
-        if punit then pw = unit_weapon_id(punit) end
-        if sunit then sw = unit_weapon_id(sunit) end
-        local eligible
-        if is_me then
-            eligible = local_eligible()
-        else
-            eligible = not remote_turret_hidden(id) and remote_eligible(u)
-        end
-        local sel = get(inv, "equipped_selection")
-        local eq = get(inv, "equipped_unit")
-        if eligible and (sel == PRIMARY_SEL or sel == SECONDARY_SEL) then
-            local sel_unit, wid
-            if sel == PRIMARY_SEL then
-                sel_unit, wid = punit, pw
-            else
-                sel_unit, wid = sunit, sw
-            end
-            if sel_unit and sel_unit == eq and wid and weapon_shown(sel_unit) then
-                active = sel
-            end
+        for slot = PRIMARY_SEL, SECONDARY_SEL, -1 do
+            local weapon = get(inv, "unit_by_selection", slot)
+            local id = is_alive(weapon) and unit_weapon_id(weapon)
+            if id then return id end
         end
     end
-    return pw, sw, active
 end
 
--- Bots follow the same drawn-unit and visibility predicate: at most their one
--- actual live weapon is drawn, painted in the PRIMARY lane when the proved
--- equipped live unit is enabled and visible, and dim in the fallback branch.
-local function bot_weapons(rec)
-    local u = rec and rec.unit
-    if not is_alive(u) then return nil, nil end
-    local inv = get(u, "inventory")
-    if not inv then return nil, nil end
-    local wid, active
-    local sel = get(inv, "equipped_selection")
-    local eq = get(inv, "equipped_unit")
-    if integer(sel) and (sel == PRIMARY_SEL or sel == SECONDARY_SEL) and is_alive(eq)
-        and get(inv, "unit_by_selection", sel) == eq then
-        wid = unit_weapon_id(eq)
-        if wid and weapon_shown(eq) then active = PRIMARY_SEL end
-    else
-        for _, s in ipairs({PRIMARY_SEL, SECONDARY_SEL}) do
-            local w = slot_unit(inv, s)
-            if w then
-                local resolved = unit_weapon_id(w)
-                if resolved then
-                    wid = resolved
-                    break
-                end
-            end
-        end
+-- Both TeamAIBase and HuskTeamAIBase receive this loadout from the host.
+-- HUD slots do not identify the local blackmarket's henchman presets.
+local function bot_loadout(unit)
+    if not is_alive(unit) then return end
+    local loadout = field(get(unit, "base"), "_loadout")
+    if type(loadout) ~= "table" then loadout = nil end
+    local factory = loadout and loadout.primary
+    local primary
+    if type(factory) == "string" and factory ~= "" then
+        primary = resolve_factory(factory:gsub("_npc$", ""))
     end
-    return wid, active
+    primary = primary or bot_weapon(unit)
+    local upgrades = tweak_data and tweak_data.upgrades
+    if not loadout or not upgrades then return primary, factory end
+    local ability = upgrades.crew_ability_definitions and upgrades.crew_ability_definitions[loadout.ability]
+    local boost = upgrades.crew_skill_definitions and upgrades.crew_skill_definitions[loadout.skill]
+    return primary, factory, ability and ability.icon, boost and boost.icon
 end
 
 local function published_field(bm, raw, key)
@@ -444,6 +344,7 @@ local function protection(r, peer, me, primary, secondary, team_bonus, lerp, now
         and (not r.armor_retry or not now or now < r.armor_retry) then
         return r.worn, r.risk
     end
+    r.armor_sample = now
     r.armor_market, r.armor_catalog, r.armor_weapons = bm, armors, weapons
     r.armor_primary, r.armor_secondary = primary, secondary
     r.armor_outfit, r.armor_bonus, r.armor_lerp = raw, team_bonus, lerp
@@ -558,19 +459,30 @@ if LuaNetworking and type(LuaNetworking.AddReceiveHook) == "function" then
     end)
 end
 
-function D:open(hud) active = hud end
+function D:open(hud)
+    source()
+    if self.bot_hud ~= hud then
+        self.estimate, self.payout = nil, nil
+        self.bots, self.bot_hud = nil, hud
+    end
+    active = hud
+end
 function D:forget_peer(net, peer, id)
     if session == net and peers[id] and peers[id].peer == peer then peers[id] = nil end
 end
 function D:close(hud)
     if active ~= hud then return end
     active = nil
-    for _, r in pairs(peers) do r.pending, r.next_ping, r.ping, r.armor_market = nil, nil, nil, nil end
+    for _, r in pairs(peers) do
+        r.pending, r.next_ping, r.ping = nil, nil, nil
+        r.reopening = true
+    end
 end
 
 function D:reset(hud)
     if active and active ~= hud then return end
     active, session, heist, peers = nil, nil, nil, {}
+    self.estimate, self.payout, self.bots, self.bot_hud = nil, nil, nil, nil
     factory_cache, factory_order = {}, {}
     factory_manager, factory_weapon_table, factory_definitions, factory_lookup = nil, nil, nil, nil
     outfit_primary_index, outfit_secondary_index = nil, nil
@@ -588,7 +500,27 @@ function D:rows(hud, report, stamp, buffer)
     end
     local my_id, now = me:id(), get(Application, "time")
     local showing = active == hud and enabled()
-    local team_bonus = showing and get(managers.blackmarket, "team_visibility_modifiers")
+    local force = not buffer or buffer.force or buffer.session ~= net or buffer.heist ~= heist
+        or buffer.market ~= managers.blackmarket or buffer.me ~= me
+    -- Four loadouts keyed by occupant identity across presses, never panels or render receipts.
+    if not self.bots or self.bots.manager ~= managers.criminals or self.bots.me ~= me
+        or self.bots.market ~= managers.blackmarket
+        or (buffer and buffer.force) then
+        self.bots = {manager = managers.criminals, me = me, market = managers.blackmarket}
+    end
+    local bots = self.bots
+    local slow = force or not now or not buffer.now or now < buffer.now or now >= buffer.next_static
+    local team_bonus
+    if slow then
+        team_bonus = showing and get(managers.blackmarket, "team_visibility_modifiers")
+        if buffer then
+            buffer.next_static, buffer.force = (now or 0) + 1, nil
+            buffer.session, buffer.heist, buffer.me = net, heist, me
+            buffer.market, buffer.bonus = managers.blackmarket, team_bonus
+        end
+    else
+        team_bonus = buffer.bonus
+    end
     local player_tweak = tweak_data and tweak_data.player
     local lerp = player_tweak and player_tweak.SUSPICION_OFFSET_LERP or .75
     local colors = tweak_data and tweak_data.chat_colors or {}
@@ -608,7 +540,15 @@ function D:rows(hud, report, stamp, buffer)
         if slot and slot >= 1 and slot <= 4 then
             local ai, id = data.ai == true, rec.peer_id
             local peer = not ai and id and (id == my_id and me or net:peer(id))
-            local name = ai and managers.localization:text("menu_" .. rec.name) or get(peer, "name")
+            local row = buffer and buffer[slot] or {}
+            local same = not force and row.rec == rec and row.peer == peer and row.ai == ai
+                and row.character == rec.name and row.unit == rec.unit and row.data == data
+            local bot = ai and showing and bots[slot]
+            if bot and (bot.rec ~= rec or bot.data ~= data or bot.unit ~= rec.unit or bot.character ~= rec.name
+                or bot.upgrades ~= tweak_data.upgrades or bot.weapons ~= tweak_data.weapon) then bot = nil end
+            local refresh = not same or (ai and not bot) or (not ai and slow)
+            local name = not refresh and row.name
+            if not name then name = ai and managers.localization:text("menu_" .. rec.name) or get(peer, "name") end
             if name and name ~= "" then
                 local k, s, v, kp, sp, skills, perk, ping
                 local r
@@ -616,34 +556,79 @@ function D:rows(hud, report, stamp, buffer)
                 if showing and peer and integer(id) and id >= 1 and id <= 4 and peer:id() == id then
                     r = record(id, peer)
                     if peer ~= me then k, s, v, kp, sp = remote_counts(r, id, peer, now) end
-                    read_build(r, peer, now)
-                    skills, perk, ping = r.skills, r.perk, peer == me and 0 or latency(r, peer, now)
-                end
-                local primary_weapon, secondary_weapon, active_weapon, armor, risk
-                if showing then
-                    if ai then
-                        primary_weapon, active_weapon = bot_weapons(rec)
-                    elseif r then
-                        local primary, secondary = published_loadout(r)
-                        primary_weapon, secondary_weapon, active_weapon = human_weapons(rec, peer, id, me, primary, secondary)
+                    -- Native profile is a change hint, never a substitute for the
+                    -- peer getter. Custom providers get a periodic refresh too.
+                    local profile = type(peer) == "table" and rawget(peer, "_profile")
+                    local hint = type(profile) == "table" and rawget(profile, "outfit_string")
+                    if refresh or hint ~= r.raw_outfit then
                         local rt, start
                         if stamp then rt, start = stamp() end
-                        armor, risk = protection(r, peer, me, primary, secondary, team_bonus, lerp, now)
+                        read_build(r, peer, now)
+                        r.raw_outfit = hint
+                        if start then rt:_residual_record("team_tab_profile", start) end
+                    end
+                    skills, perk, ping = r.skills, r.perk, peer == me and 0 or latency(r, peer, now)
+                end
+                local primary_weapon, secondary_weapon, armor, risk
+                if showing then
+                    if ai then
+                        if not bot then
+                            local rt, start
+                            if stamp then rt, start = stamp() end
+                            bot = {rec=rec, data=data, unit=rec.unit, character=rec.name,
+                                upgrades=tweak_data.upgrades, weapons=tweak_data.weapon}
+                            bot.primary, bot.factory, bot.ability, bot.boost = bot_loadout(rec.unit)
+                            bots[slot] = bot
+                            if start then rt:_residual_record("team_tab_bot_read", start) end
+                        end
+                        primary_weapon, row.bot_factory = bot.primary, bot.factory
+                        row.bot_ability, row.bot_boost = bot.ability, bot.boost
+                    elseif r then
+                        local upgrades = tweak_data and tweak_data.upgrades
+                        local definitions = upgrades and upgrades.definitions
+                        if refresh or row.outfit ~= r.outfit or row.definitions ~= definitions
+                            or row.upgrades ~= managers.upgrades or row.catalog ~= tweak_data.weapon then
+                            primary_weapon, secondary_weapon = published_loadout(r)
+                            if buffer then
+                                row.outfit, row.definitions = r.outfit, definitions
+                                row.upgrades, row.catalog = managers.upgrades, tweak_data.weapon
+                            end
+                        else
+                            primary_weapon, secondary_weapon = row.primary_weapon, row.secondary_weapon
+                        end
+                        local rt, start
+                        if stamp then rt, start = stamp() end
+                        -- A quick reopen may reuse a complete published reading, never a
+                        -- fallback or a retry. The full outfit/bonus key still has to match.
+                        if r.reopening then
+                            r.reopening = nil
+                            if r.armor_retry or not now or not r.armor_sample or now < r.armor_sample
+                                or now - r.armor_sample >= (peer == me and 1 or 3) then r.armor_market = nil end
+                        end
+                        armor, risk = protection(r, peer, me, primary_weapon, secondary_weapon, team_bonus, lerp, now)
                         if start then rt:_residual_record("team_tab_armor_read", start) end
                     end
                 end
-                local row = buffer and buffer[slot] or {}
-                if buffer then buffer[slot] = row end
+                if buffer then
+                    row.bot_source = ai and bots[slot] or nil
+                    buffer[slot] = row
+                    row.rec, row.peer, row.character, row.unit, row.data = rec, peer, rec.name, rec.unit, data
+                end
                 row.name, row.ai, row.kills, row.specials, row.revives = name, ai, k, s, v
                 row.kills_partial, row.specials_partial = kp, sp
                 row.skills, row.perk, row.ping = skills, perk, ping
                 row.armor, row.detection_risk = armor, risk
                 row.detection_maxed = risk ~= nil and risk == math.round(lerp * 100)
-                row.primary_weapon, row.secondary_weapon, row.active_weapon = primary_weapon, secondary_weapon, active_weapon
+                if not showing or not ai then row.bot_factory, row.bot_ability, row.bot_boost = nil, nil, nil end
+                row.primary_weapon, row.secondary_weapon = primary_weapon, secondary_weapon
                 row.color = colors[ai and #colors or id] or Color.white
                 rows[slot] = row
             end
         end
+    end
+    for slot = 1, 4 do
+        if not rows[slot] or not rows[slot].ai then bots[slot] = nil end
+        if buffer and not rows[slot] then buffer[slot] = nil end
     end
     return rows
 end

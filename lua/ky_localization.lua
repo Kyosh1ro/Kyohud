@@ -91,6 +91,8 @@ local function add_fallbacks(loc)
         ky_tab_kills = "Kills",
         ky_tab_specials = "Specials",
         ky_tab_weapons = "Weapons",
+        ky_tab_pagers = "Pagers",
+        ky_tab_converts = "Converts",
 
         ky_opt_enable_equipment_desc = "Add local deployables, cable ties, throwable or ability charges and observed timers. Requires HUD Foundation. Special equipment and carried bags remain native. Default off; no native hiding.",
         ky_hud_equipment_deployable = "EQUIPMENT",

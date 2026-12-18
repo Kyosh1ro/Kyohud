@@ -27,6 +27,10 @@ def native_chunks():
 
 
 SETUP = '''
+    local state=managers.groupai:state()
+    function state:whisper_mode() return true end
+    function state:get_nr_successful_alarm_pager_bluffs() return 0 end
+    tweak_data.player=tweak_data.player or {};tweak_data.player.alarm_pager={bluff_success_chance={1,1,1,1,0}}
     local bm=managers.blackmarket; bm.outfit_string_index=BlackMarketManager.outfit_string_index
     tweak_data.blackmarket=tweak_data.blackmarket or {}; tweak_data.blackmarket.armors={level_1={},level_3={},level_7={}}
     tweak_data.blackmarket.melee_weapons={knife={}}; tweak_data.player=tweak_data.player or {}; tweak_data.player.SUSPICION_OFFSET_LERP=.75
@@ -124,7 +128,7 @@ class TeamTabArmorTests(unittest.TestCase):
         ink = vm.globals().tab.armor_ink
         self.assertEqual(ink(4), ('level_7','75',255,42,0,255))
         self.assertEqual(ink(2), ('level_1','23',76,166,255,255))
-        self.assertEqual(weapons.ids(vm,2), [('akm',.35),('deagle',.35)])
+        self.assertEqual(weapons.ids(vm,2), [('akm',1),('deagle',1)])
         # A leading separator is legitimate; an empty field inside the publication still isn't.
         vm.execute("tab.peer._profile.outfit_string=tab.original:gsub(' knife ','  ',1);tab.frame(.26)")
         self.assertEqual(ink(2), 'level_1')

@@ -203,10 +203,10 @@ class AssaultCallCostTests(unittest.TestCase):
         lua, ok = _lua_with_assault_state(assault_mode=False)
         self.assertTrue(ok)
         lua.execute(MOUNT_WARM)
-        lua.execute('''
+        from test_hud_residual_probe import INSTALL_REPORT_LOG
+        lua.execute(INSTALL_REPORT_LOG + '''
             local rt,a,m=kyohud.hud.runtime,kyohud.hud.assault,managers.hud
-            local reads,reports=0,{}
-            function log(s) reports[#reports+1]=s end
+            local reads,reports=0,log_texts
             function os.clock() reads=reads+1; return reads*.001 end
             local player={_alive=true}
             managers.player=managers.player or {}
