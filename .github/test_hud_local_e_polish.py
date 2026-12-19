@@ -29,7 +29,7 @@ class LocalEPolishTests(unittest.TestCase):
             assert(W:verify() and E:verify())
         ''')
 
-    def test_downs_matches_health_typography_and_visible_bar_height(self):
+    def test_downs_keep_upper_typography_above_split_footer(self):
         for width,height in ((1920,1080),(1280,720),(1680,1050)):
             for scale in (.95,1,1.05):
                 with self.subTest(width=width,height=height,scale=scale):
@@ -42,10 +42,11 @@ class LocalEPolishTests(unittest.TestCase):
                         local P=kyohud.hud.player
                         local g=P._gauge
                         assert(not P._downs_label:visible(),'RED: number-only downs badge')
-                        assert(math.abs(P._downs_text:font_size()-g.health_text:font_size())<.05,'RED: actual HP typography')
-                        assert(math.abs(P._downs_bg:h()-g._armor_bg:h())<.05,'RED: visible frame height, not gauge root height')
+                        assert(math.abs(P._downs_text:font_size()-24*360/440*P._layout_cache.e)<.05,'upper typography')
+                        assert(math.abs(P._downs_bg:h()-26*360/440*P._layout_cache.e)<.05,'upper box height')
                         local cy=P._downs_bg:y()+P._downs_bg:h()/2
-                        assert(math.abs(cy-(g.root:y()+g._armor_bg:y()+g._armor_bg:h()/2))<.05)
+                        assert(math.abs(cy-157*P._layout_cache.e)<.05,'upper value line')
+                        assert(cy+P._downs_bg:h()/2<g.root:y())
                         assert(math.abs(cy-(P._downs_text:y()+P._downs_text:h()/2))<.05)
                         assert(P:verify())
                     ''')

@@ -25,18 +25,18 @@ SCALES = [0.95, 1.0, 1.05]
 
 
 class H1HorizontalBudgetReservationTests(unittest.TestCase):
-    """Crew must reserve 380e+gap12e via local_player boundary.
+    """Crew must reserve 380e+44e+gap12e via local_player boundary.
 
     At 1920x1080 scale 1.0 with player/weapons/equipment enabled:
-    - card_w = 432 (nominal reference width)
-    - total_w = 3*432 + 2*20 = 1336
+    - card_w = 328 (nominal reference width)
+    - total_w = 3*328 + 2*6 = 996
     - right edge x+total_w <= localleft-12e where localleft = w-420e
 
     Across resolutions and scales:
-    - card_w = min(432*e, (localleft-12e-x-2*20*e-slack)/3)
+    - card_w = min(328*e, (localleft-12e-x-2*6*e-slack)/3)
     - localleft = w - 420*e (local_player.x)
     - x = 44*e
-    - gap = 20*e
+    - gap = 6*e
     """
 
     def test_crew_reserves_380e_gap12e_not_680(self):
@@ -70,10 +70,10 @@ class H1HorizontalBudgetReservationTests(unittest.TestCase):
                         local us = g.uniform_scale
                         local s = g.scale
                         local e = us * s
-                        local localleft = w - 420 * e
-                        local gap = 20 * e
+                        local localleft = w - (420 + 44) * e
+                        local gap = 6 * e
                         local x = 44 * e
-                        local expected_cardw = math.min(432 * e,
+                        local expected_cardw = math.min(328 * e,
                             (localleft - 12 * e - x - 2 * gap - 1e-6 * us) / 3)
                         local expected_total = 3 * expected_cardw + 2 * gap
                         local right_edge = lc.x + lc.total_w
@@ -132,11 +132,12 @@ class H1HorizontalBudgetReservationTests(unittest.TestCase):
                 ref = r
                 break
 
-        self.assertIsNotNone(ref, "1920x1080 s1.0 must be in results")
-        self.assertAlmostEqual(float(ref.card_w), 432.0, places=2,
-            msg="1920x1080 s1.0: card_w must be 432 (nominal)")
-        self.assertAlmostEqual(float(ref.total_w), 1336.0, places=2,
-            msg="1920x1080 s1.0: total_w must be 1336 (3*432 + 2*20)")
+        if ref is None:
+            self.fail("1920x1080 s1.0 must be in results")
+        self.assertAlmostEqual(float(ref.card_w), 328.0, places=2,
+            msg="1920x1080 s1.0: card_w must be 328 (nominal)")
+        self.assertAlmostEqual(float(ref.total_w), 996.0, places=2,
+            msg="1920x1080 s1.0: total_w must be 996 (3*328 + 2*6)")
 
 
 class H2LocalGroupAnchorTests(unittest.TestCase):
@@ -145,7 +146,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
     At 1920x1080 scale 1.0 with P/W/E enabled and qualified sources:
     - P._layout_cache: positive geometry, w=380e, h=120e, x/y from production formula
     - layout.local_loadout: w=380e, h=102e, same x as P root
-    - Gauge worldy = P.y + 22e (unchanged)
+    - Gauge worldy = P.y + 187e
     - Condition text local y=90e, h=22e within P root
     - Condition change via real callback: no geometry jump
 
@@ -212,7 +213,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
             local s = g.scale
             local e = us * s
             local expected_x = 1920 - 40 * e - 380 * e
-            local expected_y = 1080 - (192 + 32*360/440 + 14) * e
+            local expected_y = 1080 - 241 * e
 
             _p_x = lc.x; _p_y = lc.y; _p_w = lc.w; _p_h = lc.h
             _exp_x = expected_x; _exp_y = expected_y
@@ -227,7 +228,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
 
             local gauge_worldy = P._root:y() + P._gauge.root:y()
             _gauge_worldy = gauge_worldy
-            _gauge_expected_y = P._root:y() + 192 * e
+            _gauge_expected_y = P._root:y() + 187 * e
 
             local dl = P:_desired_layout()
             assert(dl ~= nil, "P:_desired_layout() must return geometry")
@@ -330,14 +331,14 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
                     local gg = layout.resolve(w, h, sc)
                     local ee = gg.uniform_scale * gg.scale
                     local exp_px = w - 420 * ee
-                    local exp_py = h - (192 + 32*360/440 + 14) * ee
+                    local exp_py = h - 241 * ee
                     local exp_lly = exp_py + 84 * ee
                     local pos_ok = plcy ~= nil and plcy.x > 0 and plcy.y > 0
                         and plcy.w > 0 and plcy.h > 0
                     local ll_ok = llcy ~= nil and llcy.w > 0 and llcy.h > 0
                     local certify = P:verify() and W:verify() and E:verify()
                     local gw = P._root:y() + P._gauge.root:y()
-                    local gw_exp = P._root:y() + 192 * ee
+                    local gw_exp = P._root:y() + 187 * ee
                     local dl2 = P:_desired_layout()
                     local cy = dl2.condition_text.y
                     local ch = dl2.condition_text.h
@@ -349,7 +350,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
                         p_h = plcy and plcy.h or -1,
                         exp_px = exp_px, exp_py = exp_py,
                         exp_pw = 380 * ee,
-                        exp_ph = 232 * ee,
+                        exp_ph = 241 * ee,
                         ll_x = llcy and llcy.x or -1,
                         ll_y = llcy and llcy.y or -1,
                         ll_w = llcy and llcy.w or -1,
@@ -400,7 +401,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
         gauge_wy = float(g._gauge_worldy)
         gauge_exp = float(g._gauge_expected_y)
         self.assertAlmostEqual(gauge_wy, gauge_exp, places=1,
-            msg=f"gauge worldy {gauge_wy:.2f} must equal P.y+22e={gauge_exp:.2f}")
+            msg=f"gauge worldy {gauge_wy:.2f} must equal P.y+187e={gauge_exp:.2f}")
 
         cond_y = float(g._cond_y)
         cond_h = float(g._cond_h)
@@ -453,11 +454,11 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
             self.assertAlmostEqual(float(r.p_x), float(r.exp_px), places=1,
                 msg=f"{w}x{h} s{sc}: P x {float(r.p_x):.2f} must match w-420e={float(r.exp_px):.2f}")
             self.assertAlmostEqual(float(r.p_y), float(r.exp_py), places=1,
-                msg=f"{w}x{h} s{sc}: P y {float(r.p_y):.2f} must match h-152e={float(r.exp_py):.2f}")
+                msg=f"{w}x{h} s{sc}: P y {float(r.p_y):.2f} must match h-241e={float(r.exp_py):.2f}")
             self.assertAlmostEqual(float(r.p_w), float(r.exp_pw), places=1,
                 msg=f"{w}x{h} s{sc}: P w {float(r.p_w):.2f} must be 380e={float(r.exp_pw):.2f}")
             self.assertAlmostEqual(float(r.p_h), float(r.exp_ph), places=1,
-                msg=f"{w}x{h} s{sc}: P h {float(r.p_h):.2f} must be 120e={float(r.exp_ph):.2f}")
+                msg=f"{w}x{h} s{sc}: P h {float(r.p_h):.2f} must be 241e={float(r.exp_ph):.2f}")
             self.assertGreater(float(r.ll_x), 0,
                 msg=f"{w}x{h} s{sc}: loadout x must be positive")
             self.assertAlmostEqual(float(r.ll_y), float(r.exp_lly), places=1,
@@ -467,7 +468,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
             self.assertAlmostEqual(float(r.ll_h), float(r.ll_exp_h), places=1,
                 msg=f"{w}x{h} s{sc}: loadout h {float(r.ll_h):.2f} must be 102e={float(r.ll_exp_h):.2f}")
             self.assertAlmostEqual(float(r.gauge_worldy), float(r.gauge_exp_y), places=1,
-                msg=f"{w}x{h} s{sc}: gauge worldy must be P.y+22e")
+                msg=f"{w}x{h} s{sc}: gauge worldy must be P.y+187e")
             self.assertAlmostEqual(float(r.cond_y), float(r.cond_exp_y), places=1,
                 msg=f"{w}x{h} s{sc}: condition y must be 90e")
             self.assertAlmostEqual(float(r.cond_h), float(r.cond_exp_h), places=1,
@@ -495,10 +496,10 @@ class H3CrewLayoutComputationTests(unittest.TestCase):
                     if lc then
                         local g = layout.resolve(w, h, sc)
                         local ee = g.uniform_scale * g.scale
-                        local ll = w - 420 * ee
-                        local gap = 20 * ee
+                        local ll = w - (420 + 44) * ee
+                        local gap = 6 * ee
                         local sl = 1e-6 * g.uniform_scale
-                        local ecw = math.min(432 * ee, (ll - 12*ee - 44*ee - 2*gap - sl) / 3)
+                        local ecw = math.min(328 * ee, (ll - 12*ee - 44*ee - 2*gap - sl) / 3)
                         table.insert(_r, {{w=w,h=h,sc=sc,x=lc.x,y=lc.y,cw=lc.card_w,
                             tw=lc.total_w,sh=lc.state_h,ex=44*ee,ey=h-120*ee,
                             esh=30*ee,ecw=ecw,et=3*ecw+2*gap,ee=ee,ll=ll}})

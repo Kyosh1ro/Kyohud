@@ -73,14 +73,18 @@ function HUDManager:add_teammate_special_equipment(i, data) self._teammate_panel
 function HUDManager:remove_teammate_special_equipment(i, id) self._teammate_panels[i]:remove_special_equipment(id) end
 function HUDManager:clear_player_special_equipments() self._teammate_panels[HUDManager.PLAYER_PANEL]:clear_special_equipment() end
 for i,member in ipairs(mgr._teammate_panels) do
-    member._player_panel=panel_double:panel({name='native_player_'..i})
+    member._panel=panel_double:panel({name='native_slot_'..i})
+    member._player_panel=member._panel:panel({name='player'})
     local bag=member._player_panel:panel({name='carry_panel',visible=false})
+    bag:bitmap({name='bg',w=100,h=32,visible=false})
+    bag:bitmap({name='bag',w=32,h=32,visible=true})
     local value=bag:text({name='value',visible=false})
     member._carry_panel=bag
     function member:set_carry_info(id,amount) bag:set_visible(true); value:set_text(managers.experience:cash_string(amount)) end
     function member:remove_carry_info() bag:set_visible(false) end
 end
 native_bag=mgr._teammate_panels[2]._carry_panel; native_value=native_bag:child('value')
+native_icon=native_bag:child('bag'); native_bg=native_bag:child('bg')
 function HUDManager:set_teammate_carry_info(slot,id,value)
     if slot~=HUDManager.PLAYER_PANEL then self._teammate_panels[slot]:set_carry_info(id,value) end
 end
@@ -160,6 +164,23 @@ def runtime(before_mount='', before_hooks=''):
 
 
 class CarryTests(unittest.TestCase):
+    def test_exact_peer_leaves_follow_certified_badge(self):
+        runtime().execute('''
+            local other=native_bag:rect({name='other'})
+            native_bg:set_alpha(.6)
+            pm:set_synced_carry(remote,'gold',2); frame(1.06)
+            local c=C._cards[2]
+            assert(kyohud.hud.carry:peer_badge_certified(c))
+            assert(native_value:alpha()==0 and native_icon:alpha()==0 and native_bg:alpha()==0,'duplicate')
+            assert(native_bag:visible() and native_bag:alpha()==1 and other:alpha()==1)
+            local label=c._carry_badge.label
+            label:set_alpha(0); frame(1.16)
+            assert(native_value:alpha()==1 and native_icon:alpha()==1 and native_bg:alpha()==.6,'restore')
+            label:set_alpha(1); frame(1.26); assert(native_value:alpha()==0)
+            pm:remove_synced_carry(remote); frame(1.36)
+            assert(native_value:alpha()==1 and native_icon:alpha()==1 and native_bg:alpha()==.6)
+        ''')
+
     def test_mission_drill_has_no_price_at_pickup_dock_or_on_a_crew_card(self):
         lua = runtime()
         lua.execute('''
@@ -167,7 +188,7 @@ class CarryTests(unittest.TestCase):
             assert(badge_text(R._root_panel)=='Perceuse thermique','pickup must not show the default price')
             pm:set_synced_carry(remote,'lance_bag',1); frame(1.06); frame(2.66)
             assert(P._carry_badge.hint:visible() and badge_text(R._root_panel)=='Perceuse thermique')
-            assert(badge_text(C._cards[2].root)=='Perceuse thermique')
+            assert(badge_text(C._cards[2].root)=='Carrying : Perceuse thermique')
             release(false); take('gold',2); assert(badge_text(R._root_panel)=='Or · $400')
         ''')
 
@@ -203,8 +224,8 @@ class CarryTests(unittest.TestCase):
             local b=P._carry_badge.root; local crew=C._cards[2].root:child('kyohud_carry_badge')
             assert(b:visible() and b:child('label'):text()=='Bijoux · $300' and crew:visible())
             local y=screen_y(b); assert(y+b:h()<gy,'local carried loot must be above, not below the HUD')
-            assert(b:h()>=1.75*crew:h() and b:child('label'):font_size()>=1.75*crew:child('label'):font_size())
-            assert(b:child('bag'):w()>=1.75*crew:child('bag'):w())
+            assert(b:h()>=1.4*crew:h() and b:child('label'):font_size()>=1.4*crew:child('label'):font_size())
+            assert(b:child('bag'):w()>=1.4*crew:child('bag'):w())
             local card=acquire_item('bank_manager_key'); frame(3.12)
             local y1=screen_y(b); assert(y1<y and y1+b:h()<screen_y(card) and card:visible())
             local reads,orig=0,card.y; function card:y() reads=reads+1; return orig(self) end
@@ -218,7 +239,7 @@ class CarryTests(unittest.TestCase):
             mgr:clear_player_special_equipments(); frame(3.36)
             assert(screen_y(b)==y and screen_y(gauge)==gy and P:verify() and C:_verify_render())
             assert(P._root:x()==px and P._root:y()==py and P._root:w()==pw and P._root:h()==ph)
-            assert(b:parent():visible() and b:y()>=0 and b:y()+b:h()<=b:parent():h() and crew:child('label'):text()=='Or · $400')
+            assert(b:parent():visible() and b:y()>=0 and b:y()+b:h()<=b:parent():h() and crew:child('label'):text()=='Carrying : Or – $400')
         ''')
 
     def test_one_local_badge_holds_at_center_then_moves_to_its_dock(self):
@@ -509,7 +530,7 @@ class CarryTests(unittest.TestCase):
             assert(not C._cards[2].root:child('kyohud_carry_badge') and P:verify() and C:_verify_render())
             assert(announcement:visible() and native_bag:visible() and native_value:text()=='$150')
             R._root_panel:remove(foreign); DB.has=has; frame(1.12) -- fixture releases its sentinel
-            assert(badge_text(R._root_panel)==nil and announcement:visible() and badge_text(C._cards[2].root)=='Bijoux · $150')
+            assert(badge_text(R._root_panel)==nil and announcement:visible() and badge_text(C._cards[2].root)=='Carrying : Bijoux – $150')
             release(false); finish_stock_close(); take('gold',1); assert(badge_text(R._root_panel)=='Or · $200')
         ''')
 
@@ -530,7 +551,7 @@ class CarryTests(unittest.TestCase):
             take('diamonds',1); pm:set_synced_carry(remote,'gold',2); frame(1.06)
             local native=mgr._teammate_panels[3]._carry_panel
             assert(native:visible() and native:child('value'):text()=='$400')
-            assert(C._cards[2]._name_text:text()=='Host' and badge_text(C._cards[2].root)=='Or · $400')
+            assert(C._cards[2]._name_text:text()=='Host' and badge_text(C._cards[2].root)=='Carrying : Or – $400')
             assert(badge_text(C._cards[1].root)==nil and badge_text(R._root_panel)=='Bijoux · $150')
             local guest=getmetatable(me):new(4,'Guest',9,0,nil); session:_register_peer(guest)
             local ch=managers.criminals:characters()[4]
@@ -538,10 +559,10 @@ class CarryTests(unittest.TestCase):
             pm:set_synced_carry(guest,'diamonds',3) -- received before there is a HUD slot
             ch.data.panel_id=mgr:add_teammate_panel(ch.name,guest:name(),false,4)
             assert(ch.data.panel_id==1); frame(1.12)
-            assert(C._cards[3]._name_text:text()=='Guest' and badge_text(C._cards[3].root)=='Bijoux · $450')
+            assert(C._cards[3]._name_text:text()=='Guest' and badge_text(C._cards[3].root)=='Carrying : Bijoux – $450')
             pm:remove_synced_carry(remote); frame(1.18)
             assert(not native:visible() and badge_text(C._cards[2].root)==nil)
-            assert(badge_text(C._cards[3].root)=='Bijoux · $450' and badge_text(R._root_panel)=='Bijoux · $150')
+            assert(badge_text(C._cards[3].root)=='Carrying : Bijoux – $450' and badge_text(R._root_panel)=='Bijoux · $150')
         ''')
 
     def test_rebuild_while_carrying_remounts_only_owned_badges(self):
@@ -555,7 +576,7 @@ class CarryTests(unittest.TestCase):
             assert(P._root:y()+P._root:h()<=720 and p:visible() and c:visible())
             mgr:_setup_player_info_hud_pd2(); frame(1.66)
             assert(not alive(p) and not alive(c))
-            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Bijoux · $150')
+            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Carrying : Bijoux – $150')
             assert(P._root:y()+P._root:h()<=720 and C:_verify_render() and P:verify())
             local docked=R._root_panel:child('kyohud_carry_badge'); local prompt=R._root_panel:child('kyohud_carry_throw_hint')
             assert(docked:x()>R._root_panel:w()/2 and prompt:visible() and not instruction:visible())
@@ -569,7 +590,7 @@ class CarryTests(unittest.TestCase):
         lua = runtime()
         lua.execute('''
             take('gold',2); pm:set_synced_carry(remote,'diamonds',1); frame(1.06)
-            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Bijoux · $150')
+            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Carrying : Bijoux – $150')
             local old=pm._global.synced_carry
             pm._global.synced_carry={} -- fresh registry from PlayerManager:_setup on the next level
             mgr:init_finalize(); frame(1.12)
@@ -583,7 +604,7 @@ class CarryTests(unittest.TestCase):
             assert(C._cards[2]._name_text:text()=='Next remote' and P:verify() and C:_verify_render())
             assert(badge_text(R._root_panel)==nil and badge_text(C._cards[2].root)==nil)
             take('diamonds',2); pm:set_synced_carry(remote,'gold',3); frame(1.76)
-            assert(badge_text(R._root_panel)=='Bijoux · $300' and badge_text(C._cards[2].root)=='Or · $600')
+            assert(badge_text(R._root_panel)=='Bijoux · $300' and badge_text(C._cards[2].root)=='Carrying : Or – $600')
         ''')
 
     def test_existing_capture_times_carry_publications_and_layout_changes(self):
@@ -610,7 +631,7 @@ class CarryTests(unittest.TestCase):
         lua = runtime()
         counts = lua.execute('''
             take('gold',2); pm:set_synced_carry(remote,'diamonds',2); frame(1.06)
-            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Bijoux · $300')
+            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Carrying : Bijoux – $300')
             local prices,measures=0,0; local value=managers.loot.get_real_value
             function managers.loot:get_real_value(...) prices=prices+1; return value(self,...) end
             for _,parent in ipairs({R._root_panel,C._cards[2].root}) do
@@ -619,7 +640,7 @@ class CarryTests(unittest.TestCase):
             end
             local_reads,crew_reads=0,0
             for i=1,40 do frame(1.06+i/60) end -- includes the ordinary roster refresh
-            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Bijoux · $300')
+            assert(badge_text(R._root_panel)=='Or · $400' and badge_text(C._cards[2].root)=='Carrying : Bijoux – $300')
             return prices,measures,local_reads,crew_reads
         ''')
         self.assertEqual(counts, (0, 0, 0, 0))
@@ -643,7 +664,7 @@ class CarryTests(unittest.TestCase):
             local idle=n
             take('diamonds',2); pm:set_synced_carry(remote,'gold',2); frame(1.60)
             assert(R._root_panel:child('kyohud_carry_badge')==p and badge_text(R._root_panel)=='Bijoux · $300')
-            assert(C._cards[2].root:child('kyohud_carry_badge')==c and badge_text(C._cards[2].root)=='Or · $400')
+            assert(C._cards[2].root:child('kyohud_carry_badge')==c and badge_text(C._cards[2].root)=='Carrying : Or – $400')
             return idle
         ''')
         self.assertEqual(touches, 0)
@@ -676,7 +697,7 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(lua.eval('local_reads+crew_reads'), 0)
         lua.execute('''
             kyohud.settings.enable_player=true; kyohud.settings.enable_crew=true; R:refresh_settings(mgr); frame(1.06)
-            assert(badge_text(R._root_panel)==nil and announcement:visible() and badge_text(C._cards[2].root)=='Bijoux · $0')
+            assert(badge_text(R._root_panel)==nil and announcement:visible() and badge_text(C._cards[2].root)=='Carrying : Bijoux – $0')
             release(false); finish_stock_close(); take('gold',1); assert(badge_text(R._root_panel)=='Or · $200')
         ''')
 
@@ -709,7 +730,7 @@ class CarryTests(unittest.TestCase):
         ''')
         label = lua.eval('badge_text(C._cards[2].root)')
         self.assertIsInstance(label, str)
-        self.assertTrue(label.startswith('Émeraude') and label.endswith('... · $400'), label)
+        self.assertTrue(label.startswith('Carrying : Émeraude') and label.endswith('... – $400'), label)
         lua.execute('''
             local r=C._cards[2].root:child('kyohud_carry_badge'); local label=r:child('label')
             local _,_,w,h=label:text_rect(); assert(w<=label:w()+.01 and h<=label:h()+.01 and label:font_size()>=12)
@@ -727,24 +748,24 @@ class CarryTests(unittest.TestCase):
             take('diamonds',2); pm:set_synced_carry(remote,'gold',3); frame(1.06)
             assert(native_bag:visible() and native_value:text()=='$600' and not announcement:visible())
         ''')
-        self.assertEqual(lua.eval('badge_text(ally_card.root)'), 'Or · $600')
+        self.assertEqual(lua.eval('badge_text(ally_card.root)'), 'Carrying : Or – $600')
         lua.execute('''
             assert(badge_text(R._root_panel)=='Bijoux · $300' and badge_text(C._cards[1].root)==nil)
             local root,bg=ally_card.root,ally_card._backdrop; local badge=root:child('kyohud_carry_badge')
             assert(badge:y()+badge:h()<=ally_card._name_text:y() and math.abs(C._root:y()+root:y()+bg:y()+bg:h()-footer)<.01)
             mgr:set_teammate_condition(2,'mugshot_downed','À terre'); frame(1.12)
             assert(ally_card._status_text:visible() and ally_card._status_text:text()=='À terre')
-            assert(badge_text(root)=='Or · $600' and badge:y()>=ally_card._state_bg:y()+ally_card._state_bg:h())
+            assert(badge_text(root)=='Carrying : Or – $600' and badge:y()>=ally_card._state_bg:y()+ally_card._state_bg:h())
             assert(counter:visible() and counter:text()=='0')
             release(true); frame(1.18)
-            assert(badge_text(R._root_panel)==nil and badge_text(root)=='Or · $600' and counter:text()=='1')
+            assert(badge_text(R._root_panel)==nil and badge_text(root)=='Carrying : Or – $600' and counter:text()=='1')
             pm:remove_synced_carry(remote); frame(1.24)
             assert(not native_bag:visible() and badge_text(root)==nil and counter:text()=='1' and C:_verify_render() and P:verify())
         ''')
 
     def test_arrival_replay_before_panel_id_and_reused_slot(self):
         lua = runtime("pm._global.synced_carry[2]={carry_id='gold',multiplier=2}")
-        self.assertEqual(lua.eval('badge_text(C._cards[2].root)'), 'Or · $400')
+        self.assertEqual(lua.eval('badge_text(C._cards[2].root)'), 'Carrying : Or – $400')
         lua.execute('''
             local ch=managers.criminals:characters()[2]
             local panel=mgr._teammate_panels[2]
@@ -761,13 +782,13 @@ class CarryTests(unittest.TestCase):
             ch.data.panel_id=slot; frame(1.12)
             assert(C._cards[2]._name_text:text()=='Other player' and badge_text(C._cards[2].root)==nil)
             pm:set_synced_carry(peer,'diamonds',1); frame(1.18)
-            assert(badge_text(C._cards[2].root)=='Bijoux · $150' and badge_text(R._root_panel)==nil)
+            assert(badge_text(C._cards[2].root)=='Carrying : Bijoux – $150' and badge_text(R._root_panel)==nil)
             -- An actual arriving carrier: replay happens inside native add, before the next 0.5s poll.
             mgr:remove_teammate_panel(2); ch.data.panel_id=nil
             local newest=getmetatable(me):new(2,'Third',4,0,nil); session:_register_peer(newest)
             pm._global.synced_carry[2]={carry_id='gold',multiplier=3}
             ch.data.panel_id=mgr:add_teammate_panel(ch.name,newest:name(),false,2); frame(1.24)
-            assert(C._cards[2]._name_text:text()=='Third' and badge_text(C._cards[2].root)=='Or · $600')
+            assert(C._cards[2]._name_text:text()=='Third' and badge_text(C._cards[2].root)=='Carrying : Or – $600')
         ''')
 
     def test_local_pickup_throw_and_bank_separate_from_native_announcement(self):

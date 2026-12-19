@@ -114,7 +114,8 @@ class PlayerLegibilityTests(unittest.TestCase):
                     self.assertIsNone(lua.eval('P._armor_label'))
                     lua.execute('''
                         assert(not P._downs_label:visible(),"localized label retained but not drawn")
-                        assert(P._downs_text:font_size()==P._gauge.health_text:font_size())
+                        assert(math.abs(P._downs_text:font_size()-24*360/440*P._layout_cache.e)<.01)
+                        assert(P._gauge.health_text:font_size()==24*P._layout_cache.e)
                         assert(P._downs_label:text()==downs_label)
                         assert(P:verify())
                         local x,y=root:x(),root:y()

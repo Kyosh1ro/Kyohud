@@ -1,25 +1,4 @@
-"""Identity line E — crew_card.lua: name, peer marker, and rank/level text (RED tracer).
-
-Target behavior for identity line E (name zone r0, root 280x120 preserved):
-  - Name "Alpha" alone in peer color
-  - Persistent peer marker rect (_peer_dot) in peer color
-  - Separate rank/level text (_rank_text) as "XXI·100" (rank as roman · level)
-  - rank=0 → level alone without fake roman
-  - Missing level/rank → no invented value
-  - Bot: localized name + IA suffix, no invented level
-
-Name budget measured after marker and rank reservation.
-Name and rank measured via select(3/4, p:text_rect()) for ink w/h; ink fits panel;
-peer rect verified via geometry/bounds (no text_rect, no font_size);
-peer/name/rank bounds disjoint in parent-local coordinates.
-Card:verify positive.
-
-Corruption then repair on _peer_dot and _rank_text primitives.
-
-RED: assertions on new fields (_peer_dot, _rank_text) and name behavior
-will fail because production crew_card.lua has not been updated yet.
-The name "Alpha" alone assertion is placed FIRST to make RED significant.
-"""
+"""White callsign, tinted peer marker and localized AI or rank label."""
 import unittest
 from test_hud_crew_card import _lua, CREW_CARD_PATH
 
@@ -62,11 +41,11 @@ class CrewCardEIdentityNameAlphaTests(unittest.TestCase):
 
         # Name in peer color
         self.assertAlmostEqual(float(g._name_r), 0.2, places=1,
-            msg="name color .r must match actor.color.r (peer color)")
+            msg="name color .r must match peer")
         self.assertAlmostEqual(float(g._name_g), 0.6, places=1,
-            msg="name color .g must match actor.color.g (peer color)")
+            msg="name color .g must match peer")
         self.assertAlmostEqual(float(g._name_b), 1.0, places=1,
-            msg="name color .b must match actor.color.b (peer color)")
+            msg="name color .b must match peer")
 
 
 class CrewCardEIdentityPeerMarkerTests(unittest.TestCase):
@@ -264,7 +243,7 @@ class CrewCardEIdentityBotNoLevelTests(unittest.TestCase):
 
         self.assertEqual(g._name_text, "Dallas",
             "bot name must be exactly 'Dallas' without AI suffix")
-        self.assertEqual(g._rank_text, "",
+        self.assertEqual(g._rank_text, "IA",
             "bot must not have invented level/rank")
 
 

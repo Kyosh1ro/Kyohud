@@ -1,4 +1,4 @@
-"""Slot labels and an owned downs cell left of unchanged local health geometry."""
+"""Slot labels and an owned downs cell above unchanged local health geometry."""
 import unittest
 from test_hud_local_e_compact import mounted
 
@@ -27,7 +27,7 @@ class SlotLabelsDownsBoxTests(unittest.TestCase):
             end
             local P=kyohud.hud.player
             local d=P:_desired_layout()
-            assert(d.downs_box.x+d.downs_box.w<d.gauge.x,'RED: downs box left of gauge')
+            assert(d.downs_box.y+d.downs_box.h<d.gauge.y,'downs above gauge')
             assert(d.downs_label_fs==d.downs_text_fs,'RED: same downs font size')
             assert(d.downs_label.y==d.downs_text.y and d.downs_label.h==d.downs_text.h,'RED: shared downs text line')
         ''')
@@ -56,20 +56,19 @@ class SlotLabelsDownsBoxTests(unittest.TestCase):
             assert(W:verify() and E:verify())
         ''')
 
-    def test_downs_cell_is_left_of_health_without_moving_the_gauge(self):
+    def test_downs_cell_is_after_gear_above_full_width_gauge(self):
         lua=mounted()
         lua.execute(r'''
             local P=kyohud.hud.player
             assert(P._downs_bg,'RED: owned downs background')
             local d=P:_desired_layout()
-            assert(d.downs_box.x+d.downs_box.w<d.gauge.x,'RED: cell left of health')
+            assert(P._root:x()+d.downs_box.x>E._root:x()+E._root:w(),'cell after equipment')
             local e=W._layout_cache.e
-            local margin=40*e
-            local old_x=RT._root_panel:w()-margin-300*e
-            assert(math.abs(P._root:x()+d.gauge.x-old_x)<.05,'gauge world X preserved')
-            assert(math.abs(d.gauge.w-300*e)<.05)
-            assert(math.abs(d.gauge.h-42*360*e/440)<.05)
-            assert(math.abs(d.downs_box.y-(d.gauge.y+P._gauge._armor_bg:y()))<.05)
+            local left=W._root:x()
+            assert(math.abs(P._root:x()+d.gauge.x-left)<.05,'gauge starts under weapons')
+            assert(math.abs(d.gauge.w-426*e)<.05)
+            assert(math.abs(d.gauge.h-54*e)<.05)
+            assert(math.abs(d.downs_box.y+d.downs_box.h/2-157*e)<.05)
             assert(P:verify())
             local bg=P._downs_bg
             local x,y,w,h=bg:x(),bg:y(),bg:w(),bg:h()
@@ -103,9 +102,10 @@ class SlotLabelsDownsBoxTests(unittest.TestCase):
                         assert(not W._cards[1]._name_text:visible())
                         assert(W._cards[2]._name_text:text()=='')
                         assert(not W._cards[2]._name_text:visible())
-                        assert(d.downs_box.x+d.downs_box.w<d.gauge.x)
-                        assert(math.abs(d.gauge.w-300*e)<.05)
-                        assert(math.abs(P._root:x()+d.gauge.x-(pw-40*e-300*e))<.05)
+                        assert(d.downs_box.y+d.downs_box.h<d.gauge.y)
+                        assert(math.abs(P._root:x()+d.downs_box.x-E._root:x()-E._root:w()-16*e)<.05)
+                        assert(math.abs(d.gauge.w-426*e)<.05)
+                        assert(math.abs(P._root:x()+d.gauge.x-(pw-464*e))<.05)
                     ''')
 
     def test_downs_background_style_recovery_and_lifecycle(self):

@@ -1102,7 +1102,8 @@ function M:_geometry()
     local b,ph = safe_call(self._parent,"h")
     local layout=kyohud.hud.layout
     if not a or not b or not layout then return nil end
-    local g=layout.local_loadout(pw,ph,kyohud.settings.hud_scale)
+    local settings=kyohud.settings
+    local g=layout.local_loadout(pw,ph,settings.hud_scale,settings.enable_player and settings.enable_weapons)
     if not g then return nil end
     local weapons=kyohud.hud.weapons
     local used=0
@@ -1112,7 +1113,7 @@ function M:_geometry()
     local width=used>0 and g.w-used-g.trailing or (self._required_width or g.w-2*g.trailing)
     if width<=0 or width+.5<(self._required_width or 0) then return nil end
     local th=self._temporal_height or 0
-    return {x=g.x+g.w-g.trailing-width,y=g.y-th,w=width,h=g.h+th,e=g.e}
+    return {x=g.x+g.w-g.trailing-width,y=g.y-th,w=width,h=g.h+th,e=g.e,joined=g.joined}
 end
 
 function M:mount(manager)
@@ -2792,6 +2793,15 @@ local function layout_matches(panel, g, certify)
     return ok and matches == true
 end
 
+-- Selection remains authoritative even when there is no alternative to show.
+local function has_charge(entry)
+    if not entry then return false end
+    for _, q in ipairs(entry.quantities) do
+        if q.known and is_valid_positive_quantity(q.raw) then return true end
+    end
+    return false
+end
+
 function M:_present()
     self._kingpin_present_cache = nil
     if not live(self._root) or not self._rows then return end
@@ -2819,7 +2829,9 @@ function M:_present()
                 for _,q in ipairs(entry.quantities) do counts[#counts+1]=count_text(q,texts.unlimited) end
                 value=#counts>0 and table.concat(counts,"|") or "--"
             end
-            cells[#cells+1]={i=i,id=entry.equipment_id,label=label,value=value,selected=snap.selected_effective==entry.equipment_id,icon=self:_icon(td and td.icon)}
+            cells[#cells+1]={i=i,id=entry.equipment_id,label=label,value=value,
+                selected=snap.selected_effective==entry.equipment_id and has_charge(by_index[3-i]),
+                icon=self:_icon(td and td.icon)}
         end
     end
     cells[#cells+1]={i=3,label=texts.cables,value=count_text(snap.cables,texts.unlimited),icon=self:_icon("equipment_cable_ties")}
@@ -2884,7 +2896,7 @@ function M:_present()
         local row=self._rows[cell.i]
         local start=probe_rt and probe_rt:_residual_stamp()
         row._width_id=cell.id
-        row:cell_layout(x,self._temporal_height+12*base.e,cell.w,base.h-22*base.e,geom.e,cell.both)
+        row:cell_layout(x,self._temporal_height+(geom.joined and 8 or 12)*base.e,cell.w,(geom.joined and 60 or 80)*base.e,geom.e,cell.both,geom.joined)
         row:render(cell.label,cell.value,cell.progress,cell.selected,cell.icon)
         if start then probe_rt:_residual_record(row._cell_surface and "gear_dds" or "gear_mesh",start) end
         self._visible_rows[cell.i]=true

@@ -1,20 +1,4 @@
-"""Bot minimal presentation -- crew_card.lua: name only + blue health bar (RED tracer).
-
-Bot contract (minimal):
-  - Bot (ai=true) name: localized "Dallas" WITHOUT "IA" suffix, even when name is nil.
-  - No visible square: _peer_dot hidden (visible=false).
-  - _rank_text and ALL other texts except _name_text hidden.
-  - _health_fill and _hp_bg visible (blue health bar, fixed blue RGB(.35,.70,.95)).
-  - Health ratio .42 then .1: color uses fixed blue {r=.35,g=.70,b=.95}, NOT threshold.
-  - Unknown health (valid=false): fill width 0, no invented number, root visible.
-  - Human presentation: name+peer color, gauges visible, %HP/armor text hidden.
-  - After bot->human->bot transition: no visible leak, same primitives.
-  - Certification: making weapon text visible or wrong fill color => verify false,
-    then update restores true with same objects.
-
-RED: production crew_card.lua currently shows "Dallas IA" and health_text visible.
-First expected failure: name "Dallas IA" != "Dallas" or health_text visible.
-"""
+"""AI identity, blue health rail and transitions without invented equipment."""
 import unittest
 
 from test_hud_crew_card import _lua
@@ -360,10 +344,10 @@ class CrewCardBotMinimalTransitionTests(unittest.TestCase):
         self.assertTrue(bool(g._v1), "verify must be true after bot update")
         self.assertEqual(g._name1, "Dallas",
             "bot name must be localized 'Dallas' WITHOUT 'IA' suffix")
-        self.assertFalse(bool(g._peer_dot_v1),
-            "bot: _peer_dot must be invisible (no square)")
-        self.assertFalse(bool(g._rank_v1),
-            "bot: _rank_text must be invisible (no level/rank)")
+        self.assertTrue(bool(g._peer_dot_v1),
+            "AI marker and label remain visible")
+        self.assertTrue(bool(g._rank_v1),
+            "AI marker and label remain visible")
         self.assertFalse(bool(g._hp_text_v1),
             "bot: _health_text must be invisible (no percentage)")
         self.assertTrue(bool(g._hp_bg_v1),
@@ -436,10 +420,10 @@ class CrewCardBotMinimalTransitionTests(unittest.TestCase):
         self.assertTrue(bool(g._v3), "verify must be true for bot unknown")
         self.assertEqual(g._name3, "Hoxton",
             "bot name must be localized 'Hoxton' (character_name=american)")
-        self.assertFalse(bool(g._peer_dot_v3),
-            "bot: _peer_dot invisible again (no square)")
-        self.assertFalse(bool(g._rank_v3),
-            "bot: _rank_text invisible again")
+        self.assertTrue(bool(g._peer_dot_v3),
+            "AI marker and label remain visible")
+        self.assertTrue(bool(g._rank_v3),
+            "AI marker and label remain visible")
         self.assertFalse(bool(g._hp_text_v3),
             "bot: _health_text invisible again (no percentage)")
         self.assertTrue(bool(g._hp_bg_v3),

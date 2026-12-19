@@ -23,7 +23,7 @@ class TestHudWeaponsReadback(unittest.TestCase):
             local _desired = (card._w - card._compact_clip_w) / 2
             return _immediate, _healthy, _bad, _repaired, _same, _x, _desired
         """)
-        self.assertEqual(_immediate, "6 / 26")
+        self.assertEqual(_immediate, "006 / 026")
         self.assertTrue(_healthy)
         self.assertFalse(_bad)
         self.assertTrue(_repaired)

@@ -83,8 +83,9 @@ function w.check_card(expected)
         local p=card._interaction_text
         if g.visible(p) then
             assert(attached(p,card.root) and attached(card.root,kyohud.hud.crew._root) and card:verify())
-            assert(g.visible(card._name_text) and card._name_text:text()==s.helper:name(),'action shown on the wrong crew card')
-            values[#values+1]=p:text()
+            assert(not g.visible(card._name_text) and card._name_text:text()==s.helper:name(),'action shown on the wrong crew card')
+            assert(g.visible(card._rank_text))
+            values[#values+1]=p:text()..' '..card._rank_text:text()
         end
     end
     assert(#values==(expected and 1 or 0) and values[1]==expected,'unexpected owned card action: '..table.concat(values,','))

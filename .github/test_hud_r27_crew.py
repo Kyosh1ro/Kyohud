@@ -98,7 +98,7 @@ class CrewR27Tests(unittest.TestCase):
             assert(not card._condition_icon:visible() and icon:alpha()==.83)
             assert(second._condition_icon:visible() and oi:alpha()==0,'another peer lost its icon lease')
             condition('mugshot_cuffed','Cuffed');update(2.3)
-            assert(not card._condition_icon:visible() and icon:alpha()==.83,'cuffed must stay native, not show downed')
+            assert(icon:alpha()==0 and card._status_text:visible() and card._exp.condition=='mugshot_cuffed','cuffed must replace only the matched icon, not show downed')
             condition('mugshot_normal','');update(2.4)
             assert(not card._condition_icon:visible() and second._condition_icon:visible())
             m:set_teammate_condition(3,'mugshot_normal','');oi:set_visible(false);update(2.5)

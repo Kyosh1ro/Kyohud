@@ -1,7 +1,4 @@
-"""Crew Card horizontal layout test (RED tracer).
-
-Tests horizontal card layout: armor gauge LEFT, weapon text RIGHT.
-"""
+"""Crew identity above two full-width rails, equipment left of ammunition."""
 import unittest
 from test_hud_crew_card import _lua
 from test_hud_crew import _lua as crew_lua
@@ -74,7 +71,7 @@ class CrewCardHorizontalLayoutTests(unittest.TestCase):
             _G.update_ok = _G.inst:update(_G.actor, 1)
             _G.verify_ok = _G.inst:verify()
 
-            local ar_bg = _G.inst._ar_bg
+            _G.card_width = _G.inst.root:w()
             local weapon_text = _G.inst._weapon_text
             local name_text = _G.inst._name_text
             local rank_text = _G.inst._rank_text
@@ -82,7 +79,7 @@ class CrewCardHorizontalLayoutTests(unittest.TestCase):
             local cables_text = _G.inst._cables_text
             local projectile_text = _G.inst._projectile_text
 
-            _G.ar_bg_right = ar_bg:x() + ar_bg:w()
+            _G.rail_bottom = _G.inst._hp_bg:y()+_G.inst._hp_bg:h()
             _G.weapon_x = weapon_text:x()
             _G.name_right = name_text:x() + name_text:w()
             _G.rank_right = rank_text:x() + rank_text:w()
@@ -107,23 +104,23 @@ class CrewCardHorizontalLayoutTests(unittest.TestCase):
 
         g = lua.globals()
 
-        self.assertLess(float(g.ar_bg_right), float(g.weapon_x),
-            "armor background right edge must be < weapon_text:x() (LEFT gauge vs RIGHT weapon)")
+        self.assertLess(float(g.rail_bottom), float(g.weapon_y))
 
-        self.assertLessEqual(float(g.name_right), float(g.weapon_x),
-            "name right edge must be <= weapon x")
-        self.assertLessEqual(float(g.rank_right), float(g.weapon_x),
-            "rank right edge must be <= weapon x")
 
-        self.assertGreaterEqual(float(g.eq_x), float(g.weapon_x),
-            "equipment text x must be >= weapon x")
-        self.assertGreaterEqual(float(g.cb_x), float(g.weapon_x),
-            "cables text x must be >= weapon x")
-        self.assertGreaterEqual(float(g.pj_x), float(g.weapon_x),
-            "projectile text x must be >= weapon x")
+        self.assertLess(float(g.name_right), float(g.rank_right))
 
-        self.assertGreater(float(g.eq_y), float(g.weapon_y),
-            "equipment y must be > weapon y")
+        self.assertLess(float(g.rank_right), float(g.card_width))
+
+
+        self.assertGreater(float(g.eq_x), float(g.weapon_x),
+            "equipment text x must be > weapon x")
+        self.assertGreater(float(g.cb_x), float(g.weapon_x),
+            "cables text x must be > weapon x")
+        self.assertGreater(float(g.pj_x), float(g.weapon_x),
+            "projectile text x must be > weapon x")
+
+        self.assertLess(float(g.eq_y), float(g.weapon_y))
+
 
         self.assertTrue(bool(g.update_ok),
             "update must return true")
@@ -191,8 +188,8 @@ class CrewOwnerLayoutTests(unittest.TestCase):
     def test_pure_owner_layout_across_sizes_and_scales(self):
         """Pure-owner layout: _compute_layout with correct receiver across 12 combos.
         Expected from actual layout.resolve: eff=us*s, x=44e,
-        rightboundary=local_player.x-12e, gap=20e,
-        expected_card_w=min(432e,(rightboundary-x-2*gap-slack)/3).
+        rightboundary=local_player.x-12e, gap=6e,
+        expected_card_w=min(328e,(rightboundary-x-2*gap-slack)/3).
         Assert card width exact, gap exact, x+total<=boundary, card_h=120e,
         y=h-120e.
         """
@@ -223,10 +220,10 @@ class CrewOwnerLayoutTests(unittest.TestCase):
                     local margin_x = geom.margin_x
 
                     local lp = layout.local_player(w, h, scale)
-                    local rightboundary = lp and (lp.x - 12 * eff) or 0
-                    local gap_expected = 20 * eff
+                    local rightboundary = lp and (lp.x - lp.downs_column - 12 * eff) or 0
+                    local gap_expected = 6 * eff
                     local x_expected = 44 * eff
-                    local card_w_expected = math.min(432 * eff, (rightboundary - x_expected - 2 * gap_expected - 1e-6 * us) / 3)
+                    local card_w_expected = math.min(328 * eff, (rightboundary - x_expected - 2 * gap_expected - 1e-6 * us) / 3)
                     local card_h_expected = 120 * eff
                     local y_expected = h - card_h_expected
 

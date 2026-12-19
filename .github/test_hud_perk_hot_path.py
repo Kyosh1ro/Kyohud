@@ -52,12 +52,12 @@ class PerkHotPathTests(unittest.TestCase):
         pcall=function(...) guards=guards+1; return protect(...) end
         local valid=card:_all_live()
         pcall=protect; alive=old
-        assert(valid and calls==57 and checked[card.root] and checked[card._deck_damage_right])
+        assert(valid and calls==59 and checked[card._tile] and checked[card._alert_text] and checked[card.root] and checked[card._deck_damage_right])
         assert(guards==1, 'nested protection: '..guards)
-        for _,fail in ipairs({card._health_text,card._deck_dodge,card._deck_damage_right}) do
+        for _,fail in ipairs({card._health_text,card._deck_dodge,card._deck_damage_right,card._tile,card._alert_text}) do
             alive=function(p) if p==fail then error('unreadable') end;return old(p) end
             assert(not card:_all_live())
-            if fail~=card._health_text then assert(not card:verify_deck()) end
+            if fail==card._deck_dodge or fail==card._deck_damage_right then assert(not card:verify_deck()) end
             alive=function(p) if p==fail then return 1 end;return old(p) end
             assert(not card:_all_live())
             alive=old; assert(card:_all_live() and card:verify_deck())

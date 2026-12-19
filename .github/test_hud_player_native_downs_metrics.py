@@ -26,8 +26,8 @@ class NativeDownsMetricsTests(unittest.TestCase):
                     RT:refresh_settings(managers.hud);RT:update(managers.hud,2,.1)
                     assert(P:verify() and root:visible(),'RED: native downs line height must not hide health')
                     assert(P._root==root and P._gauge==gauge and P._downs_bg==bg)
-                    assert(number:font_size()==gauge.health_text:font_size(),'no font-size workaround')
-                    assert(math.abs(bg:h()-gauge._armor_bg:h())<.05,'background unchanged')
+                    assert(math.abs(number:font_size()-24*360/440*P._layout_cache.e)<.01,'no font-size workaround')
+                    assert(math.abs(bg:h()-26*360/440*P._layout_cache.e)<.05,'background unchanged')
                     for _,value in ipairs({'--','0','3'}) do
                         local snap={health={valid=false},armor={valid=false}}
                         if value~='--' then snap.downs=tonumber(value) end

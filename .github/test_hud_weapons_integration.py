@@ -175,14 +175,10 @@ class WeaponsRuntimeLifecycleTests(unittest.TestCase):
             "RED: _cards[1]._ammo_text must exist as component instance primitive")
         self.assertIsNotNone(g._card2_ammo_ref,
             "RED: _cards[2]._ammo_text must exist as component instance primitive")
-        self.assertEqual(g._ammo1_before, "6 / 26",
-            "RED: initial _cards[1]._ammo_text:text() must be '6 / 26'")
-        self.assertEqual(g._ammo2_before, "25 / 95",
-            "RED: initial _cards[2]._ammo_text:text() must be '25 / 95'")
-        self.assertEqual(g._ammo1_after, "4 / 26",
-            "RED: after mutation _cards[1]._ammo_text:text() must be '4 / 26'")
-        self.assertEqual(g._ammo2_after, "20 / 90",
-            "RED: after mutation _cards[2]._ammo_text:text() must be '20 / 90'")
+        self.assertEqual(g._ammo1_before, "006 / 026")
+        self.assertEqual(g._ammo2_before, "025 / 095")
+        self.assertEqual(g._ammo1_after, "004 / 026")
+        self.assertEqual(g._ammo2_after, "020 / 090")
         self.assertTrue(bool(g._same_refs),
             "RED: saved _ammo_text refs must be identical to current WEAP._cards _ammo_text after update")
 
@@ -248,8 +244,7 @@ class WeaponsTurretStateTests(unittest.TestCase):
             "RED: turret state must set weapons root visible=false")
         self.assertTrue(bool(g._root_vis_standard),
             "RED: standard state must restore weapons root visible=true")
-        self.assertEqual(g._ammo1_standard, "6 / 26",
-            "RED: standard recovery must show fresh values '6 / 26'")
+        self.assertEqual(g._ammo1_standard, "006 / 026")
 
     def test_runtime_rebuild_and_destroy_safe(self):
         lua, weapons_ok, _ = _lua_with_weapons_runtime()

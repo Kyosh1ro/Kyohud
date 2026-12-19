@@ -38,7 +38,7 @@ Render rules:
      _equipment_text: "{deployable.name_id} x{amount}" or "--" none.
      _cables_text: "x{amount}" (zero is valid, not empty).
      _projectile_text: "{kind} charge{amount}" or "--" none.
-  interaction: enabled+!success -> "{tweak_data_id} {progress}%"; success/!enabled/absent -> "".
+  interaction: enabled+!success -> action in name slot, progress in rank slot; success/!enabled/absent -> "".
   status: downs+condition_text, e.g. "0 normal" or "1 bleed_out"; "--" when downs nil or condition_text nil.
 
 Primitive identity: update() must reuse the same text/fill references.
@@ -221,7 +221,7 @@ class CrewCardThreeIndependentCards280x120Tests(unittest.TestCase):
             _c1_eq = c1._equipment_text:text()
             _c1_ct_text = c1._cables_text:text()
             _c1_pt_text = c1._projectile_text:text()
-            _c1_int = c1._interaction_text:text()
+            _c1_int = c1._interaction_text:text()..' '..c1._rank_text:text()
             _c1_status = c1._status_text:text()
 
             _c2_name = c2._name_text:text()

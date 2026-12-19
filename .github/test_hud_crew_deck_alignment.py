@@ -38,19 +38,19 @@ LUA = r'''
                 phase..": absorption uses only blue")
         end
         assert(near(top:x(), x) and near(top:y(), y) and near(top:w(), w)
-            and near(top:y()+thickness, hp:y()), phase..": absorb starts on the gray armor track")
-        assert(near(bottom:x(), x) and near(bottom:y(), hp:y()+hp:h()) and near(bottom:w(), w)
+            and near(top:h(), thickness) and y+h < hp:y())
+        assert(near(bottom:x(), x) and near(bottom:h(), thickness) and near(bottom:w(), w)
             and near(bottom:y()+bottom:h(), y+h))
-        assert(near(left:x(), x) and near(left:x()+left:w(), hp:x())
-            and near(right:x(), hp:x()+hp:w()) and near(right:x()+right:w(), x+w)
-            and near(left:y(), hp:y()) and near(right:y(), hp:y())
-            and near(left:h(), hp:h()) and near(right:h(), hp:h()))
+        assert(near(left:x(), x) and near(left:w(), thickness)
+            and near(right:w(), thickness) and near(right:x()+right:w(), x+w)
+            and near(left:y(), y) and near(right:y(), y)
+            and near(left:h(), h) and near(right:h(), h))
         local color = card._armor_fill:color()
         assert(near(color.r, armor_fill.r) and near(color.g, armor_fill.g) and near(color.b, armor_fill.b))
         for _, p in ipairs({current, total}) do
             local color = p:color()
             assert(p:visible() and p:h()>0 and near(p:x(), armor:x()) and near(p:y(), armor:y())
-                and near(p:y()+p:h(), hp:y()), phase..": meter stays in top armor border")
+                and p:y()+p:h() <= armor:y()+armor:h())
             assert(color.b>color.g and color.g>color.r and p:alpha()>0 and p:alpha()<1)
         end
         assert(current:color().b>total:color().b)
@@ -95,7 +95,7 @@ class CrewDeckAlignmentTests(unittest.TestCase):
             local source = {r=178/255, g=104/255, b=89/255}
             actor.color, actor.health = source, nil
             assert(card:update(actor, 1.3) and card:verify())
-            local name, track = card._name_text:color(), card._hp_bg:color()
+            local name, track = card._peer_dot:color(), card._hp_bg:color()
             assert(name.r > .95 and name.g < .5 and name.b < .5, 'stock brown name is too dim')
             assert(track.r > .35 and track.r < .5 and track.g < track.r/2 and track.b < track.r/2)
             assert(card._health_fill:w() == 0 and source.r == 178/255)
@@ -106,7 +106,7 @@ class CrewDeckAlignmentTests(unittest.TestCase):
             assert(math.abs(card._health_fill:w()/card._hp_bg:w() - .4) < .001)
             actor.color = {r=.71, g=.38, b=.32}
             assert(card:update(actor, 1.5) and card:verify())
-            assert(card._name_text:color().r == .71 and card._hp_bg:color().r == .71*.25)
+            assert(card._peer_dot:color().r == .71 and card._hp_bg:color().r == .71*.25)
         ''')
 
     def test_health_track_follows_peer_palette_and_preserves_armor_and_bot_style(self):
@@ -143,7 +143,7 @@ class CrewDeckAlignmentTests(unittest.TestCase):
         for k in ("hwy", "gwy", "mwy"):
             self.assertAlmostEqual(float(o[f"{k}_idle"]), float(o[f"{k}_mid"]), places=2)
             self.assertAlmostEqual(float(o[f"{k}_off"]), float(o[f"{k}_idle"]), places=2)
-        self.assertIs(bool(o._hon), True, "header shown")
+        self.assertIs(bool(o._hon), False, "action occupies the existing body")
         self.assertIs(bool(o._fon), True, "fill shown")
         self.assertIs(bool(o._ton), True, "text shown")
         self.assertIs(bool(o._hoff), True, "header gone")
@@ -160,7 +160,7 @@ class CrewDeckAlignmentTests(unittest.TestCase):
             assert(C._root:visible() and C:_verify_render())
             assert(card._deck_absorb_top:visible() and card._deck_absorb_bottom:visible()
                 and card._deck_absorb_left:visible() and card._deck_absorb_right:visible())
-            assert(math.abs(card._deck_absorb_bottom:y() - (card._hp_bg:y() + card._hp_bg:h())) < .02,
+            assert(math.abs(card._deck_absorb_bottom:y() - (card._ar_bg:y() + card._ar_bg:h() - card._deck_absorb_bottom:h())) < .02,
                 "absorption follows the armor track without tinting HP")
             assert(not card._deck_maniac:visible() and not card._deck_maniac_bg:visible())
             assert(_crew_meter:alpha() == 1 and _crew_meter_bg:alpha() == 1)

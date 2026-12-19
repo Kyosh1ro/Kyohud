@@ -62,7 +62,7 @@ FRAMES = r'''
             for _, leaf in ipairs(covered_targets) do
                 if leaf:alpha() ~= 0 then leaked = leaked + 1; break end
             end
-            if C._cards[2]._state_bg:visible() then header_seen = true end
+            if C._cards[2]._status_text:visible() or C._cards[2]._interaction_text:visible() then header_seen = true end
         end
         return hidden, leaked, header_seen
     end
@@ -117,7 +117,7 @@ class CrewHeaderBuffLagTests(unittest.TestCase):
                         _yielded = _buff_frame_y ~= nil and _buff_frame_y < _default_y - 0.01
                     ''' % (150 + offset, event))
                     g = lua.globals()
-                    self.assertIs(bool(g._header), True, "fixture: the state header is shown")
+                    self.assertIs(bool(g._header), True, "fixture: status or inline action shown")
                     self.assertEqual(int(g._hidden), 0,
                         "the crew must stay visible when a state header appears")
                     self.assertEqual(int(g._leaked), 0,

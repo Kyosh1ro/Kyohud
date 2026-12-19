@@ -45,7 +45,7 @@ class CompactCompositionTests(unittest.TestCase):
             assert(math.abs(E._rows[1]._root:y()-E._rows[4]._root:y())<.05)
             local c=W._cards[2]
             local _,_,mode_w=c._mode_text:text_rect()
-            assert(c._mode_bg:w()<=mode_w+10, 'RED: intrinsic badge, not wide white cell')
+            assert(c._mode_bg:w()<=mode_w+14, 'RED: intrinsic badge, not wide white cell')
             local P=kyohud.hud.player
             assert(W._root:y()+W._root:h()<=P._root:y()+192+.05)
             local bg=E._rows[1]._cell_bg
@@ -114,7 +114,7 @@ class CompactCompositionTests(unittest.TestCase):
                         local e=math.min(pw/1920,ph/1080)*requested_scale
                         assert(W:verify() and E:verify())
                         assert(math.abs(W._root:w()-380*e)<.05)
-                        assert(math.abs(W._root:h()-102*e)<.05)
+                        assert(math.abs(W._root:h()-80*e)<.05)
                         assert(E._root:x()>W._root:x())
                         assert(E._root:x()+E._root:w()<=W._root:x()+W._root:w()+.05)
                     ''')

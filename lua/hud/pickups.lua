@@ -231,7 +231,8 @@ end
 function M:crew_height(c, entry, lc)
     local r = c._pickup_rows[entry.slot]
     if not r or entry.ai or entry.peer_id ~= r.peer_id then return 0 end
-    local cols = math.floor(lc.card_w / CELL)
+    -- Keep the full row within even a middle card's slanted ends.
+    local cols = math.floor((lc.card_w - 48*lc.card_h/120) / CELL)
     if cols < 1 then return 0 end
     r.position, r.token = entry.position, entry.occupant_token
     r.cols, r.height = cols, math.ceil(#r.items / cols) * CELL
@@ -246,7 +247,7 @@ local function place_peer(c, r)
     local card = c._cards[r.position]
     local g = card._exp.root -- verified this presentation, relative to the crew root
     if not card._pickup_h or card._pickup_h <= 0 then return false end
-    local x, y = g.x, g.y - card._pickup_h
+    local x, y = g.x + card._exp.tile_geo.x, g.y - card._pickup_h
     if not r.dirty and r.lc == c._layout_cache and r.parent == c._root and r.x == x and r.top == y then
         -- Card verification covers its own children, not this sibling row.
         return attached(r) and r._panel:visible() and r._panel:alpha() > 0

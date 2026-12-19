@@ -26,9 +26,11 @@ class SeparateEquipmentCardsTests(unittest.TestCase):
                 assert(row._value:font_size()>=20*e-.05,'RED: larger stock numbers')
                 local left=row._cell_left_cut and row._cell_left_cut:w() or 0
                 assert(math.abs(left+row._cell_bg:w()+row._cell_cut:w()-row._root:w())<.05)
-                local top=math.min(row._icon:y(),row._value:y())
-                local bottom=math.max(row._icon:y()+row._icon:h(),row._value:y()+row._value:h())
-                assert(math.abs((top+bottom)/2-row._root:h()/2)<.05,'vertical content centering')
+                local icon_center=row._icon:y()+row._icon:h()/2
+                local value_center=row._value:y()+row._value:h()/2
+                assert(math.abs(icon_center-16.5*e)<.05,'common icon axis')
+                assert(math.abs(value_center-43*e)<.05,'common value axis')
+                assert(row._icon:y()+row._icon:h()<row._value:y())
             end
             assert(not E._background and not E._cut,'no common equipment silhouette')
             assert(E._rows[4]._value:text()=='2','RED: available charges only')

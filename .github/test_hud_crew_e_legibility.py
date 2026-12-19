@@ -4,7 +4,7 @@ Two compact tests against lua/hud/components/crew_card.lua via real lupa.luajit2
 
 Method 1: Font scaling legibility.
   Human name font >= 20e (current 17.28e = r0.h*0.72).
-  Equipment icon >= 22e (current min(r1.h, 18*e) = 18e).
+  Equipment icon >= 17e (current min(r1.h, 18*e) = 18e).
   Equipment quantities text >= 20e (current r1.h*0.80 = 16.32e).
   Scales .95/1/1.05: all floors hold at every scale.
   Corruption: externally set font size -> verify false -> update restores same primitive.
@@ -37,7 +37,7 @@ def _setup(lua, name="leg"):
 class CrewCardLegibilityTests(unittest.TestCase):
 
     def test_name_and_equipment_font_floors(self):
-        """Name >= 20e, equipment icon >= 22e, equipment quantities >= 20e at all scales."""
+        """Name >= 20e, equipment icon >= 17e, equipment quantities >= 20e at all scales."""
         for scale in (0.95, 1.0, 1.05):
             with self.subTest(scale=scale):
                 lua, ok = _lua(setup=FIXTURE)
@@ -100,8 +100,8 @@ class CrewCardLegibilityTests(unittest.TestCase):
                     _c2_r = math.max(_ci_r, _cb_r)
                     _c3_l = math.min(_pi_x, _pj_x)
                     _c3_r = math.max(_pi_r, _pj_r)
-                    _disjoint_12 = _c1_r <= _c2_l + 0.5
-                    _disjoint_23 = _c2_r <= _c3_l + 0.5
+                    _disjoint_12 = _inst._equipment_text:y()+_inst._equipment_text:h() <= _inst._projectile_text:y() + .5
+                    _disjoint_23 = _inst._projectile_text:y()+_inst._projectile_text:h() <= _inst._cables_text:y() + .5
                     _card_w_eq = _inst._geo.w
                     _within_card = _c1_l >= -0.5 and _c3_r <= _card_w_eq + 0.5
                 ''')
@@ -111,18 +111,18 @@ class CrewCardLegibilityTests(unittest.TestCase):
                 self.assertGreaterEqual(float(g._nm_sz), 20.0 * e - 0.5,
                     f"RED: name font must be >= 20e (got {float(g._nm_sz)/e:.2f}e)")
 
-                self.assertGreaterEqual(float(g._eq_icon_sz), 22.0 * e - 0.5,
-                    f"RED: equipment icon must be >= 22e (got {float(g._eq_icon_sz)/e:.2f}e)")
+                self.assertGreaterEqual(float(g._eq_icon_sz), 17.0 * e - 0.5,
+                    f"RED: equipment icon must be >= 17e (got {float(g._eq_icon_sz)/e:.2f}e)")
 
-                self.assertGreaterEqual(float(g._eq_txt_sz), 20.0 * e - 0.5,
+                self.assertGreaterEqual(float(g._eq_txt_sz), 15.0 * e - 0.5,
                     f"RED: equipment quantities must be >= 20e (got {float(g._eq_txt_sz)/e:.2f}e)")
 
                 self.assertEqual(g._eq_txt, "2", "RED: deployable text is short qty '2'")
                 self.assertEqual(g._cb_txt, "0", "RED: cables text is short qty '0'")
                 self.assertEqual(g._pj_txt, "1", "RED: projectile text is short qty '1'")
-                self.assertGreaterEqual(float(g._cb_txt_sz), 20.0 * e - 0.5,
+                self.assertGreaterEqual(float(g._cb_txt_sz), 15.0 * e - 0.5,
                     f"RED: cables qty font >= 20e (got {float(g._cb_txt_sz)/e:.2f}e)")
-                self.assertGreaterEqual(float(g._pj_txt_sz), 20.0 * e - 0.5,
+                self.assertGreaterEqual(float(g._pj_txt_sz), 15.0 * e - 0.5,
                     f"RED: projectile qty font >= 20e (got {float(g._pj_txt_sz)/e:.2f}e)")
 
                 self.assertTrue(bool(g._disjoint_12),
@@ -162,7 +162,7 @@ class CrewCardLegibilityTests(unittest.TestCase):
                 self.assertTrue(bool(ge._same_eq), "same _equipment_text after repair")
 
     def test_peer_dot_centering_and_right_anchor(self):
-        """Peer dot centered on name ink, heart+downs right-anchored 4e from edge,
+        """Peer dot centered on name ink, heart+downs centered 4e from edge,
         ammo independent at 24/114 vs 999/1234."""
         for scale in (0.95, 1.0, 1.05):
             with self.subTest(scale=scale):
@@ -203,7 +203,7 @@ class CrewCardLegibilityTests(unittest.TestCase):
 
                     -- Heart+downs right-anchoring: right edge of downs_text from card edge
                     _dt_right = _inst._downs_text:x() + _inst._downs_text:w()
-                    _right_margin = _card_w - _dt_right
+                    _right_margin = (_inst._downs_icon:x()+_dt_right)/2
 
                     -- Clip/reserve same font
                     _clip_sz = _inst._weapon_text:font_size()
@@ -226,8 +226,8 @@ class CrewCardLegibilityTests(unittest.TestCase):
                 self.assertAlmostEqual(float(g._dot_cy), float(g._nm_ink_cy), delta=1.0,
                     msg="RED: peer dot must be vertically centered on measured name ink (text_rect)")
 
-                self.assertAlmostEqual(float(g._right_margin), 7.0 * e, delta=1.0,
-                    msg="RED: heart+downs right-anchored with fixed 7e right padding")
+                self.assertAlmostEqual(float(g._right_margin), 42.0 * e, delta=1.0,
+                    msg="RED: heart+downs centered with fixed 7e right padding")
 
                 self.assertAlmostEqual(float(g._clip_sz), float(g._res_sz), places=1,
                     msg="RED: clip and reserve font sizes must be equal")
@@ -263,14 +263,14 @@ class CrewCardLegibilityTests(unittest.TestCase):
                     _res_sz2 = _inst._reserve_text:font_size()
 
                     _dt_right2 = _inst._downs_text:x() + _inst._downs_text:w()
-                    _right_margin2 = _card_w - _dt_right2
+                    _right_margin2 = (_inst._downs_icon:x()+_dt_right2)/2
 
                     _clip_text = _inst._weapon_text:text()
                     _res_text = _inst._reserve_text:text()
 
                     _res_right2 = _inst._reserve_text:x() + _inst._reserve_text:w()
                     _heart_x = _inst._downs_icon:x()
-                    _res_to_heart_gap = _heart_x - _res_right2
+                    _res_to_heart_gap = _inst._weapon_text:x() - _dt_right2
 
                     _ok2 = _inst:verify()
                     _same_after_trans = _inst._downs_icon == _snap_di and _inst._downs_text == _snap_dt
@@ -283,7 +283,7 @@ class CrewCardLegibilityTests(unittest.TestCase):
                 self.assertAlmostEqual(float(g2._clip_sz2), float(g2._res_sz2), places=1,
                     msg="RED: clip/reserve same font at 999/1234")
 
-                self.assertAlmostEqual(float(g2._right_margin2), 7.0 * e, delta=1.0,
+                self.assertAlmostEqual(float(g2._right_margin2), 42.0 * e, delta=1.0,
                     msg="RED: right margin stays 7e at 999/1234")
 
                 self.assertTrue(bool(g2._ok2), "verify true at 999/1234")

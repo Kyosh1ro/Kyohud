@@ -218,12 +218,10 @@ class LocalCrewCombinedIntegrationTests(unittest.TestCase):
             "player gauge armor_text must be '40%' (armor 20/50)")
         self.assertIsNotNone(g._weap_card1_ammo,
             "weapons card 1 ammo_text must have effective text rendering")
-        self.assertEqual(g._weap_card1_ammo, "6 / 26",
-            "weapons card 1 ammo must be '6 / 26'")
+        self.assertEqual(g._weap_card1_ammo, "006 / 026")
         self.assertIsNotNone(g._weap_card2_ammo,
             "weapons card 2 ammo_text must have effective text rendering")
-        self.assertEqual(g._weap_card2_ammo, "25 / 95",
-            "weapons card 2 ammo must be '25 / 95'")
+        self.assertEqual(g._weap_card2_ammo, "025 / 095")
         self.assertIsNotNone(g._e_row1_value,
             "equipment row 1 value must have effective text rendering")
         self.assertEqual(g._e_row1_value, "3|2",

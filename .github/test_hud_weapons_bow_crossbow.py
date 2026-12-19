@@ -139,7 +139,7 @@ class BowCrossbowAmmoTests(unittest.TestCase):
 
     def assert_cards(self, selected, secondary, primary):
         for i, counts in enumerate((secondary, primary), 1):
-            self.assertEqual(self.g.card(i), (*counts, i == selected), f'weapon card {i}')
+            self.assertEqual(self.g.card(i), (*(v.zfill(3) if v.isdigit() else v for v in counts), i == selected), f'weapon card {i}')
 
     def first_presentation(self, selected, secondary, primary):
         # Only the owning runtime gets a frame; never repair the sample via refresh().

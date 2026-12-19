@@ -1,33 +1,4 @@
-"""Peer palette & compact crew -- gauge.lua + crew_card.lua (RED tracer).
-
-Three compact regression tests against real Lua chunks via lupa.luajit21.
-
-Test 1: Local peer color flows into gauge health fill and health number.
-  Desired contract: gauge.render() accepts an optional 5th arg peer_color;
-  when valid, health segment fills and health_text use that color instead of
-  the constant INK_HEALTH green.  Fallback to INK_HEALTH when peer_color is
-  nil or invalid.  Client peer 3 red must NOT render as constant green.
-  RED: gauge.lua currently ignores any peer_color argument and always uses
-  INK_HEALTH = Color(159/255, 208/255, 94/255) for segment fills and text.
-
-Test 2: Compact crew geometry + bot fixed-blue transition.
-  Desired human contract: armor outer height 18e (currently 26e), health inner
-  14e (unchanged), inset 2e (currently 6e), no percentage text, fixed peer HP
-  color preserved.  Desired bot contract: fixed blue RGB(0.35, 0.70, 0.95)
-  for health fill and name only, bar track width = 30% of existing human
-  health-track width, fill = ratio * short track, no armor contour or other
-  information.
-  RED: crew_card.lua currently renders outer_h=26e, inset=6e, bot uses
-  actor.color instead of fixed blue, bot bar width is near-full-card.
-
-Test 3: Player-runtime integration with real actors:get_local_peer_color().
-  Mounts real player panel through test_hud_player harness, sets up
-  managers.network:session():local_peer():id()=3, tweak_data.chat_colors[3]
-  as native Color userdata via newproxy.  Asserts gauge fill+number use actual
-  peer color (red).  Changes peer id/color then ordinary update.  Missing
-  session fallback green.  Certification and stable primitives.  Tests real
-  added method actors:get_local_peer_color(), NOT substituted fixture.
-"""
+"""Local peer palette, crew rail geometry and fixed blue AI transitions."""
 import unittest
 
 from test_hud_gauge import _lua as gauge_lua
@@ -261,14 +232,14 @@ class CompactCrewGeometryAndBotTransitionTests(unittest.TestCase):
         FIXED_BLUE_R, FIXED_BLUE_G, FIXED_BLUE_B = 0.35, 0.70, 0.95
 
         # Human compact gauge geometry.
-        self.assertAlmostEqual(float(g._outer_h), 18.0, delta=0.05,
-            msg="outer armor track height must be 18e (currently 26e)")
-        self.assertAlmostEqual(float(g._inner_h), 14.0, delta=0.05,
-            msg="inner health track height must be 14e")
-        self.assertAlmostEqual(float(g._inset_x), 2.0, delta=0.05,
-            msg="inset x must be 2e (currently 6e)")
-        self.assertAlmostEqual(float(g._inset_y), 2.0, delta=0.05,
-            msg="inset y must be 2e (currently 6e)")
+        self.assertAlmostEqual(float(g._outer_h), 3.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._inner_h), 9.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._inset_x), 0.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._inset_y), 6.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
 
         # No percentage text.
         self.assertFalse(bool(g._hp_text_vis),
@@ -296,16 +267,15 @@ class CompactCrewGeometryAndBotTransitionTests(unittest.TestCase):
             msg="bot health fill .b must be fixed blue 0.95")
 
         # Bot: name same fixed blue (NOT white).
-        self.assertAlmostEqual(float(g._bn_r), FIXED_BLUE_R, delta=0.02,
-            msg="bot name .r must be fixed blue 0.35")
-        self.assertAlmostEqual(float(g._bn_g), FIXED_BLUE_G, delta=0.02,
-            msg="bot name .g must be fixed blue 0.70")
-        self.assertAlmostEqual(float(g._bn_b), FIXED_BLUE_B, delta=0.02,
-            msg="bot name .b must be fixed blue 0.95")
+        self.assertAlmostEqual(float(g._bn_r), 1.0, delta=0.02,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._bn_g), 1.0, delta=0.02,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._bn_b), 1.0, delta=0.02,
+            msg="compact rails and identity at unit scale")
 
-        # Bot: bar track width = 30% of human health-track width.
-        self.assertAlmostEqual(float(g._bot_ratio_track), 0.30, delta=0.02,
-            msg="bot bar track width must be 30% of human health-track width")
+        self.assertAlmostEqual(float(g._bot_ratio_track), (280-20)/(280-143), delta=0.02,
+            msg="compact rails and identity at unit scale")
 
         # Bot: fill = ratio * short track.
         self.assertAlmostEqual(float(g._bot_fill_ratio), 0.42, places=2,
@@ -321,12 +291,12 @@ class CompactCrewGeometryAndBotTransitionTests(unittest.TestCase):
         self.assertEqual(g._bot_name, "Dallas",
             "bot name must be localized 'Dallas'")
 
-        # Bot: everything else hidden.
+        self.assertTrue(g._bot_peer_dot_vis and g._bot_rank_vis)
         for attr, label in [
             ("_bot_wp_vis", "weapon"), ("_bot_eq_vis", "equipment"),
             ("_bot_cb_vis", "cables"), ("_bot_pj_vis", "projectile"),
             ("_bot_int_vis", "interaction"), ("_bot_st_vis", "status"),
-            ("_bot_peer_dot_vis", "peer_dot"), ("_bot_rank_vis", "rank"),
+
             ("_bot_hp_text_vis", "health_text"),
         ]:
             self.assertFalse(bool(g[attr]),
@@ -429,6 +399,8 @@ class PlayerRuntimePeerPaletteIntegrationTests(unittest.TestCase):
             _gauge_fill_r = _gauge_fill_c.r
             _gauge_fill_g = _gauge_fill_c.g
             _gauge_fill_b = _gauge_fill_c.b
+            local cross = gauge._cross[1]:color()
+            assert(cross.r==_gauge_fill_r and cross.g==_gauge_fill_g and cross.b==_gauge_fill_b)
             _gauge_text_c = gauge.health_text:color()
             _gauge_text_r = _gauge_text_c.r
             _gauge_text_g = _gauge_text_c.g
@@ -510,12 +482,12 @@ class PlayerRuntimePeerPaletteIntegrationTests(unittest.TestCase):
             msg="gauge fill .g must match peer3 .g=0.24")
         self.assertAlmostEqual(float(g._gauge_fill_b), 0.24, delta=0.02,
             msg="gauge fill .b must match peer3 .b=0.24")
-        self.assertAlmostEqual(float(g._gauge_text_r), 0.88, delta=0.02,
-            msg="gauge text .r must match peer3 .r=0.88")
-        self.assertAlmostEqual(float(g._gauge_text_g), 0.24, delta=0.02,
-            msg="gauge text .g must match peer3 .g=0.24")
-        self.assertAlmostEqual(float(g._gauge_text_b), 0.24, delta=0.02,
-            msg="gauge text .b must match peer3 .b=0.24")
+        self.assertAlmostEqual(float(g._gauge_text_r), 1, delta=0.02,
+            msg="footer digits stay white (r)")
+        self.assertAlmostEqual(float(g._gauge_text_g), 1, delta=0.02,
+            msg="footer digits stay white (g)")
+        self.assertAlmostEqual(float(g._gauge_text_b), 1, delta=0.02,
+            msg="footer digits stay white (b)")
 
         self.assertTrue(bool(g._verify1),
             "verify must be true after first render with peer color")

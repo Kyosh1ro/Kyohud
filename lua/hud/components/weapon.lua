@@ -10,8 +10,14 @@ local FONT = "fonts/font_medium_mf"
 local INK = Color(1, 1, 1)
 local DIM = Color(.43, .47, .51)
 local SECONDARY = Color(.73, .75, .78)
-local MODE_INK = Color(.04, .04, .04)
-local MODE_BG = Color(.91, .93, .94)
+local MODE_INK = Color(17/255, 23/255, 26/255)
+local MODE_BG = Color(239/255, 243/255, 245/255)
+local AMMO_DIM = Color(89/255, 97/255, 106/255)
+local AMMO_MIN_DIGITS = 3
+local AMMO_PAD_X = 6
+local COUNTER_GAP = 5
+local MODE_FONT = 17
+local MODE_PAD_X = 6
 
 local function style(p, color, alpha)
     local c = p:color()
@@ -43,6 +49,24 @@ local function shape(p, x, y, w, h)
 end
 
 local ALLOWED_MODES = {single = true, auto = true, burst = true, volley = true}
+
+-- Minimum three digits: leading zeros are dimmed, the real value stays white.
+-- Unknown (--), negative and wide values are preserved verbatim.
+local function format_ammo(value)
+    if value == nil then return "--", 0 end
+    local text = tostring(value)
+    if #text < AMMO_MIN_DIGITS and text:match("^%d+$") then
+        local pad = AMMO_MIN_DIGITS - #text
+        return string.rep("0", pad) .. text, pad
+    end
+    return text, 0
+end
+
+local function apply_ammo_range(p, pad)
+    if pad and pad > 0 and type(p.set_range_color) == "function" then
+        p:set_range_color(0, pad, AMMO_DIM)
+    end
+end
 
 local function mode_label(slot, texts)
     local key = slot.fire_mode
@@ -273,14 +297,15 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
 
     local clip_fs, res_fs
     if self._compact then
-        clip_fs = math.max(6, (selected and 60 or 24) * scale)
-        res_fs = math.max(6, (selected and 22 or 15) * scale)
+        clip_fs = math.max(6, (selected and (self._short_band and 42 or 60) or 26) * scale * self._compact_clip_scale)
+        res_fs = math.max(6, (selected and 23 or 20) * scale)
     else
         clip_fs = math.max(6, (selected and 60 or 36) * scale)
         res_fs = math.max(6, (selected and 22 or 16) * scale)
     end
     self._last_ammo, self._ammo_size = self:_fit_text(self._ammo_text, "ammo", ammo_str, clip_fs)
     self._last_reserve, self._reserve_size = self:_fit_text(self._reserve_text, "reserve", reserve_str, res_fs)
+
 
     local mode_fs = math.max(6, self._compact_header_font or 12 * scale)
     if self._compact and not selected then
@@ -295,7 +320,7 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
         shape(self._background, 0, 12*scale, self._w, 80*scale)
         if active then
             local r = self:_compact_shapes()._mode_text
-            shape(self._mode_bg, r[1]-4*scale, r[2], r[3]+8*scale, r[4])
+            shape(self._mode_bg, r[1]-MODE_PAD_X*scale, r[2], r[3]+2*MODE_PAD_X*scale, r[4])
         end
         show(self._background, false)
         show(self._name_text, false)
@@ -303,6 +328,8 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
         show(self._mode_text, active, MODE_INK, 1)
         show(self._ammo_text, true, INK, active and 1 or .7)
         show(self._reserve_text, true, INK, active and 1 or .7)
+        apply_ammo_range(self._ammo_text, self._ammo_pad)
+        apply_ammo_range(self._reserve_text, self._reserve_pad)
         self._selected = active
         return
     end
@@ -348,8 +375,12 @@ function W:render(slot, selected, texts)
     local clip = slot.current_clip
     local res = slot.reserve
 
-    local ammo_str = clip ~= nil and tostring(clip) or "--"
-    local reserve_str = res ~= nil and tostring(res) or "--"
+    local ammo_str, ammo_pad = format_ammo(clip)
+    local reserve_str, reserve_pad = format_ammo(res)
+    if not self._compact then
+        ammo_str, reserve_str = tostring(clip or "--"), tostring(res or "--")
+    end
+    self._ammo_pad, self._reserve_pad = ammo_pad, reserve_pad
     local mode_str = mode_label(slot, texts)
 
     pcall(render_card, self, selected, name_str, ammo_str, reserve_str, mode_str)
@@ -370,9 +401,9 @@ function W:verify()
         chk(style(self._name_text,self._selected and INK or SECONDARY,1))
         chk(style(self._ammo_text,self._selected and INK or SECONDARY,1))
         chk(style(self._reserve_text,DIM,1))
-        chk(style(self._mode_text,Color(.04,.04,.04),1))
+        chk(style(self._mode_text,MODE_INK,1))
         chk(style(self._background,Color(.03,.035,.043),.86))
-        chk(style(self._mode_bg,Color(.91,.93,.94),1))
+        chk(style(self._mode_bg,MODE_BG,1))
         chk(math.abs(self._background:x())<=.05 and math.abs(self._background:y())<=.05)
         chk(math.abs(self._background:w()-self._w)<=.05 and math.abs(self._background:h()-self._h)<=.05)
         chk(math.abs(self._mode_bg:x()-self._w*.65)<=.05 and math.abs(self._mode_bg:y())<=.05)
@@ -477,7 +508,7 @@ function W:verify()
 end
 
 local function measure_width(p, value, size, e)
-    local text=tostring(value or "--")
+    local text=format_ammo(value)
     if p:font_size()~=size then p:set_font_size(size) end
     if p:text()~=text then p:set_text(text) end
     local w,h=measured(p)
@@ -488,7 +519,7 @@ end
 -- Keep capacity and current readings separate. On a miss measure the maximum
 -- first so the last write always leaves the desired counter on screen.
 local function measure_card(self,slot,selected,mode,e,old)
-    local cf,rf=(selected and 60 or 24)*e,(selected and 22 or 15)*e
+    local cf,rf=(selected and (self._short_band and 42 or 60) or 26)*e,(selected and 23 or 20)*e
     local clip_max=old and old.maximum==slot.max_clip and old.clip_max
         or measure_width(self._clip_text,slot.max_clip,cf,e)
     local clip=old and old.current==slot.current_clip and old.clip_now
@@ -497,22 +528,26 @@ local function measure_card(self,slot,selected,mode,e,old)
         or measure_width(self._reserve_text,slot.max_total,rf,e)
     local reserve=old and old.remaining==slot.reserve and old.res_now
         or measure_width(self._reserve_text,slot.reserve,rf,e)
-    local badge=old and old.label==mode and old.mode or measure_width(self._mode_text,mode,16*e,e)
+    local badge=old and old.label==mode and old.mode or measure_width(self._mode_text,mode,MODE_FONT*e,e)
     local cw,rw=math.max(clip,clip_max),math.max(reserve,res_max)
-    local width=selected and math.max(badge+8*e,cw+5*e+rw) or math.max(cw,rw)
-    return {e=e,label=mode,current=slot.current_clip,maximum=slot.max_clip,remaining=slot.reserve,total=slot.max_total,
+    local badge_w=badge+2*MODE_PAD_X*e
+    local content=cw+COUNTER_GAP*e+rw
+    local width=selected and math.max(content,badge_w) or math.max(cw,rw)
+    return {short=self._short_band,e=e,label=mode,current=slot.current_clip,maximum=slot.max_clip,remaining=slot.reserve,total=slot.max_total,
         clip_max=clip_max,clip_now=clip,res_max=res_max,res_now=reserve,
-        width=width+12*e,clip=cw,reserve=rw,mode=badge}
+        width=width+2*AMMO_PAD_X*e,clip=cw,reserve=rw,mode=badge,badge_w=badge_w}
 end
 
 function W:preferred_width(slot,selected,texts,e)
     if not live(self._clip_text) or not live(self._reserve_text) or not live(self._name_text) or not live(self._mode_text) then return nil end
     self._compact=e
+    self._compact_clip_scale=1
+    self._compact_pad=AMMO_PAD_X
     local mode=mode_label(slot,texts)
     local index=selected and 2 or 1
     self._width_cache=self._width_cache or {}
     local cached=self._width_cache[index]
-    if cached and cached.e~=e then cached=nil end
+    if cached and (cached.e~=e or cached.short~=self._short_band) then cached=nil end
     if not cached or cached.label~=mode or cached.current~=slot.current_clip or cached.maximum~=slot.max_clip
         or cached.remaining~=slot.reserve or cached.total~=slot.max_total then
         local ok,result=pcall(measure_card,self,slot,selected,mode,e,cached)
@@ -521,46 +556,65 @@ function W:preferred_width(slot,selected,texts,e)
         self._width_cache[index]=cached
     end
     self._compact_clip_w,self._compact_reserve_w,self._compact_mode_w=cached.clip,cached.reserve,cached.mode
+    self._compact_badge_w=cached.badge_w
     return cached.width
 end
 
 function W:_compact_shapes()
     local e=self._compact
+    self._compact_header_font=MODE_FONT*e
     local mode_w=self._compact_mode_w or 0
+    local badge_w=mode_w+2*MODE_PAD_X*e
+    local pad=(self._compact_pad or AMMO_PAD_X)*e
     local cached=self._shapes_cache
     if cached and cached.e==e and cached.w==self._w and cached.h==self._h and cached.mode==mode_w
+        and cached.pad==pad
         and cached.selected==self._compact_selected and cached.clip==self._compact_clip_w
         and cached.reserve==self._compact_reserve_w then return cached.shapes end
-    self._compact_header_font=16*e
     local mode_h=self._compact_header_font
-    local mode_rect={self._w-mode_w-4*e,0,mode_w,mode_h}
-    local clip_fs=(self._compact_selected and 60 or 24)*e
-    local res_fs=(self._compact_selected and 22 or 15)*e
+    local clip_fs=(self._compact_selected and (self._short_band and 42 or 60) or 26)*e
+    local res_fs=(self._compact_selected and 23 or 20)*e
+    local gap=COUNTER_GAP*e
+    local clip_w=self._compact_clip_w or 0
+    local res_w=self._compact_reserve_w or 0
+    local inner_w=self._w-2*pad
     local shapes
     if self._compact_selected then
-        local bottom=self._h-2*e
-        shapes={
-            _name_text={0,0,0,0},
-            _mode_text=mode_rect,
-            _ammo_text={0,18*e,self._compact_clip_w,clip_fs},
-            _reserve_text={self._compact_clip_w+5*e,bottom-res_fs,self._compact_reserve_w,res_fs},
-        }
+        -- Side-by-side when the enlarged selector clears the clip digits,
+        -- otherwise the selector gets its own full-width top row.
+        local side=inner_w-badge_w-gap>=clip_w and inner_w>=clip_w+gap+res_w and inner_w>=badge_w
+        if side then
+            local badge_x=self._w-pad-badge_w
+            local badge_y=(self._short_band and 5 or 14)*e
+            local bottom=self._h-(self._short_band and 6 or 10)*e
+            shapes={
+                _name_text={0,0,0,0},
+                _mode_text={badge_x+MODE_PAD_X*e,badge_y,mode_w,mode_h},
+                _ammo_text={pad,bottom-clip_fs,clip_w,clip_fs},
+                _reserve_text={self._w-pad-res_w,bottom-res_fs,res_w,res_fs},
+            }
+        else
+            local badge_x=(self._w-badge_w)/2
+            shapes={
+                _name_text={0,0,0,0},
+                _mode_text={badge_x+MODE_PAD_X*e,0,mode_w,mode_h},
+                _ammo_text={pad,self._h-clip_fs,clip_w,clip_fs},
+                _reserve_text={self._w-pad-res_w,self._h-res_fs,res_w,res_fs},
+            }
+        end
     else
-        local res_w=self._compact_reserve_w or 0
-        local clip_w=self._compact_clip_w or 0
         local reserve_x=(self._w-res_w)/2
-        local bottom=self._h-2*e
-        local reserve_y=bottom-res_fs
         local clip_x=(self._w-clip_w)/2
-        local clip_y=reserve_y-3*e-clip_fs
+        local clip_y=(self._h-clip_fs-3*e-res_fs)/2
+        local reserve_y=clip_y+clip_fs+3*e
         shapes={
             _name_text={0,0,0,0},
-            _mode_text=mode_rect,
+            _mode_text={self._w-badge_w,0,mode_w,mode_h},
             _ammo_text={clip_x,clip_y,clip_w,clip_fs},
             _reserve_text={reserve_x,reserve_y,res_w,res_fs},
         }
     end
-    self._shapes_cache={e=e,w=self._w,h=self._h,selected=self._compact_selected,mode=mode_w,
+    self._shapes_cache={e=e,w=self._w,h=self._h,selected=self._compact_selected,mode=mode_w,pad=pad,
         clip=self._compact_clip_w,reserve=self._compact_reserve_w,shapes=shapes}
     return shapes
 end
@@ -596,7 +650,7 @@ local function verify_compact(self)
         local mw,mh=measured(mode_p)
         if not mw or mw>mode_p:w()+.5 or mh>mode_p:h()+.5 then return false end
         local r=shapes._mode_text
-        if not rect(self._mode_bg,r[1]-4*self._compact,r[2],r[3]+8*self._compact,r[4])
+        if not rect(self._mode_bg,r[1]-MODE_PAD_X*self._compact,r[2],r[3]+2*MODE_PAD_X*self._compact,r[4])
             or not style(self._mode_bg,MODE_BG,1) then return false end
     else
         if not live(self._mode_text) then return false end

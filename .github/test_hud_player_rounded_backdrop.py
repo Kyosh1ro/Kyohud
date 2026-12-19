@@ -77,7 +77,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         local gear, rim = assert(RT._local_bg_gear), assert(RT._local_bg_rim)
                         for _,mesh in ipairs({cut,gear,rim}) do
                             assert(mesh:visible() and mesh:x()==0 and mesh:y()==0)
-                            assert(math.abs(mesh:w()-bgw)<.05 and math.abs(mesh:h()-98*e)<.05)
+                            assert(math.abs(mesh:w()-bgw)<.05 and math.abs(mesh:h()-76*e)<.05)
                             local tri = mesh._triangles
                             assert(#tri>6 and #tri%3==0)
                             for _,v in ipairs(tri) do
@@ -110,19 +110,19 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         local last=W._cards[1]._root
                         local a=W._root:x()+last:x()+last:w()-bg:x()
                         local b=E._root:x()-bg:x()
-                        for _,y in ipairs({.1,1,12,30,49,70,91,92,97,97.9}) do
+                        for _,y in ipairs({.1,1,8,24,38,55,67,68,75,75.9}) do
                             local l,x,left=section(cut,y*e)
                             local z,r,right=section(gear,y*e)
                             assert(math.abs(l)<.01 and math.abs(r-bgw)<.01)
                             assert(math.abs(left-x)<.01 and math.abs(right-(bgw-z))<.01)
-                            if y>=12 and y<=92 then
+                            if y>=8 and y<=68 then
                                 assert(x>a and z<b, 'join crosses a content cell')
                             end
-                            -- The right bottom arc starts at y=91.718, before
+                            -- The bottom arc starts below
                             -- the last row of the cell. Only straight runs are parallel.
-                            if y>=12 and y<=91 then
+                            if y>=8 and y<=68 then
                                 assert(math.abs(z-x-7*e)<.01, 'parallel opening')
-                                assert(math.abs((x+z-a-b)/2-(49-y)*e*26/98)<.01, 'wrong axis')
+                                assert(math.abs((x+z-a-b)/2-(38-y)*e*26/76)<.01, 'wrong axis')
                                 local rl,rr,ink=section(rim,y*e)
                                 assert(rl<x and rr>z and math.abs((x-rl)+(rr-z)-ink)<.01, 'internal stroke')
                             else
@@ -135,22 +135,17 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         local hy = P._downs_icon:y()
                         local hw = P._downs_icon:w()
                         local hh = P._downs_icon:h()
-                        assert(math.abs(hx - 24 * e) < .05, 'RED: heart x=24e got ' .. hx)
-                        assert(math.abs(hw - 16 * e) < .05, 'RED: heart w=16e')
-                        assert(math.abs(hh - 16 * e) < .05, 'RED: heart h=16e')
+                        assert(math.abs(hw - 16 * e) < .05 and math.abs(hh - 16 * e) < .05)
                         local nx = P._downs_text:x()
                         local nw = P._downs_text:w()
-                        assert(math.abs(nx - 42 * e) < .05, 'RED: count x=42e got ' .. nx)
-                        assert(math.abs(nw - 32 * e) < .05, 'RED: count w=32e')
-                        assert(math.abs(P._gauge.root:x() - 80 * e) < .05, 'RED: gauge x=80e unchanged')
-                        assert(math.abs(P._gauge.root:w() - 300 * e) < .05, 'RED: gauge w=300e unchanged')
-                        local heart_right = hx + hw
-                        local count_left = nx
-                        local gap = count_left - heart_right
-                        assert(math.abs(gap - 2 * e) < .05, 'RED: heart-count gap=2e got ' .. gap)
-                        local heart_cy = hy + hh / 2
-                        local count_cy = P._downs_text:y() + P._downs_text:h() / 2
-                        assert(math.abs(heart_cy - count_cy) < .05, 'RED: same vertical centerline')
+                        assert(math.abs(nw-32*e)<.05)
+                        assert(math.abs(P._gauge.root:x())<.05)
+                        assert(math.abs(P._gauge.root:w()-426*e)<.05)
+                        local center=P._root:x()+hx+hw/2
+                        assert(math.abs(center-E._root:x()-E._root:w()-32*e)<.05)
+                        assert(math.abs(P._root:w()-nx-nw-12*e)<.05)
+                        assert(math.abs(nx+nw/2-hx-hw/2)<.05)
+                        assert(hy+hh<P._downs_text:y())
                         local function world(p, axis)
                             local s = 0
                             while p do
@@ -160,9 +155,9 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                             return s
                         end
                         local bg_world_x = world(bg, "x")
-                        local bg_world_y = world(body, "y")
+                        local bg_world_y = world(gear, "y")
                         local bg_world_r = bg_world_x + bgw
-                        local bg_world_b = bg_world_y + body:h()
+                        local bg_world_b = bg_world_y + gear:h()
                         local heart_world_x = world(P._root, "x") + hx
                         local heart_world_y = world(P._root, "y") + hy
                         local heart_world_r = heart_world_x + hw
@@ -286,7 +281,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             assert(math.abs(cut:x() - 0) < .05, 'RED: cut polygon constructor x=0')
             assert(math.abs(cut:y() - 0) < .05, 'RED: cut polygon constructor y=0')
             assert(math.abs(cut:w() - bgw) < .05, 'RED: cut polygon constructor w=bgw')
-            assert(math.abs(cut:h() - 98) < .05 and cut:h()<bgh, 'upper mesh height')
+            assert(math.abs(cut:h() - 76) < .05 and cut:h()<bgh, 'upper mesh height')
 
             local first_cut_cfg = captured_cut_cfgs[1]
             assert(type(first_cut_cfg.x) == 'number' and first_cut_cfg.x == first_cut_cfg.x, 'RED: first cut_cfg x explicit number')
@@ -316,7 +311,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             assert(math.abs(new_cut:x() - 0) < .05, 'RED: new cut polygon constructor x=0')
             assert(math.abs(new_cut:y() - 0) < .05, 'RED: new cut polygon constructor y=0')
             assert(math.abs(new_cut:w() - new_bgw) < .05, 'RED: new cut polygon constructor w matches new bgw')
-            assert(math.abs(new_cut:h() - 98*W._layout_cache.e) < .05 and new_cut:h()<new_bgh)
+            assert(math.abs(new_cut:h() - 76*W._layout_cache.e) < .05 and new_cut:h()<new_bgh)
 
             local last_cut_cfg = captured_cut_cfgs[#captured_cut_cfgs]
             assert(math.abs(last_cut_cfg.x - 0) < .05, 'RED: last cut_cfg x equals 0')
@@ -349,9 +344,8 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         assert(W:verify(), 'RED: W verify')
                         assert(math.abs(bg:x() - W_root:x()) < .05,
                             'RED: bg x == W root x, got bg_x=' .. bg:x() .. ' W_x=' .. W_root:x())
-                        assert(math.abs(bg:w() - (W_root:w() + 2 * e)) < .05,
-                            'RED: bg w == W root w + 2e, got bg_w=' .. bg:w() .. ' W_w=' .. W_root:w() .. ' 2e=' .. 2 * e)
-                        assert(math.abs(gauge.root:w() - 300 * e) < .05, 'RED: gauge w300e')
+                        assert(math.abs(bg:w()-W_root:w()-46*e)<.05,'44e downs column + 2e margin')
+                        assert(math.abs(gauge.root:w() - 426 * e) < .05, 'RED: gauge w426e')
                         local avbg = gauge._armor_value_bg
                         assert(avbg ~= nil, 'RED: armor value bg exists')
                         local armor_cell_world_right = P_root:x() + gauge.root:x() + avbg:x() + avbg:w()
@@ -368,8 +362,8 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         local margin = bg_world_right - W_world_right
                         assert(margin >= 2 * e - .05,
                             'RED: backdrop margin >= 2e, got ' .. margin .. ' expected >= ' .. 2 * e)
-                        assert(math.abs(bg_world_right - (W_world_right + 2 * e)) < .05,
-                            'RED: bg world right == W world right + 2e, got ' .. bg_world_right .. ' expected ' .. (W_world_right + 2 * e))
+                        assert(math.abs(margin-46*e)<.05,'downs column plus right margin')
+                        assert(math.abs(bg_world_right-world_x(P_root)-P_root:w())<.05)
                     ''')
 
 

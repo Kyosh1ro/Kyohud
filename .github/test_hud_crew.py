@@ -305,8 +305,8 @@ class CrewMountLayoutAndSourceTests(unittest.TestCase):
         self.assertLess(float(g._pos2_x), float(g._pos3_x),
             "RED: card positions must be ordered left to right")
         gap_12 = float(g._pos2_x) - float(g._pos1_x) - float(g._card1_w)
-        self.assertAlmostEqual(gap_12, 20.0, places=1,
-            msg="RED: gap between cards must be 20")
+        self.assertAlmostEqual(gap_12, 6.0, places=1,
+            msg="RED: untextured gap must be 6")
         self.assertTrue(bool(g._has_unknown_source),
             "RED: at least one crew member must have unknown health (no posthook dispatch)")
         self.assertEqual(float(g._old_actors_len), float(g._new_actors_len),

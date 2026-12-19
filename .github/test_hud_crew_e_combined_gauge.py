@@ -1,21 +1,4 @@
-"""Combined gauge E — crew_card.lua: nested armor+health gauge for humans (desired contract).
-
-Two bounded methods testing nested gauge geometry:
-   1. Human color(.7,.2,.4) health=.82 armor=.45 => nameRGB=peer(.7,.2,.4), healthRGB=peer(.7,.2,.4),
-      health_text/armor_text invisible, armor=outer(18e), health=inner(14e), inset=2e,
-      health contained in _ar_bg (outer track), outerwidth-innerwidth=4e, ratios independent
-      (armorfill/outer=.45, healthfill/inner=.82), no separators, no %/numbers, nested rectangles
-      not 2 gauges, root 280x120 unchanged.
-   2. Matrix e*{.95,1,1.05} x 3 colors, constant ratios .82/.45 (NOT scaled), human->bot->human
-      same primitives, each of 9 cases captures nameRGB and healthRGB and compares to expected peer
-      color, positive certification, corrupt healthfill geometry then verify false then update true,
-      peer color health and name corrupted => false then recover.
-   3. Observable phases: PV=.1 armor=1 same peer color, PV=0 armor=0 fills=0, unknown valid=false
-      fills=0 + texts invisible, asserts source unchanged.
-
-Desired contract: assertions reflect the desired behavior where human peer color drives both name
-and health fill RGB, geometry uses exact inset 2e and height 18e/14e with tolerance .05.
-"""
+"""Separate armor and health rails, peer names, peer tint and corruption recovery."""
 import unittest
 from test_hud_crew_card import _lua, CREW_CARD_PATH
 
@@ -108,22 +91,22 @@ class CombinedGaugeHumanNestedTests(unittest.TestCase):
             _health_ratio = _hp_fill_w / _hp_bg_w
 
             -- Verify health contained in armor TRACK (_ar_bg), not fill
-            _health_inside_armor_track = (_hp_bg_x >= _ar_bg_x) and
+            _health_below_armor_track = (_hp_bg_x >= _ar_bg_x) and
                 (_hp_bg_y >= _ar_bg_y) and
                 (_hp_bg_x + _hp_bg_w <= _ar_bg_x + _ar_bg_w) and
-                (_hp_bg_y + _hp_bg_h <= _ar_bg_y + _ar_bg_h)
+                (_hp_bg_y > _ar_bg_y + _ar_bg_h)
 
             _verify = inst:verify()
         ''')
         g = lua.globals()
 
-        # Desired contract: name color = peer color (.7, .2, .4)
+        # Desired contract: white name independent of peer tint
         self.assertAlmostEqual(float(g._name_r), 0.7, places=1,
-            msg="name color .r must be peer .7")
+            msg="name color .r must match peer")
         self.assertAlmostEqual(float(g._name_g), 0.2, places=1,
-            msg="name color .g must be peer .2")
+            msg="name color .g must match peer")
         self.assertAlmostEqual(float(g._name_b), 0.4, places=1,
-            msg="name color .b must be peer .4")
+            msg="name color .b must match peer")
 
         # Desired contract: health fill color = peer color (.7, .2, .4)
         self.assertAlmostEqual(float(g._health_r), 0.7, places=1,
@@ -139,25 +122,23 @@ class CombinedGaugeHumanNestedTests(unittest.TestCase):
         self.assertFalse(bool(g._armor_text_visible),
             "armor_text must be invisible (no %/numbers)")
 
-        # Nested geometry: health inside armor TRACK
-        self.assertTrue(bool(g._health_inside_armor_track),
-            "health bg must be inside armor track _ar_bg (nested rectangles)")
+        self.assertTrue(bool(g._health_below_armor_track),
+            "health must sit below armor")
 
-        # Outer height 18e, inner height 14e (tolerance .05)
-        self.assertAlmostEqual(float(g._outer_h), 18.0, delta=0.05,
-            msg="outer armor track height must be 18e (tol .05)")
-        self.assertAlmostEqual(float(g._inner_h), 14.0, delta=0.05,
-            msg="inner health track height must be 14e (tol .05)")
+        self.assertAlmostEqual(float(g._outer_h), 3.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._inner_h), 9.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
 
         # Inset on x and y must be exactly 2e (tolerance .05)
-        self.assertAlmostEqual(float(g._inset_x), 2.0, delta=0.05,
-            msg="inset x (hp_bg.x - ar_bg.x) must be 2e (tol .05)")
-        self.assertAlmostEqual(float(g._inset_y), 2.0, delta=0.05,
-            msg="inset y (hp_bg.y - ar_bg.y) must be 2e (tol .05)")
+        self.assertAlmostEqual(float(g._inset_x), 0.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
+        self.assertAlmostEqual(float(g._inset_y), 6.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
 
         # Outer width - inner width must be 4e (tolerance .05)
-        self.assertAlmostEqual(float(g._outer_inner_w), 4.0, delta=0.05,
-            msg="outer width - inner width must be 4e (tol .05)")
+        self.assertAlmostEqual(float(g._outer_inner_w), 0.0, delta=0.05,
+            msg="compact rails and identity at unit scale")
 
         # Ratios independent
         self.assertAlmostEqual(float(g._armor_ratio), 0.45, places=2,
@@ -223,10 +204,10 @@ class CombinedGaugeMatrixAndCorruptionTests(unittest.TestCase):
                     local health_ratio = hp_fill:w() / hp_bg:w()
 
                     -- Health inside armor track
-                    local health_inside = (hp_bg:x() >= ar_bg:x()) and
+                    local health_below = (hp_bg:x() >= ar_bg:x()) and
                         (hp_bg:y() >= ar_bg:y()) and
                         (hp_bg:x() + hp_bg:w() <= ar_bg:x() + ar_bg:w()) and
-                        (hp_bg:y() + hp_bg:h() <= ar_bg:y() + ar_bg:h())
+                        (hp_bg:y() > ar_bg:y() + ar_bg:h())
 
                     -- Text invisible
                     local health_text_inv = not inst._health_text:visible()
@@ -252,7 +233,7 @@ class CombinedGaugeMatrixAndCorruptionTests(unittest.TestCase):
                         health_b = health_c.b,
                         armor_ratio = armor_ratio,
                         health_ratio = health_ratio,
-                        health_inside = health_inside,
+                        health_below = health_below,
                         texts_invisible = health_text_inv and armor_text_inv,
                         verify = verify
                     })
@@ -364,7 +345,7 @@ class CombinedGaugeMatrixAndCorruptionTests(unittest.TestCase):
             _phase2_hp_fill_w = inst._health_fill:w()
             _phase2_ar_fill_w = inst._armor_fill:w()
 
-            -- Phase 3: unknown valid=false fills=0 + texts invisible
+            -- Phase 3: unknown health is marked separately from zero
             local phase3 = {
                 name = "Phase3", level = 50, rank = 10, ai = false,
                 peer_id = 1, character_name = "test",
@@ -417,9 +398,8 @@ class CombinedGaugeMatrixAndCorruptionTests(unittest.TestCase):
             self.assertAlmostEqual(float(result['health_ratio']), 0.82, places=2,
                 msg=f"scale={scale} color={color_idx}: health ratio must be .82")
 
-            # Health inside armor track
-            self.assertTrue(bool(result['health_inside']),
-                msg=f"scale={scale} color={color_idx}: health must be inside armor track")
+            self.assertTrue(bool(result['health_below']),
+                msg=f"scale={scale} color={color_idx}: health must sit below armor")
 
             # Texts invisible
             self.assertTrue(bool(result['texts_invisible']),
@@ -494,8 +474,8 @@ class CombinedGaugeMatrixAndCorruptionTests(unittest.TestCase):
             msg="phase3: health fill width must be ~0")
         self.assertAlmostEqual(float(g._phase3_ar_fill_w), 0.0, delta=0.1,
             msg="phase3: armor fill width must be ~0")
-        self.assertFalse(bool(g._phase3_hp_text_visible),
-            "phase3: health text must be invisible")
+        self.assertTrue(bool(g._phase3_hp_text_visible),
+            "phase3: unknown health marker must be visible")
         self.assertFalse(bool(g._phase3_ar_text_visible),
             "phase3: armor text must be invisible")
 

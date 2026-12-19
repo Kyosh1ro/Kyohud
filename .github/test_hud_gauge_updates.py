@@ -52,7 +52,7 @@ class CounterUpdates(unittest.TestCase):
         lua = mounted()
         lua.execute(r'''
             local c=W._cards[2]
-            assert(W:verify() and c._ammo_text:text()=='25' and c._reserve_text:text()=='95')
+            assert(W:verify() and c._ammo_text:text()=='025' and c._reserve_text:text()=='095')
             local writes,unrelated=0,0
             for _,p in ipairs({c._ammo_text,c._reserve_text,c._mode_text}) do
                 for _,k in ipairs({'set_text','set_font_size'}) do
@@ -65,7 +65,7 @@ class CounterUpdates(unittest.TestCase):
             end
             b2:_native_set_ammo(30,24,119,150)
             RT:update(managers.hud,2,.1)
-            assert(W:verify() and c._ammo_text:text()=='24' and c._reserve_text:text()=='95')
+            assert(W:verify() and c._ammo_text:text()=='024' and c._reserve_text:text()=='095')
             assert(unrelated==0 and writes==1,'unrelated writes: '..unrelated..', total: '..writes)
             local x,reads=c._ammo_text.x,0
             c._ammo_text.x=function(p) reads=reads+1;return x(p) end
@@ -79,7 +79,7 @@ class CounterUpdates(unittest.TestCase):
         lua = mounted()
         lua.execute(r'''
             local small,large=W._cards[1],W._cards[2]
-            assert(W:verify() and large._ammo_text:text()=='25' and small._reserve_text:text()=='26')
+            assert(W:verify() and large._ammo_text:text()=='025' and small._reserve_text:text()=='026')
             local writes,checks,budgets=0,0,0
             local function observe(p)
                 for _,k in ipairs({'set_visible','set_shape','set_color','set_alpha','set_font_size','set_text'}) do
@@ -114,8 +114,8 @@ class CounterUpdates(unittest.TestCase):
             assert(W._separator:alpha()==.12 and W._separator:color().r==1)
             inventory:_native_set_equipped(1);b1:_native_set_ammo(8,3,29,40)
             RT:update(managers.hud,3,.1)
-            assert(W:verify() and W._cards[1]==small and small._ammo_text:text()=='3')
-            assert(small._ammo_text:font_size()==60 and small._mode_text:visible())
+            assert(W:verify() and W._cards[1]==small and small._ammo_text:text()=='003')
+            assert(small._ammo_text:font_size()==42 and small._mode_text:visible())
             assert(large._ammo_text:alpha()==.7 and not large._mode_bg:visible())
             assert(layout~=large:_compact_shapes())
             writes=0
@@ -188,7 +188,7 @@ class EquipmentUpdates(unittest.TestCase):
                     icon:set_image('replaced');bg:set_alpha(0);row._value:set_text('wrong')
                     assert(not E:verify())
                     RT:update(managers.hud,3,.1)
-                    assert(E:verify() and row._cell_bg==bg and row._icon==icon and bg:alpha()==.05)
+                    assert(E:verify() and row._cell_bg==bg and row._icon==icon and bg:alpha()==.72)
                     assert(icon._texture=='bag' and row._value:text()=='2')
                     managers.player:_native_set_equipment('doctor_bag',{1})
                     RT:update(managers.hud,4,.1)
@@ -278,7 +278,7 @@ class GaugeUpdates(unittest.TestCase):
             assert(G.armor_text:text()=='30%' and P:verify())
             assert(math.abs(G.armor_fill:w()-.30*G._armor_bg:w())<.01)
             for p in pairs(touched) do
-                assert(p==G.armor_fill or p==G.armor_text,'unrelated write: '..p:name())
+                assert(p==G.armor_fill or p==G._armor_fill_poly or p==G.armor_text,'unrelated write: '..p:name())
             end
             assert(touched[G.armor_fill].set_shape==1 and not touched[G.armor_fill].set_color)
             assert(touched[G.armor_text].set_text and not touched[G.armor_text].set_shape)

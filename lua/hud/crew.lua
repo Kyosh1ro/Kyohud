@@ -22,9 +22,9 @@ C._last_present_time = nil
 C._clearance_y = nil
 
 local ROOT_NAME = "kyohud_crew_panel"
-local REF_CARD_W = 432
+local REF_CARD_W = 328
 local REF_CARD_H = 120
-local REF_GAP = 20
+local REF_GAP = 6
 local MAX_CARDS = 3
 local CREW_POLL_INTERVAL = 0.5
 local PRESENT_INTERVAL = 0.05
@@ -100,7 +100,7 @@ function C:_compute_layout(parent_w, parent_h)
     if e < MIN_EFF_SCALE then return nil end
     local lp = type(layout.local_player) == "function" and layout.local_player(parent_w, parent_h, scale) or nil
     if not lp then return nil end
-    local boundary = lp.x - 12 * e
+    local boundary = lp.x - lp.downs_column - 12 * e
     local gap = REF_GAP * e
     local card_h = REF_CARD_H * e
     local state_h = 30 * e
@@ -118,10 +118,12 @@ function C:_compute_layout(parent_w, parent_h)
         x = x, y = y,
         state_h = state_h,
         card_w = card_w, card_h = card_h,
-        gap = gap, total_w = total_w,
+        gap = gap, total_w = total_w, offsets = {}, widths = {},
         parent_w = parent_w, parent_h = parent_h,
     }
 end
+
+local function close(a, b) return finite(a) and math.abs(a - b) <= 0.5 end
 
 function C:_create_cards()
     if not self._root or not panel_alive(self._root) then return end
@@ -191,8 +193,8 @@ function C:_apply_layout()
     for i = 1, MAX_CARDS do
         local card = self._cards[i]
         if card then
-            local cx = (i - 1) * (lc.card_w + lc.gap)
-            card:set_geometry(cx, state_h + (card._bottom_offset or 0), lc.card_w, lc.card_h, self._pixel_mapping)
+            local cx = lc.offsets[i] or (i - 1) * (lc.card_w + lc.gap)
+            card:set_geometry(cx, state_h + (card._bottom_offset or 0), lc.widths[i] or lc.card_w, lc.card_h, self._pixel_mapping)
         end
     end
 end
@@ -314,13 +316,19 @@ install_progress()
 
 local function timer_visible(card)
     if not C._render_verified or not progress_card_visible(card) then return false end
-    local exp, bg, label, fill = card._exp, card._state_bg, card._interaction_text, card._interaction_fill
+    local exp, bg, label, fill = card._exp, card._hp_bg, card._interaction_text, card._interaction_fill
     if not exp or not exp.interaction_text_visible or not panel_alive(bg) or not bg:visible()
         or not panel_alive(label) or not label:visible() or label:alpha() <= 0 or label:w() <= 0
         or label:parent() ~= card.root or exp.interaction_text.text == "" or label:text() ~= exp.interaction_text.text then return false end
     -- At 0% the label is visible but the fill has no width yet.
-    if not exp.interaction_fill_visible then return true end
-    if not (panel_alive(fill) and fill:parent() == card.root and fill:visible() and fill:alpha() > 0) then return false end
+    local rank = card._rank_text
+    if bg:parent() ~= card.root or bg:alpha() <= 0 or not panel_alive(fill) or fill:parent() ~= card.root
+        or not panel_alive(card._health_fill) or card._health_fill:visible()
+        or not panel_alive(card._name_text) or card._name_text:visible()
+        or not panel_alive(rank) or rank:parent() ~= card.root or not rank:visible() or rank:alpha() <= 0
+        or rank:text() ~= exp.rank_text.text or rank:text() == "" then return false end
+    if not exp.interaction_fill_visible then return not fill:visible() end
+    if not fill:visible() or fill:alpha() <= 0 then return false end
     local width = fill:w()
     return finite(width) and width > 0 and math.abs(width - exp.interaction_fill_geo.w) < .51
 end
@@ -329,6 +337,13 @@ local function retire_timer(card)
     local label, fill = card._interaction_text, card._interaction_fill
     if panel_alive(label) and label:parent() == card.root then label:set_visible(false) end
     if panel_alive(fill) and fill:parent() == card.root then fill:set_visible(false) end
+    -- Restore the retained identity and actual health on a throttled handoff.
+    if card._exp and card._exp.interaction_text_visible then
+        local name, hp, rank = card._name_text, card._health_fill, card._rank_text
+        if panel_alive(name) and name:parent() == card.root then name:set_visible(true) end
+        if panel_alive(hp) and hp:parent() == card.root then hp:set_visible(true) end
+        if panel_alive(rank) and rank:parent() == card.root then rank:set_visible(false) end
+    end
 end
 
 local function check_progress(r, t, releasing)
@@ -479,9 +494,18 @@ local function read_state(self, card, actor, rt)
     -- Private presentation data only. Do not copy native objects into the
     -- actor registry's detached snapshots or reuse a previous occupant's data.
     local s = card._transient or {clock_key = "crew_clock_" .. actor.position}
-    if s.token ~= actor.occupant_token then s.clock_conflict = nil end
+    local continuing = s.token == actor.occupant_token and s.icon == icon and s.entry_panel == entry._panel
+        and s.manager == self._manager and s.root_gen == rt._generation
+    local was_downed = continuing and s.kind == "mugshot_downed"
+    if not continuing then s.clock_conflict = nil end
     s.icon, s.entry_panel, s.manager, s.root_gen = icon, entry._panel, self._manager, rt._generation
     s.token, s.kind = actor.occupant_token, actor.condition_icon
+    s.native_kind = s.kind
+    -- Late Swan Song events may arrive after the actual bleedout timer.
+    if s.kind == "mugshot_swansong" then
+        local clock = owned_child(entry._panel, "condition_timer")
+        if was_downed or timer_text(entry, clock, s) then s.kind = "mugshot_downed" end
+    end
     s.seconds, s.revive, s.downs = nil, nil, nil
     s.one, s.two, s.totals = nil, nil, nil
     if s.kind == "mugshot_downed" then
@@ -516,9 +540,9 @@ end
 
 function C:state_targets(card, entry, current, shown)
     local s = card._transient
-    if current.condition ~= s.kind or shown.condition ~= s.kind or s.token ~= current.occupant_token
+    if current.condition ~= s.native_kind or shown.condition ~= s.native_kind or s.token ~= current.occupant_token
         or s.manager ~= self._manager or s.root_gen ~= kyohud.hud.runtime._generation
-        or s.entry_panel ~= entry._panel or condition_leaf(entry, current, s.kind) ~= s.icon
+        or s.entry_panel ~= entry._panel or condition_leaf(entry, current, s.native_kind) ~= s.icon
         or not card:state_displayed(self._root, s) then return end
     local clock = s.clock_targets and s.clock_targets[1]
     if clock then
@@ -580,11 +604,35 @@ function C:_present_cards(snap, t)
             end
         end
     end
+    -- Keep native positions (including holes), but pack consecutive AI cards.
+    -- Apply the same measured bounds to painting, pickup anchors and exclusions.
+    local skin_start = present_start and rt:_residual_stamp()
+    local x, changed = 0, false
+    for i = 1, MAX_CARDS do
+        local actor = by_pos[i]
+        local card = self._cards[i]
+        local prev = self._cards[i-1]
+        local cut = actor and by_pos[i-1] and prev and prev._skin and card and card._skin
+        if card then
+            card._cut_left = not not cut
+            card._cut_right = false
+        end
+        if cut then
+            prev._cut_right = true
+            -- Align the two slopes at the common baseline, even beside an AI.
+            x = x - (lc.gap + (by_pos[i-1].ai and 7 or 12)*lc.card_h/REF_CARD_H)
+        end
+        local width = actor and actor.ai and math.min(lc.card_w, 206 * lc.card_h / REF_CARD_H) or lc.card_w
+        if lc.offsets[i] ~= x or lc.widths[i] ~= width then changed = true end
+        lc.offsets[i], lc.widths[i] = x, width
+        x = x + width + lc.gap
+    end
     local any_visible = false
-    if carry_h ~= (lc.carry_h or 0) or pickup_h ~= (lc.pickup_h or 0) then
+    if changed or carry_h ~= (lc.carry_h or 0) or pickup_h ~= (lc.pickup_h or 0) then
         lc.carry_h, lc.pickup_h = carry_h, pickup_h
         self:_apply_layout()
     end
+    if skin_start then rt:_residual_record("crew_skin_layout", skin_start) end
     self._expected_positions = self._expected_positions or {}
     for i = 1, MAX_CARDS do self._expected_positions[i] = nil end
     for i = 1, MAX_CARDS do
@@ -615,7 +663,9 @@ function C:_present_cards(snap, t)
                     if slot and slot._interact then actor.interaction = nil end
                 end
                 local state
-                if not actor.ai and (actor.condition_icon == "mugshot_downed" or actor.condition_icon == "mugshot_in_custody") then
+                if not actor.ai and (actor.condition_icon == "mugshot_downed" or actor.condition_icon == "mugshot_in_custody"
+                    or actor.condition_icon == "mugshot_swansong" or actor.condition_icon == "mugshot_electrified"
+                    or actor.condition_icon == "mugshot_cuffed") then
                     local start = probe and rt:_residual_stamp()
                     local read, value = pcall(read_state, self, card, actor, rt)
                     if read then state = value end
@@ -635,8 +685,8 @@ function C:_present_cards(snap, t)
                         local offset = lc.card_h - height
                         if not finite(card._bottom_offset) or math.abs(card._bottom_offset - offset) > 0.01 then
                             card._bottom_offset = offset
-                            card:set_geometry((i - 1) * (lc.card_w + lc.gap),
-                                (lc.state_h or 0) + carry_h + pickup_h + offset, lc.card_w, lc.card_h, self._pixel_mapping)
+                            card:set_geometry(lc.offsets[i],
+                                (lc.state_h or 0) + carry_h + pickup_h + offset, lc.widths[i], lc.card_h, self._pixel_mapping)
                             ok = card:update(actor, t)
                         end
                     end
@@ -664,8 +714,6 @@ function C:_present_cards(snap, t)
         safe_call(self._root, "set_visible", any_visible)
     end
 end
-
-local function close(a, b) return finite(a) and math.abs(a - b) <= 0.5 end
 
 local function verify_cards(self)
     local lc = self._layout_cache
@@ -877,9 +925,9 @@ local function buff_exclusions(self, panel, rt)
             local offset = card._bottom_offset or 0
             local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
             header = header + (card._carry_h or 0) + (card._pickup_h or 0)
-            row.x = dx + lc.x + (i - 1) * (lc.card_w + lc.gap)
+            row.x = dx + lc.x + lc.offsets[i]
             row.y = dy + lc.y + offset - header
-            row.w, row.h = lc.card_w, lc.card_h - offset + header
+            row.w, row.h = lc.widths[i], lc.card_h - offset + header
             row.gap = 12 * lc.card_h / 120
             row.valid = finite(row.x) and finite(row.y) and finite(row.w)
                 and finite(row.h) and row.w > 0 and row.h > 0

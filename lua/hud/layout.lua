@@ -193,36 +193,42 @@ end
 
 -- Bottom-anchored E player canvas and compact loadout. The spare canvas above
 -- the drawn gauge accommodates conditions without moving its visible footer.
+local DOWNS_CONTENT = 32
+local DOWNS_RIGHT_PAD = 12
+local DOWNS_COLUMN = DOWNS_CONTENT + DOWNS_RIGHT_PAD
+
 function L.local_player(w, h, scale)
     local g = L.resolve(w, h, scale)
     if not g.valid then return nil end
     local e = g.uniform_scale * g.scale
     if not finite(e) or e < 0.35 then return nil end
-    local ge = (360 / 440) * e
     local rw = 380 * e
-    local rh = 232 * e
+    local rh = (84 + 98 + 5 + 54) * e
     local x = w - 40 * e - rw
-    local y = h - (192 * e + 32 * ge + 14 * e) -- visible backdrop flush with the saferect
+    local y = h - rh -- visible backdrop flush with the saferect
     if not finite(x) or not finite(y) then return nil end
     if x < 0 or y < 0 then return nil end
     if x + rw > w or y + rh > h then return nil end
-    return { x = x, y = y, w = rw, h = rh, e = e, parent_w = w, parent_h = h }
+    return { x = x, y = y, w = rw, h = rh, e = e, downs_column = DOWNS_COLUMN * e, parent_w = w, parent_h = h }
 end
 
+-- One 42-unit end cell and the same 2-unit gap as the equipment strip.
+-- Extend left rather than taking space from the two measured ammo counters.
 function L.local_loadout(w, h, scale, joined)
     local lp = L.local_player(w, h, scale)
     if not lp then return nil end
     local e = lp.e
     local rw = 380 * e
-    local rh = 102 * e
-    local x = lp.x
-    local y = lp.y + 84 * e
+    local rh = (joined and 80 or 102) * e
+    local downs = joined and lp.downs_column or 0
+    local x = lp.x - downs
+    local y = lp.y + (joined and 106 or 84) * e
     if not finite(x) or not finite(y) then return nil end
     if x < 0 or y < 0 then return nil end
     if x + rw > w or y + rh > h then return nil end
     -- Move space from the left inset into the join. Keep both the existing
     -- counter budget and the right anchor, including when a slot changes.
-    return { x = x, y = y, w = rw, h = rh, e = e, joined = joined,
+    return { x = x, y = y, w = rw, h = rh, e = e, joined = joined, downs = downs,
         inset = (joined and 8 or 40) * e, gutter = (joined and 36 or 4) * e, trailing = 14 * e }
 end
 
@@ -237,11 +243,11 @@ function L.local_backdrop(g, used, equipment, bottom)
     local upper = g.h - 4 * e
     local footer = extra + upper + 5 * e
     local height = bottom - equipment.y
-    local slope, gap = 26 / 98, 7 * e
+    local slope, gap = 26 / upper * e, 7 * e
     if used <= 0 or right >= g.w or math.abs(right - used - g.gutter) > .05
         or right - used < upper * slope + gap or extra < 0 or height <= footer then return nil end
     return {
-        x = g.x, y = equipment.y, w = g.w + 2 * e, h = height, e = e,
+        x = g.x, y = equipment.y, w = g.w + g.downs + 2 * e, h = height, e = e,
         upper = upper, extra = extra, footer = footer, timer_x = right - 4 * e,
         -- Validate against the equipment above, but keep world-coordinate
         -- subtraction (and its rounding error) out of the mesh cache key.

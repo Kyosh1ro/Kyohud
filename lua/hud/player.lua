@@ -213,8 +213,14 @@ function P:_compute_layout(parent_w, parent_h)
     local scale = kyohud.settings.hud_scale or 1
     local lc = layout.local_player(parent_w, parent_h, scale)
     if not lc then return nil end
+    local joined = kyohud.settings.enable_equipment and kyohud.settings.enable_weapons or false
+    local left = joined and lc.downs_column or 0
+    if lc.x < left then return nil end
     return {
+        -- Keep the logical column for carry and mission items. Only the owned
+        -- canvas extends to the outside of the assembled backdrop.
         x = lc.x, y = lc.y, w = lc.w, h = lc.h, e = lc.e,
+        joined = joined, left = left,
         parent_w = parent_w, parent_h = parent_h,
     }
 end
@@ -226,7 +232,7 @@ function P:_create_primitives()
     if gauge_mod and type(gauge_mod.new) == "function" and not self._gauge then
         local rt = kyohud.hud.runtime
         local cells = rt and rt._player_dds and rt:_player_dds("cells")
-        self._gauge = gauge_mod.new(self._root, GAUGE_NAME, cells)
+        self._gauge = gauge_mod.new(self._root, GAUGE_NAME, cells, true)
     end
 
     self._exp_downs_label_text = loc_text("ky_hud_player_downs") or "DOWNS"
@@ -306,8 +312,10 @@ function P:sync_subtitle_condition(apply)
     if region and panel_alive(self._parent_panel) then
         local status, parent = safe_call(self._parent_panel, "parent")
         if status == CALL_OK and parent == region.parent then
-            local e = lc.w / (REF_W + DOWNS_RESERVE)
-            y = region:place(lc.x + DOWNS_RESERVE*e, lc.y, REF_W*e, 22*e, lc.y, lc.y + 84*e, true) - lc.y
+            local e = lc.e
+            -- The upper band has 12 units of padding before its first cell.
+            -- Leave four clear even when a two-line subtitle needs the rest.
+            y = region:place(lc.x + DOWNS_RESERVE*e, lc.y, REF_W*e, 22*e, lc.y, lc.y + 92*e, true) - lc.y
         end
     end
     if y == (lc.condition_y or 0) then return end
@@ -318,12 +326,14 @@ end
 function P:_desired_layout(purpose)
     local lc = self._layout_cache
     if not lc then return nil end
-    local w, h = lc.w, lc.h
+    local x = lc.x - lc.left
+    local w, h = lc.w + lc.left + (lc.joined and 2*lc.e or 0), lc.h
     if not is_finite(w) or not is_finite(h) or w <= 0 or h <= 0 then return nil end
-    local e = w / (REF_W + DOWNS_RESERVE)
+    local e = lc.e
     local gauge_w = REF_W * e
     local ge = (360 / 440) * e
-    local box_h = 42 * ge
+    local box_h = 54 * e
+    local joined = lc.joined
     local text_h = 24*ge
     local metrics = self._downs_metrics
     if metrics and metrics.primitive==self._downs_text and metrics.text==self._exp_downs_text
@@ -331,21 +341,29 @@ function P:_desired_layout(purpose)
     if purpose == VERIFY_LAYOUT_TOKEN and retained_verify_layout then
         local rr = retained_verify_layout.root
         local rdt = retained_verify_layout.downs_text
-        if rr.x == lc.x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h
+        if rr.x == x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h
+            and retained_verify_layout.joined == joined
             and retained_verify_layout.condition_text.y == (lc.condition_y or 0) then
             return retained_verify_layout
         end
     end
-    local text_y = 192*e+16*ge-text_h/2
+    -- Joined cell origin y=106+8; centers at 16.5 and 43.
+    local center_y = joined and 157*e or h-box_h/2
+    -- Downs content sits 12e from the right edge of the owned canvas.
+    local downs_right = w - 12*e
+    local center_x = downs_right - 16*e
+    local text_y = center_y-text_h/2
+    local text_x = joined and center_x-16*e or 42*e
     local dl = {
-        root = { x = lc.x, y = lc.y, w = w, h = h },
-        gauge = { x = DOWNS_RESERVE * e, y = 192 * e, w = gauge_w, h = box_h },
+        joined = joined,
+        root = { x = x, y = lc.y, w = w, h = h },
+        gauge = { x = joined and 0 or DOWNS_RESERVE * e, y = h-box_h, w = joined and w or gauge_w, h = box_h },
         gauge_scale = ge,
-        downs_box = {x=14*e,y=192*e+3*ge,w=64*e,h=26*ge},
-        downs_label = { x = 42*e, y = text_y, w = 32*e, h = text_h },
-        downs_icon = { x = 24*e, y = 192*e+16*ge-8*e, w = 16*e, h = 16*e },
-        downs_text = { x = 42*e, y = text_y, w = 32*e, h = text_h },
-        condition_text = { x = DOWNS_RESERVE*e, y = lc.condition_y or 0, w = gauge_w, h = 22 * e },
+        downs_box = { x = joined and text_x or 14*e, y = center_y-13*ge, w = (joined and 32 or 64)*e, h = 26*ge },
+        downs_label = { x = text_x, y = text_y, w = 32*e, h = text_h },
+        downs_icon = { x = joined and center_x-8*e or 24*e, y = joined and 122.5*e or center_y-8*e, w = 16*e, h = 16*e },
+        downs_text = { x = text_x, y = text_y, w = 32*e, h = text_h },
+        condition_text = { x = lc.left + DOWNS_RESERVE*e, y = lc.condition_y or 0, w = gauge_w, h = 22 * e },
         font = PLAYER_FONT,
 
         downs_label_fs = 24*ge,
@@ -376,7 +394,7 @@ function P:_apply_layout()
         end
     end
     local lc = self._layout_cache
-    safe_call(self._root, "set_shape", lc.x, lc.y, dl.root.w, dl.root.h)
+    safe_call(self._root, "set_shape", dl.root.x, dl.root.y, dl.root.w, dl.root.h)
     if panel_alive(self._downs_bg) then
         local r=dl.downs_box
         safe_call(self._downs_bg,"set_shape",r.x,r.y,r.w,r.h)
@@ -392,7 +410,7 @@ function P:_apply_layout()
         safe_call(self._downs_icon, "set_visible", true)
     end
     if self._gauge then
-        self._gauge:set_geometry(dl.gauge.x, dl.gauge.y, dl.gauge.w, dl.gauge.h, dl.gauge_scale)
+        self._gauge:set_geometry(dl.gauge.x, dl.gauge.y, dl.gauge.w, dl.gauge.h, dl.gauge_scale, lc.e)
     end
 
     if self._downs_label and panel_alive(self._downs_label) then

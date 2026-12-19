@@ -26,18 +26,22 @@ class LocalRowAlignmentTests(unittest.TestCase):
                         end
                     ''')
 
-    def test_headers_share_line_and_equipment_matches_weapon_height(self):
+    def test_mode_clears_counters_and_equipment_matches_weapon_height(self):
         lua=mounted()
         lua.execute(r'''
             local e=W._layout_cache.e
             for i=1,2 do
                 local card=W._cards[i]
-                assert(card._name_text:y()==card._mode_text:y(),'RED: common header line')
-                assert(card._name_text:x()+card._name_text:w()<=card._mode_bg:x(),'header separation')
+                assert(not card._name_text:visible())
+                if card._mode_bg:visible() then
+                    local b,a=card._mode_bg,card._ammo_text
+                    assert(b:y()+b:h()<=a:y() or a:x()+a:w()<b:x(),'badge must clear clip')
+                    assert(b:y()+b:h()<card._reserve_text:y(),'badge must clear reserve')
+                end
             end
             for _,i in ipairs({1,3,4}) do
                 local row=E._rows[i]
-                assert(math.abs(row._root:y()-12*e)<.05,'RED: equipment row y at 12e')
+                assert(math.abs(row._root:y()-8*e)<.05,'RED: equipment row y at 8e')
                 assert(row._root:h()==W._cards[1]._root:h(),'RED: equipment row matches card height not root')
             end
             assert(E._rows[1]._cell_left_cut and E._rows[3]._cell_left_cut and E._rows[4]._cell_left_cut,'RED: all equipment cut both sides')

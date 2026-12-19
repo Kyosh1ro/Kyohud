@@ -6,8 +6,10 @@ Kyosh1roHUD = kyohud
 kyohud.hud = kyohud.hud or {}
 local B = kyohud.hud.carry or {}
 kyohud.hud.carry = B
-B.HEIGHT = 20
-local LOCAL_SCALE, STACK_GAP = 2, 6 -- crew keeps its compact row
+local BASE_HEIGHT, PEER_SCALE = 20, 1.4
+B.HEIGHT = BASE_HEIGHT * PEER_SCALE -- one larger peer badge (crew reservation)
+local LOCAL_SCALE, STACK_GAP = 2, 6 -- local badge keeps its own larger size
+local LOCAL_HEIGHT = BASE_HEIGHT * LOCAL_SCALE
 local HOLD, SLIDE = 1, .5 -- HUDTemp:_animate_show_bag_panel, in HUD game time
 
 -- PlayerManager replaces the record on every sync. Neither the record nor its
@@ -30,6 +32,14 @@ local function read(obj, method, ...)
     if ok then return value end
 end
 
+local function localized(key, fallback)
+    local text = read(managers.localization, "text", key)
+    if type(text) ~= "string" or text == "" or text == key or text == "ERROR: " .. key then
+        return fallback
+    end
+    return text
+end
+
 local function caption(id, value)
     local data = tweak_data and tweak_data.carry and tweak_data.carry[id]
     local key = type(data) == "table" and data.name_id
@@ -45,6 +55,34 @@ local function caption(id, value)
     return name
 end
 
+-- Peer badge: localized "Carrying : NAME – amount". Unknown amount is omitted;
+-- a real zero is a known amount and stays visible. Mission tools keep the same
+-- bag_value/small_loot rule as the local caption and therefore omit a price.
+local function peer_caption(id, value)
+    local data = tweak_data and tweak_data.carry and tweak_data.carry[id]
+    local key = type(data) == "table" and data.name_id
+    if type(key) ~= "string" or key == "" then return nil end
+    local name = read(managers.localization, "text", key)
+    if type(name) ~= "string" or name == "" or name == key or name == "ERROR: " .. key then return nil end
+    local amount
+    local small = tweak_data.carry.small_loot
+    if (data.bag_value or (type(small) == "table" and finite(small[id])))
+        and finite(value) and value >= 0 then
+        local price = read(managers.experience, "cash_string", value)
+        if type(price) == "string" and price ~= "" then amount = price end
+    end
+    local template = localized(amount and "ky_hud_carry_peer" or "ky_hud_carry_peer_no_amount",
+        amount and "Carrying : %s – %s" or "Carrying : %s")
+    if not template:find("%s", 1, true) then
+        template = amount and "Carrying : %s – %s" or "Carrying : %s"
+    end
+    local ok, formatted = pcall(string.format, template, name, amount)
+    if not ok or type(formatted) ~= "string" or formatted == "" then
+        formatted = amount and ("Carrying : " .. name .. " – " .. amount) or ("Carrying : " .. name)
+    end
+    return formatted
+end
+
 -- HUD relays provide the amount. Seed an already-held bag once from PM when
 -- mounting/rebuilding; stable snapshots need no getter, translation or format.
 local function project(manager, slot, session, peer, pid, unit, action, id, amount)
@@ -55,9 +93,10 @@ local function project(manager, slot, session, peer, pid, unit, action, id, amou
     local r = registry[pid]
     if type(r) ~= "table" or type(r.carry_id) ~= "string" or r.carry_id == "" then return nil end
     if action == "show" and id ~= r.carry_id then return nil end
+    local peer_mode = slot ~= HUDManager.PLAYER_PANEL
     local b = owners[r]
     if b and (b.session ~= session or b.peer ~= peer or b.pm ~= pm or b.registry ~= registry or b.unit ~= unit) then return nil end
-    if not action and b and b.id == r.carry_id and b.multiplier == r.multiplier then return b.text, b end
+    if not action and b and b.id == r.carry_id and b.multiplier == r.multiplier and b.peer_mode == peer_mode then return b.text, b end
     local source
     if slot == HUDManager.PLAYER_PANEL then source = read(pm, "get_my_carry_data")
     else source = read(pm, "get_synced_carry", pid) end
@@ -75,10 +114,10 @@ local function project(manager, slot, session, peer, pid, unit, action, id, amou
     end
     if b.hidden then return nil end
     if not action then amount = read(managers.loot, "get_real_value", r.carry_id, r.multiplier) end
-    if not b.text or b.id ~= r.carry_id or b.amount ~= amount then
-        b.text = caption(r.carry_id, amount)
+    if not b.text or b.id ~= r.carry_id or b.amount ~= amount or b.peer_mode ~= peer_mode then
+        b.text = peer_mode and peer_caption(r.carry_id, amount) or caption(r.carry_id, amount)
     end
-    b.id, b.multiplier, b.amount = r.carry_id, r.multiplier, amount
+    b.id, b.multiplier, b.amount, b.peer_mode = r.carry_id, r.multiplier, amount, peer_mode
     return b.text, b
 end
 
@@ -163,9 +202,16 @@ end
 
 -- Keep the amount and a readable prefix at the minimum font. Search byte
 -- offsets but only cut on UTF-8 boundaries. Never repeat fitting on a stable row.
-local function elide(label, text, budget)
-    local name, suffix = text:match("^(.-)( · .+)$")
-    name, suffix = name or text, "..." .. (suffix or "")
+local function elide(label, text, budget, peer)
+    local head, rest = "", text
+    if peer then
+        local h, r = text:match("^(.- : )(.*)$")
+        if h then head, rest = h, r end
+    end
+    local name, suffix
+    if peer then name, suffix = rest:match("^(.-)( – .+)$")
+    else name, suffix = rest:match("^(.-)( · .+)$") end
+    name, suffix = name or rest, "..." .. (suffix or "")
     local lo, hi, best = 1, #name - 1, nil
     while lo <= hi do
         local mid = math.floor((lo + hi) / 2)
@@ -175,7 +221,7 @@ local function elide(label, text, budget)
             if not next_byte or next_byte < 128 or next_byte >= 192 then break end
             last = last - 1
         end
-        local value = name:sub(1, last) .. suffix
+        local value = head .. name:sub(1, last) .. suffix
         label:set_text(value)
         local _, _, w = label:text_rect()
         if not finite(w) then return nil end
@@ -212,27 +258,31 @@ local function show(holder, parent, text, x, y, width, e, right, progress)
         b.text = nil
     end
     local label = b.label
-    local pad, icon, gap, h = 4*e, 17*e, 4*e, B.HEIGHT*e
+    -- Peer badges are one size larger than the old compact crew row; the local
+    -- badge keeps its own scale and is unaffected by PEER_SCALE.
+    local u = right and e or e * PEER_SCALE
+    local pad, icon, gap, h = 4*u, 17*u, 4*u, BASE_HEIGHT*u
     local budget = width - 2*pad - icon - gap
     if budget <= 0 then return false end
-    if b.text ~= text or b.e ~= e or b.width ~= width or label:text() ~= b.fitted or math.abs(label:font_size()-b.fs) > .01 then
+    if b.text ~= text or b.e ~= e or b.width ~= width or b.right ~= right
+        or label:text() ~= b.fitted or math.abs(label:font_size()-b.fs) > .01 then
         if label:text() ~= text then label:set_text(text) end
         local fitted = text
-        local fs = 16*e
+        local fs = 16*u
         label:set_font_size(fs)
         local _, _, tw, th = label:text_rect()
         if finite(tw) and finite(th) and (tw > budget or th > h) then
-            fs = math.max(12*e, fs * math.min(budget / math.max(tw, 1), h / math.max(th, 1)))
+            fs = math.max(12*u, fs * math.min(budget / math.max(tw, 1), h / math.max(th, 1)))
             label:set_font_size(fs)
             _, _, tw, th = label:text_rect()
         end
         if finite(tw) and tw > budget+.01 then
-            fitted = elide(label, text, budget)
+            fitted = elide(label, text, budget, not right)
             _, _, tw, th = label:text_rect()
         end
         if not fitted or label:text() ~= fitted or math.abs(label:font_size()-fs) > .01 or not finite(tw) or not finite(th)
             or tw <= 0 or th <= 0 or tw > budget+.01 or th > h+.01 then return false end
-        b.text, b.fitted, b.e, b.width, b.fs, b.ink = text, fitted, e, width, fs, tw
+        b.text, b.fitted, b.e, b.width, b.fs, b.ink, b.right = text, fitted, e, width, fs, tw, right
     end
     local w = math.min(width, 2*pad + icon + gap + math.ceil(b.ink))
     local left = right and (x + width - w) or x
@@ -261,6 +311,27 @@ function B:present(holder, parent, text, x, y, width, e, right, progress)
     local ok, shown = pcall(show, holder, parent, text, x, y, width, e, right, progress)
     if not ok or not shown then pcall(hide, holder._carry_badge); return false end
     return true
+end
+
+-- Exact, live certification before native peer carry leaves may be suppressed.
+function B:peer_badge_certified(card)
+    if type(card) ~= "table" then return false end
+    local parent, b = card.root, card._carry_badge
+    if not parent or not b or b.hidden or b.right ~= false or type(b.fitted) ~= "string" then return false end
+    local root, label, icon, bg = b.root, b.label, b.icon, b.bg
+    if not root or not label or not icon or not bg or not b.text then return false end
+    local ok, valid = pcall(function()
+        if not alive(parent) or not alive(root) or not alive(label) or not alive(icon) or not alive(bg) then return false end
+        if root:parent() ~= parent or parent:child(BADGE) ~= root then return false end
+        if not root:visible() or root:alpha() <= 0 then return false end
+        if label:parent() ~= root or root:child("label") ~= label or label:w() < b.ink-.01
+            or label:h() <= 0 or math.abs(label:font_size()-b.fs) > .01 then return false end
+        if not label:visible() or label:alpha() <= 0 or label:text() ~= b.fitted then return false end
+        if icon:parent() ~= root or root:child("bag") ~= icon or not icon:visible() or icon:alpha() <= 0 then return false end
+        if bg:parent() ~= root or not bg:visible() then return false end
+        return true
+    end)
+    return ok and valid == true
 end
 
 local function retire(p, fallback)
@@ -344,7 +415,7 @@ local function local_layout(p, rt, bounds, anchor, wy, ey, slot)
         if not a or not z or a.h <= 0 or z.h <= 0 or z.y > a.y then return false end
         top = math.min(z.y, top - (a.y+a.h-z.y))
     end
-    local y = top - (STACK_GAP + LOCAL_SCALE * B.HEIGHT) * lc.e
+    local y = top - (STACK_GAP + LOCAL_HEIGHT) * lc.e
     if not finite(y) or y < 0 then return false end
     return y
 end

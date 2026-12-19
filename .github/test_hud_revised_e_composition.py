@@ -2,22 +2,22 @@
 
 Approved A contract:
 - layout.local_loadout w380e h102e
-- player root w380e, gauge actual w300e (downs reserve 80)
-- SAME font physical as before using explicit gauge reference_scale ge=(360/440)*e
-- numbers 24ge and heart 16e
+- assembled player canvas and gauge w426e
+- split footer numbers 24e, upper downs typography unchanged
+- numbers 24e and heart 16e
 - Weapons: native 2 left 1 right, no individual background visible
-- active 60/22, inactive 24/15
+- active 42/22, inactive 24/15
 - equipment right, gap 2e
 - all cells oblique both left and right
-- cell body y12e h80e (root loadout 102 minus padding 12+10)
-- qty 20e unchanged
+- cell body y8e h60e (root loadout 80 minus padding 8+12)
+- qty 23e
 - Both deployables values 2 and 3|2 and frag 2 retained 4 cells
 - Shared backdrop: runtime._local_bg_panel above native screen flashes
 - Full-width footer below two upper surfaces with an open, oblique seam
 - _local_backdrop_verified flag and method _verify_local_backdrop()
 - ONLY shown when all 3 modules enabled+certified+visible
 - absent/failed sibling => hide common immediately, native untouched
-- Shared background root w382e; footer retains the original tint
+- Shared background root w426e including the R3 downs column; original footer tint
 - common bottom covers player numeric boxes plus 14e padding, top=loadout y
 """
 import unittest
@@ -154,7 +154,7 @@ class RevisedECompositionTests(unittest.TestCase):
             assert(math.abs(gear_x - W._root:x() - last:x() - last:w() - 36) < .05)
             b2:_native_set_ammo(150,9,419,600)
             RT:update(managers.hud,3,.1)
-            assert(W:verify() and W._cards[2]._ammo_text:text() == '9')
+            assert(W:verify() and W._cards[2]._ammo_text:text() == '009')
             assert(math.abs(gear_x - E._root:x()) < .05 and RT:_verify_local_backdrop())
         ''')
 
@@ -169,8 +169,12 @@ class RevisedECompositionTests(unittest.TestCase):
             assert(math.abs(E._root:x()-W._root:x()-last:x()-last:w()-4)<.05)
             b2:_native_set_ammo(150,145,555,600)
             RT:update(managers.hud,2,.1)
-            assert(not W:verify() and not W._root:visible(), 'unjoined cards keep their padding')
+            assert(W:verify() and W._cards[2]._ammo_text:text()=='145' and W._cards[2]._reserve_text:text()=='410')
+            b2:_native_set_ammo(123456,123456,987654,999999)
+            RT:update(managers.hud,2.7,.1)
+            assert(not W:verify() and not W._root:visible(), 'unreadable counters must yield to native')
             assert(E:verify() and not RT._local_bg_panel:visible())
+            b2:_native_set_ammo(150,145,555,600)
             kyohud.settings.enable_player=true
             RT:refresh_settings(managers.hud)
             RT:update(managers.hud,3,.1)
@@ -194,18 +198,18 @@ class RevisedECompositionTests(unittest.TestCase):
                         local ge = (360 / 440) * e
                         assert(W:verify() and E:verify() and P:verify(), 'RED: all 3 certify')
                         assert(math.abs(W._root:w() - 380 * e) < .05, 'RED: weapons w380e')
-                        assert(math.abs(W._root:h() - 102 * e) < .05, 'RED: weapons h102e')
-                        assert(math.abs(P._root:w() - 380 * e) < .05, 'RED: player w380e')
-                        assert(math.abs(P._gauge.root:w() - 300 * e) < .05, 'RED: gauge w300e')
+                        assert(math.abs(W._root:h() - 80 * e) < .05, 'RED: weapons h80e')
+                        assert(math.abs(P._root:w() - 426 * e) < .05, 'RED: player w426e')
+                        assert(math.abs(P._gauge.root:w() - 426 * e) < .05, 'RED: gauge w426e')
                         local fs = P._gauge.health_text:font_size()
-                        assert(math.abs(fs - 24 * ge) < .1, 'RED: numbers 24ge')
+                        assert(math.abs(fs - 24 * e) < .1, 'RED: numbers 24e')
                         local icon_h = P._downs_icon:h()
                         assert(math.abs(icon_h - 16 * e) < .05, 'RED: heart 16e')
                         for i = 1, 2 do
                             local cell_h = W._cards[i]._root:h()
-                            assert(math.abs(cell_h - 80 * e) < .05, 'RED: cell body h80e')
+                            assert(math.abs(cell_h - 60 * e) < .05, 'RED: cell body h60e')
                             local cell_y = W._cards[i]._root:y()
-                            assert(math.abs(cell_y - 12 * e) < .05, 'RED: cell body y12e')
+                            assert(math.abs(cell_y - 8 * e) < .05, 'RED: cell body y8e')
                         end
                         for i = 1, 3 do
                             local prev = E._rows[i]._root
@@ -220,16 +224,16 @@ class RevisedECompositionTests(unittest.TestCase):
                         assert(E._root:x() + E._root:w() <= W._root:x() + W._root:w() + .05, 'RED: E root right <= W root right')
                         local card1_gap = E._root:x() - (W._root:x() + W._cards[1]._root:x() + W._cards[1]._root:w())
                         assert(math.abs(card1_gap - 36 * e) < .05, 'reserved space for both oblique edges')
-                        assert(math.abs(E._rows[1]._value:font_size() - 20 * e) < .1, 'RED: qty 20e')
+                        assert(math.abs(E._rows[1]._value:font_size() - 23 * e) < .1, 'qty 23e')
                         local bg = RT._local_bg_panel
                         assert(bg ~= nil, 'RED: shared backdrop exists')
                         assert(bg:layer() == 0, 'backdrop above native screen flashes')
-                        assert(math.abs(bg:w() - 382 * e) < .05, 'RED: backdrop w382e')
+                        assert(math.abs(bg:w() - 426 * e) < .05, 'backdrop with downs')
                         local body = RT._local_bg_body
                         local cut = RT._local_bg_cut
                         assert(body:x()==0 and math.abs(body:w()-bg:w())<.05, 'full footer')
                         assert(math.abs(body:y()-cut:h()-5*e)<.05, 'open horizontal gap')
-                        assert(math.abs(cut:w() - 382 * e) < .05, 'RED: cut full bgw')
+                        assert(math.abs(cut:w() - 426 * e) < .05, 'cut full bgw')
                         local bc = body:color()
                         assert(bc and math.abs(bc.r - 8/255) < .005 and math.abs(bc.g - 9/255) < .005 and math.abs(bc.b - 11/255) < .005, 'RED: body color RGB')
                         assert(math.abs(body:alpha() - .86) < .005, 'RED: body alpha .86')
@@ -252,7 +256,7 @@ class RevisedECompositionTests(unittest.TestCase):
                         for _, prim in ipairs({active_card._clip_text, active_card._reserve_text, active_card._mode_text}) do
                             max_bottom = math.max(max_bottom, prim:y() + prim:h())
                         end
-                        assert(max_bottom <= 80 * e + .05, 'RED: active content fits 80h')
+                        assert(max_bottom <= 60 * e + .05, 'RED: active content fits 60h')
                         assert(RT:_verify_local_backdrop(), 'RED: backdrop verified')
                     ''')
 

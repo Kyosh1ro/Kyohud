@@ -172,8 +172,8 @@ class CrewProgressTests(unittest.TestCase):
             assert(polls==1 and C._last_poll_time==since and not A._crew_human_add_manager)
             frame(1.23); assert(not C._update_ran_now)
             frame(1.72); assert(polls==2 and C:_verify_render())
-            assert(math.abs(newcomer._interaction_fill:w()/newcomer.root:w()-.051)<.001)
-            assert(math.abs(card._interaction_fill:w()/card.root:w()-.062)<.001)
+            assert(math.abs(newcomer._interaction_fill:w()/newcomer._hp_bg:w()-.051)<.001)
+            assert(math.abs(card._interaction_fill:w()/card._hp_bg:w()-.062)<.001)
             assert(starts==0 and other_starts==0 and world.calls==2 and _parent_writes==0)
             incoming(false,true); frame(1.73)
             assert(card._interaction_text:visible() and not newcomer._interaction_text:visible())
@@ -243,8 +243,8 @@ class CrewProgressTests(unittest.TestCase):
             frame(1.7); progress(true); mgr:teammate_progress(3,1,true,'lockpick',20,false)
             frame(3.1)
             local guest=C._cards[1]
-            assert(math.abs(guest._interaction_fill:w()/guest.root:w()-.07)<.001)
-            assert(math.abs(card._interaction_fill:w()/card.root:w()-.14)<.001)
+            assert(math.abs(guest._interaction_fill:w()/guest._hp_bg:w()-.07)<.001)
+            assert(math.abs(card._interaction_fill:w()/card._hp_bg:w()-.14)<.001)
             progress(false,true); frame(3.11)
             assert(guest._interaction_fill:visible() and not card._interaction_fill:visible())
             mgr:teammate_progress(3,1,false,'lockpick',0,false); frame(3.12)
@@ -257,7 +257,7 @@ class CrewProgressTests(unittest.TestCase):
             progress(true); frame(1.11); frame(7.0)
             assert(world.calls==1 and world.interact.shown and world.panel:child('action'):visible())
             assert(card._interaction_text:visible() and card._interaction_fill:visible() and C:_verify_render())
-            assert(math.abs(card._interaction_fill:w()/card.root:w()-.59)<.001)
+            assert(math.abs(card._interaction_fill:w()/card._hp_bg:w()-.59)<.001)
             assert(starts==0 and not native:visible(), 'vanilla circle started over the card')
             assert(radial:alpha()==1 and _parent_writes==0)
             progress(false,true); frame(7.01)
@@ -314,7 +314,7 @@ class CrewProgressTests(unittest.TestCase):
             ''')
 
     def test_loss_on_throttled_frame_relinquishes_just_the_card_timer(self):
-        for loss in ("card._interaction_text:set_text('')", "card._interaction_fill:set_visible(false)",
+        for loss in ("card._rank_text:set_text('99%')", "card._interaction_text:set_text('')", "card._interaction_fill:set_visible(false)",
                      "card._interaction_text.text=function() error('unreadable') end"):
             with self.subTest(loss=loss):
                 progress_runtime().execute('''

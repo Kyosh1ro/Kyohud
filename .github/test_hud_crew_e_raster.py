@@ -43,10 +43,10 @@ class CrewRasterTests(unittest.TestCase):
                     ''')
                     g = lua.globals()
                     self.assertAlmostEqual(g.outer_top, round(g.outer_top), places=7)
-                    inset = max(1, int(2 * e * scale + .5))
-                    for margin in (g.top, g.bottom, g.left, g.right):
-                        self.assertAlmostEqual(margin, inset, places=7)
-                    self.assertAlmostEqual(g.inner_h, max(1, int(14 * e * scale + .5)), places=7)
+                    self.assertAlmostEqual(g.top, max(1, int(3*e*scale+.5)) + max(1, int(3*e*scale+.5)))
+                    self.assertAlmostEqual(g.bottom, -g.inner_h - max(1, int(3*e*scale+.5)))
+                    self.assertAlmostEqual(abs(g.left) + abs(g.right), 0)
+                    self.assertAlmostEqual(g.inner_h, max(1, int(9 * e * scale + .5)), places=7)
                     self.assertAlmostEqual(g.ar, .95)
                     self.assertAlmostEqual(g.hp, .45)
                     self.assertTrue(g.clean)
@@ -62,9 +62,9 @@ class CrewRasterTests(unittest.TestCase):
             for _,r in ipairs({false,{scale=0,x=0,y=0},{scale=0/0,x=0,y=0}}) do
                 card:set_geometry(.3,.7,432,120,r)
                 assert(card:update(actor,0) and card:verify())
-                assert(math.abs(card._ar_bg:h()-18)<1e-8)
-                assert(math.abs(card._hp_bg:h()-14)<1e-8)
-                assert(math.abs(card._hp_bg:y()-card._ar_bg:y()-2)<1e-8)
+                assert(math.abs(card._ar_bg:h()-3)<1e-8)
+                assert(math.abs(card._hp_bg:h()-9)<1e-8)
+                assert(math.abs(card._hp_bg:y()-card._ar_bg:y()-6)<1e-8)
             end
         ''')
 

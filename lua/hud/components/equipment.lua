@@ -8,6 +8,11 @@ local Row = {}
 Row.__index = Row
 local FONT = "fonts/font_medium_mf"
 local WHITE = Color(1, 1, 1)
+local JOINED_TILE = Color(39/255, 52/255, 66/255) -- #273442
+local TILE_ALPHA = .72
+local STANDALONE_ALPHA = .08
+local CELL_ACCENT = Color(149/255, 201/255, 213/255) -- #95c9d5
+local CELL_ACCENT_H = 3
 local DIM = Color(0.7, 0.7, 0.7)
 local ACCENT = Color(1, 0.8, 0.3)
 local ORANGE = Color(1, 0.63, 0.12)
@@ -112,7 +117,7 @@ function C.new(parent, name, cell_surface)
     ok = pcall(function()
         self._root = parent:panel({name=name, layer=1})
         self._label = self._root:text({name="label",font=FONT,layer=2,text=""})
-        self._value = self._root:text({name="value",font=FONT,layer=2,text="",align="center"})
+        self._value = self._root:text({name="value",font=FONT,layer=2,text="",align="center",vertical="center"})
         self._track = self._root:rect({name="track",layer=1,color=DIM,alpha=0.2})
         self._fill = self._root:rect({name="fill",layer=2,color=ACCENT})
     end)
@@ -168,7 +173,8 @@ local function update_timer(self,g,value)
         self._value:set_visible(true)
         if type(self._value.set_align)=="function" then self._value:set_align("center") end
     end
-    shape(self._fill,0,g.h-3,g.w*(self._progress or 0),2)
+    local bar_h=math.max(2,g.h/6)
+    shape(self._fill,0,g.h-bar_h,g.w*(self._progress or 0),bar_h)
     local shown=self._progress~=nil
     if self._fill:visible()~=shown then self._fill:set_visible(shown) end
     if self._track:visible()~=shown then self._track:set_visible(shown) end
@@ -210,15 +216,16 @@ function Row:render(label, value, progress, selected, icon)
             shape(self._root,g.x,g.y,g.w,g.h)
             shape(self._label,self._icon_offset,0,g.w*.61-self._icon_offset,g.h-4)
             shape(self._value,g.w*.62,0,g.w*.38,g.h-4)
-            shape(self._track,0,g.h-3,g.w,2)
-            shape(self._fill,0,g.h-3,g.w*(self._progress or 0),2)
+            local bar_h=math.max(2,g.h/6)
+            shape(self._track,0,g.h-bar_h,g.w,bar_h)
+            shape(self._fill,0,g.h-bar_h,g.w*(self._progress or 0),bar_h)
             self._expected_label=self:_fit(self._label,"label",label or "",g.h*.56)
             self._expected_value=self:_fit(self._value,"value",value or "--",g.h*.56)
             self._label:set_color(self._selected and ACCENT or DIM)
             if type(self._value.set_align)=="function" then self._value:set_align("center") end
             self._value:set_color(WHITE)
             self._label:set_alpha(1);self._value:set_alpha(1)
-            self._track:set_color(DIM);self._track:set_alpha(.2)
+            self._track:set_color(DIM);self._track:set_alpha(.38)
             self._fill:set_color(ACCENT);self._fill:set_alpha(1)
             self._label:set_visible(true);self._value:set_visible(true)
             self._track:set_visible(self._progress~=nil);self._fill:set_visible(self._progress~=nil)
@@ -239,12 +246,13 @@ local function verify_temporal_body(self)
     local g=self._geometry
     if not geom(self._root,g.x,g.y,g.w,g.h) or not self._root:visible() then return false end
     if not style(self._label,self._selected and ACCENT or DIM,1) or not style(self._value,WHITE,1)
-        or not style(self._track,DIM,.2) or not style(self._fill,ACCENT,1) then return false end
+        or not style(self._track,DIM,.38) or not style(self._fill,ACCENT,1) then return false end
     local label_ok,lw,lh=geom(self._label,self._icon_offset or 0,0,g.w*.61-(self._icon_offset or 0),g.h-4)
     if not label_ok then return false end
     local value_ok,vw,vh=geom(self._value,g.w*.62,0,g.w*.38,g.h-4)
-    if not value_ok or not geom(self._track,0,g.h-3,g.w,2)
-        or not geom(self._fill,0,g.h-3,g.w*(self._progress or 0),2) then return false end
+    local bar_h=math.max(2,g.h/6)
+    if not value_ok or not geom(self._track,0,g.h-bar_h,g.w,bar_h)
+        or not geom(self._fill,0,g.h-bar_h,g.w*(self._progress or 0),bar_h) then return false end
     local lp,le=self._label,self._expected_label
     local vp,ve=self._value,self._expected_value
     if not verify_text(lp,le,false,lw,lh) then return false end
@@ -286,7 +294,7 @@ function Row:cell_width(value,e,both)
     local cache=self._cell_width_cache
     if cache and cache.value==value and cache.e==e and cache.both==both then self._cell_value_w=cache.ink;return cache.width end
     local ok,width=pcall(function()
-        self._value:set_text(value);self._value:set_font_size(20*e)
+        self._value:set_text(value);self._value:set_font_size(23*e)
         local w,h=measure(self._value)
         assert(finite(w) and finite(h),"missing equipment cell measurement")
         self._cell_value_w=math.ceil(w)+.5*e
@@ -296,7 +304,9 @@ function Row:cell_width(value,e,both)
     return ok and width or nil
 end
 
-function Row:cell_layout(x,y,w,h,e,both)
+function Row:cell_layout(x,y,w,h,e,both,joined)
+    self._tile_tint=joined and JOINED_TILE or WHITE
+    self._tile_alpha=joined and TILE_ALPHA or STANDALONE_ALPHA
     local g=self._geometry
     if g and g.x==x and g.y==y and g.w==w and g.h==h and self._tile==e and self._cell_both==(both==true) then return end
     self:layout(x,y,w,h)
@@ -320,19 +330,23 @@ function Row:_cell_shapes(icon)
     end
     local left=both and 8*e or 0
     local body_w=g.w-8*e-left
-    local center=both and g.w/2 or (g.w-4*e)/2
+    local center=left+body_w/2
     local iw,ih=0,0
+    local short=g.h<70*e
+    local image_h,gap=(short and 23 or 29)*e,(short and 3 or 4)*e
     if icon then
-        local k=math.min(34*e/icon.rect[3],29*e/icon.rect[4],body_w/icon.rect[3])
+        local k=math.min(34*e/icon.rect[3],image_h/icon.rect[4],body_w/icon.rect[3])
         iw,ih=icon.rect[3]*k,icon.rect[4]*k
     end
-    local image_h=icon and ih or 29*e
-    local top=(g.h-image_h-4*e-24*e)/2
+    -- Keep all values aligned even when the atlas mixes wide and square icons.
+    local top=(g.h-image_h-gap-24*e)/2
     local value_w=charging and body_w or math.min(body_w,self._cell_value_w or body_w)
     local track_h=math.max(1,2*e)
     local track_y=g.h-3*e
-    local shapes={label={center-body_w/2,top,body_w,29*e},value={center-value_w/2,top+image_h+4*e,value_w,24*e},
-        icon={center-iw/2,top,iw,ih},background={left,0,body_w,g.h},cut={g.w-8*e,0,8*e,g.h},left={0,0,8*e,g.h},
+    local accent_h=math.min(g.h,CELL_ACCENT_H*e)
+    local shapes={label={center-body_w/2,top,body_w,image_h},value={center-value_w/2,top+image_h+gap,value_w,24*e},
+        icon={center-iw/2,top+(image_h-ih)/2,iw,ih},background={left,0,body_w,g.h},cut={g.w-8*e,0,8*e,g.h},left={0,0,8*e,g.h},
+        accent={left,g.h-accent_h,body_w,accent_h},
         track={left,track_y,body_w,track_h},fill={left,track_y,0,track_h}}
     self._cell_shapes_cache={w=g.w,h=g.h,e=e,both=both,value_w=self._cell_value_w,
         charging=charging,icon=icon~=nil,icon_w=icon_w,icon_h=icon_h,shapes=shapes}
@@ -435,7 +449,7 @@ end
 -- path for that row until remount, also after a bad texture or factory call.
 local function tile_fits(self,g)
     local e=self._tile
-    return self._cell_both and math.abs(g.w-42*e)<.001 and math.abs(g.h-80*e)<.001
+    return self._cell_both and math.abs(g.w-42*e)<.001 and (math.abs(g.h-80*e)<.001 or math.abs(g.h-60*e)<.001)
 end
 
 local function tile_valid(self)
@@ -444,8 +458,8 @@ local function tile_valid(self)
         and self._cell_surface:matches(bg,TILE_CROP)
 end
 
-local function paint_background(p)
-    p:set_color(WHITE);p:set_alpha(.05);p:set_visible(true)
+local function paint_background(self,p)
+    p:set_color(self._tile_tint);p:set_alpha(self._tile_alpha or STANDALONE_ALPHA);p:set_visible(true)
 end
 
 local function draw_tile(self,g)
@@ -458,7 +472,7 @@ local function draw_tile(self,g)
     local bg=self._cell_bg
     shape(bg,0,0,g.w,g.h)
     bg:set_layer(0)
-    paint_background(bg)
+    paint_background(self,bg)
     return true
 end
 
@@ -469,7 +483,7 @@ local function advance_recharge(self,text,progress)
     shape(self._recharge_reveal,0,g.h*(1-progress),g.w,g.h*progress)
     if not self:_sync_reveal(s,progress,false) then return false end
     if self._expected_value.source~=text then
-        self._expected_value=self:_fit(self._value,"value",text,20*self._tile)
+        self._expected_value=self:_fit(self._value,"value",text,23*self._tile)
     end
     return true
 end
@@ -523,8 +537,13 @@ function Row:_render_cell(label,value,progress,selected,icon)
             self._recharge_reveal:set_visible(false)
         end
         shape(self._label,unpack(s.label));shape(self._value,unpack(s.value))
+        if not live(self._cell_accent) then
+            self._cell_accent=self._root:rect({name="cell_accent",layer=1,color=CELL_ACCENT})
+        end
+        shape(self._cell_accent,unpack(s.accent))
+        self._cell_accent:set_color(CELL_ACCENT);self._cell_accent:set_alpha(1);self._cell_accent:set_visible(true)
         self._expected_label=self:_fit(self._label,"label",label or "",12*self._tile)
-        self._expected_value=self:_fit(self._value,"value",value or "--",20*self._tile)
+        self._expected_value=self:_fit(self._value,"value",value or "--",23*self._tile)
         self._label:set_visible(icon==nil)
         self._label:set_color(self._selected and ACCENT or DIM);self._label:set_alpha(1)
         if type(self._value.set_align)=="function" then self._value:set_align("center") end
@@ -538,7 +557,7 @@ function Row:_render_cell(label,value,progress,selected,icon)
             self._icon:set_visible(icon~=nil)
         end
         shape(self._track,unpack(s.track));shape(self._fill,unpack(s.fill))
-        self._track:set_color(DIM);self._track:set_alpha(.2)
+        self._track:set_color(DIM);self._track:set_alpha(.38)
         self._fill:set_color(ACCENT);self._fill:set_alpha(1)
         self._track:set_visible(false);self._fill:set_visible(false)
         self._root:set_visible(true)
@@ -571,11 +590,11 @@ function Row:_draw_cell_polygons(s)
             self._cell_left_size={w=w,h=h}
         end
         shape(self._cell_left_cut,unpack(s.left))
-        paint_background(self._cell_left_cut)
+        paint_background(self,self._cell_left_cut)
     elseif self._cell_left_cut then
         remove(self._root,self._cell_left_cut);self._cell_left_cut=nil;self._cell_left_size=nil
     end
-    paint_background(self._cell_bg);paint_background(self._cell_cut)
+    paint_background(self,self._cell_bg);paint_background(self,self._cell_cut)
 end
 
 -- Owned pulse mirror. The source alpha/scale belong to the consumer; this pure
@@ -704,16 +723,18 @@ local function verify_cell_body(self)
     if self._cell_surface then
         local bg=self._cell_bg
         if not tile_fits(self,g) or not tile_valid(self) or not bg:visible() or bg:layer()~=0
-            or not geom(bg,0,0,g.w,g.h) or not style(bg,WHITE,.05) then return false end
+            or not geom(bg,0,0,g.w,g.h) or not style(bg,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA) then return false end
     elseif self._cell_both then
         if not live(self._cell_left_cut) or not self._cell_left_cut:visible()
-            or not rect(self._cell_left_cut,s.left) or not style(self._cell_left_cut,WHITE,.05) then return false end
+            or not rect(self._cell_left_cut,s.left) or not style(self._cell_left_cut,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA) then return false end
     elseif live(self._cell_left_cut) then return false end
     if not self._cell_surface and (not live(self._cell_bg) or not live(self._cell_cut)
         or not self._cell_bg:visible() or not self._cell_cut:visible()
         or not rect(self._cell_bg,s.background) or not rect(self._cell_cut,s.cut)
-        or not style(self._cell_bg,WHITE,.05)
-        or not style(self._cell_cut,WHITE,.05)) then return false end
+        or not style(self._cell_bg,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA)
+        or not style(self._cell_cut,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA)) then return false end
+    if not live(self._cell_accent) or not self._cell_accent:visible()
+        or not rect(self._cell_accent,s.accent) or not style(self._cell_accent,CELL_ACCENT,1) then return false end
     if not self._root:visible() or not geom(self._root,g.x,g.y,g.w,g.h) then return false end
     local label_ok,lw,lh=rect(self._label,s.label)
     if not label_ok then return false end
@@ -790,7 +811,7 @@ function Row:destroy()
     remove(self._parent,self._root)
     self._root=nil;self._parent=nil
     self._label=nil;self._value=nil;self._track=nil;self._fill=nil
-    self._cell_bg=nil;self._cell_cut=nil;self._cell_cut_size=nil
+    self._cell_bg=nil;self._cell_cut=nil;self._cell_cut_size=nil;self._cell_accent=nil
     self._cell_surface=nil;self._cell_layout_seen=nil
     self._cell_left_cut=nil;self._cell_left_size=nil
     self._recharge_reveal=nil

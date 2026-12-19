@@ -196,10 +196,10 @@ class ValueTextureTests(unittest.TestCase):
                             local bg,num=pair[1],pair[2]
                             assert(bg._kind=='bitmap' and bg._texture==cell_path and bg:visible())
                             assert(table.concat(bg._texture_rect,',')=='0,0,64,32')
-                            assert(bg:alpha()==1 and bg:color().r==1 and bg:layer()<num:layer())
+                            assert(bg:alpha()==.12 and bg:color().r==11/255 and bg:layer()<num:layer())
                             assert(math.abs(bg:w()-num:w()-8*g._reference_scale)<.01)
                             assert(math.abs(bg:x()+bg:w()/2-num:x()-num:w()/2)<.01)
-                            assert(math.abs(bg:h()-32*g._reference_scale)<.01)
+                            assert(math.abs(bg:h()-32*P._layout_cache.e)<.01)
                         end
                         assert(P:verify() and RT:_verify_local_backdrop())
                     end
@@ -232,6 +232,7 @@ class EquipmentTextureTests(unittest.TestCase):
             RT:update(managers.hud,7.1,.06)
             local ph=RT._residual_probe.phases
             assert(ph.gauge_dds and ph.gauge_dds.count==1,'missing gauge DDS timing')
+            assert(ph.vitals_layout and ph.vitals_layout.count>0,'missing split footer measurement')
             assert(ph.gear_dds and ph.gear_dds.count==3 and ph.gear_mesh.count==1,'missing tile timings')
             assert(ph.counter_layout and ph.counter_layout.count==1,'missing counter timing')
             RT:update(managers.hud,7.11,.01)
@@ -269,7 +270,7 @@ class EquipmentTextureTests(unittest.TestCase):
                 local bg=row._cell_bg
                 assert(bg._kind=='bitmap' and bg._texture==cell_path and bg:parent()==row._root)
                 assert(table.concat(bg._texture_rect,',')=='11,40,42,80')
-                assert(bg:alpha()==.05 and bg:w()==row._root:w() and bg:h()==row._root:h())
+                assert(bg:alpha()==.72 and bg:w()==row._root:w() and bg:h()==row._root:h())
                 assert(not row._cell_left_cut and not row._cell_cut and row:verify())
             end
             local wide=rows[2]
@@ -278,7 +279,7 @@ class EquipmentTextureTests(unittest.TestCase):
             tile:set_alpha(.4)
             assert(not E:verify())
             RT:update(managers.hud,2,.1)
-            assert(E:verify() and tile:alpha()==.05 and rows[1]._cell_bg==tile)
+            assert(E:verify() and tile:alpha()==.72 and rows[1]._cell_bg==tile)
             kyohud.settings.hud_scale=.95
             RT:refresh_settings(managers.hud)
             RT:update(managers.hud,3,.1)

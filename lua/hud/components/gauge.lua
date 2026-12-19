@@ -9,9 +9,17 @@ kyohud.hud = kyohud.hud or {}
 local FONT = "fonts/font_large_mf"
 
 local SEGMENT_RATIOS = { 0.3, 0.2, 0.25, 0.25 }
+-- Mockup obliques: vertical edges share a -17 degree parallel slant.
+local SLANT = .3057306814586604 -- tan(17°), independent of Diesel angle units
+local ARMOR_H = 5
+local BAR_GAP = 3
+local HEALTH_H = 13
+local BAR_BLOCK_H = ARMOR_H + BAR_GAP + HEALTH_H
 -- Flat-color references sampled from the native radial in the user's capture.
 -- Do not copy the radial shader's progress-encoding Color(1, 0, 1, 1).
+local HEALTH_TRACK = Color(.18, .24, .12)
 local INK_HEALTH = Color(159 / 255, 208 / 255, 94 / 255)
+local ARMOR_TRACK = Color(.25, .285, .31)
 local INK_ARMOR = Color(1, 1, 1)
 local INK_DARK = Color(11 / 255, 12 / 255, 14 / 255)
 local INK_TRACK = Color(0.10, 0.10, 0.10)
@@ -201,7 +209,32 @@ local function use_value_rects(self)
     return true
 end
 
-function M.new(parent, name, value_surface)
+local function strips(root, prefix, count)
+    local parts = {}
+    for i = 1, count do
+        parts[i] = root:rect({name = prefix .. i, layer = 5})
+    end
+    return parts
+end
+
+local make_quad
+
+function M.new(parent, name, value_surface, split, fallback, flat)
+    local building_quad, skin, caps = false
+    local function new_quad_polygon(root, key, layer)
+        if skin then
+            if key:match("_mkpoly%d+$") then return skin:bitmap(root,key,"divider",layer) end
+            local body = root:rect({name=key, layer=layer, visible=false})
+            caps[body] = {skin:bitmap(root,key.."_l","cap_l",layer), skin:bitmap(root,key.."_r","cap_r",layer), root}
+            return body
+        end
+        if flat then return nil end
+        building_quad = true
+        local p = make_quad(root, key, layer)
+        if not p or not p.clear or not p.add_triangles then error("unsupported gauge polygon") end
+        building_quad = false
+        return p
+    end
     if not parent or not name then return nil end
 
     local existing = nil
@@ -213,6 +246,11 @@ function M.new(parent, name, value_surface)
     if existing then return nil end
 
     local self = setmetatable({}, G)
+    local rt = kyohud.hud.runtime
+    skin = split and not fallback and rt and rt._new_skin and rt:_new_skin()
+    caps = skin and {} or nil
+    self._caps = caps
+    self._skin = skin
     self._parent = parent
     self._name = name
     self._x = 0
@@ -230,6 +268,19 @@ function M.new(parent, name, value_surface)
     local ok = pcall(function()
         self.root = parent:panel({ name = name })
         self.root:set_visible(true)
+        if split then
+            if skin then
+                self._cross = {skin:bitmap(self.root, name.."_cross", "cross", 5)}
+                self._shield = {skin:bitmap(self.root, name.."_shield", "shield", 5)}
+                self._armor_cut = {skin:bitmap(self.root, name.."_cut", "notch", 5)}
+            else
+                self._cross = strips(self.root, name .. "_cross", 2)
+                self._shield = strips(self.root, name .. "_shield", 9)
+                self._armor_cut = strips(self.root, name .. "_cut", 3)
+            end
+            self._armor_track_poly = new_quad_polygon(self.root, name .. "_atrack", 1)
+            self._armor_fill_poly = new_quad_polygon(self.root, name .. "_afillpoly", 1)
+        end
 
         self._health_bg = self.root:rect({ name = name .. "_hbg", layer = 2 })
         self._health_bg:set_visible(true)
@@ -242,8 +293,13 @@ function M.new(parent, name, value_surface)
         for i = 1, 4 do
             self.health_segments[i] = {
                 background = self.health_fill:rect({name = name .. "_segment_bg" .. i, layer = 0}),
-                fill = self.health_fill:rect({name = name .. "_segment_fill" .. i, layer = 1}),
+                fill = skin and skin:bitmap(self.health_fill, name.."_segment_fill"..i, "rail", 1)
+                    or self.health_fill:rect({name = name .. "_segment_fill" .. i, layer = 1}),
             }
+            if split then
+                self.health_segments[i].background_poly = new_quad_polygon(self.health_fill, name .. "_segment_bg_poly" .. i, 0)
+                self.health_segments[i].fill_poly = new_quad_polygon(self.health_fill, name .. "_segment_fill_poly" .. i, 1)
+            end
         end
 
         -- Delayed-damage debt overlays: layer 2 sits above segment fills and
@@ -294,11 +350,18 @@ function M.new(parent, name, value_surface)
         end
 
         self.markers = {}
+        if split then
+            self._marker_polys = {}
+            self._health_track_poly = new_quad_polygon(self.root, name .. "_htrack", 2)
+        end
         for i = 1, 3 do
             local mr = self.health_fill:rect({ name = name .. "_mk" .. i, layer = 2 })
             mr:set_visible(true)
             pcall(function() mr:set_color(INK_DARK) end)
             self.markers[i] = mr
+            if split then
+                self._marker_polys[i] = new_quad_polygon(self.health_fill, name .. "_mkpoly" .. i, 2)
+            end
         end
 
         self.health_text = self.root:text({ name = name .. "_htxt", font = FONT, align = "center", vertical = "center" })
@@ -309,7 +372,7 @@ function M.new(parent, name, value_surface)
         self._armor_bg:set_visible(true)
         pcall(function() self._armor_bg:set_color(Color(0.15, 0.15, 0.15)) end)
 
-        self.armor_fill = self.root:rect({ name = name .. "_afill", layer = 1 })
+        self.armor_fill = skin and skin:bitmap(self.root, name.."_afill", "rail", 1) or self.root:rect({ name = name .. "_afill", layer = 1 })
         self.armor_fill:set_visible(true)
         pcall(function() self.armor_fill:set_color(Color(0.5, 0.5, 0.5)) end)
 
@@ -383,13 +446,16 @@ function M.new(parent, name, value_surface)
         if self.root and parent then
             safe_remove_owned(parent, self.root)
         end
+        if building_quad then return M.new(parent, name, value_surface, split, fallback, true) end
+        if skin and not skin:valid() then return M.new(parent, name, value_surface, split, true, flat) end
         return nil
     end
 
     return self
 end
 
-function G:set_geometry(x, y, w, h, reference_scale)
+function G:set_geometry(x, y, w, h, reference_scale, unit)
+    self._unit = self._cross and unit
     if not self.root then return end
     self._x = x or 0
     self._y = y or 0
@@ -424,7 +490,62 @@ end
 
 local function read_rgb(c) return c.r, c.g, c.b end
 
-local function place_value_cell(place, surface, bg, frame, x, w, e, visible)
+local function set_vec(v, x, y, z)
+    if mvector3 and type(mvector3.set_static) == "function" then
+        mvector3.set_static(v, x, y, z)
+    else
+        v.x, v.y, v.z = x, y, z
+    end
+end
+
+function make_quad(root, name, layer)
+    local v = {}
+    for i = 1, 3 do v[i] = Vector3(0, 0, 0) end
+    return root:polygon({name = name, layer = layer, x = 0, y = 0, w = 0, h = 0,
+        triangles = v})
+end
+
+local function apply_quad(self, p, prior, x0t, x1t, x0b, x1b, y0, y1,
+    bx, by, bw, bh, visible, color, alpha, layer)
+    if not prior or prior.x ~= bx or prior.y ~= by or prior.w ~= bw or prior.h ~= bh then
+        p:set_shape(bx, by, bw, bh)
+    end
+    if not prior or prior.visible ~= visible then p:set_visible(visible) end
+    local recolor = color and (not prior or prior.color ~= color)
+    if recolor then p:set_color(color) end
+    if recolor or not prior or prior.alpha ~= alpha then p:set_alpha(alpha) end
+    if layer and (not prior or prior.layer ~= layer) then p:set_layer(layer) end
+    if not prior or prior.p ~= p or prior.mx0t ~= x0t or prior.mx1t ~= x1t
+        or prior.mx0b ~= x0b or prior.mx1b ~= x1b or prior.my1 ~= y1 then
+        local store = self._quad_vectors
+        if not store then store = {}; self._quad_vectors = store end
+        local vecs = store[p]
+        if not vecs then
+            vecs = {}
+            for i = 1, 6 do vecs[i] = Vector3(0, 0, 0) end
+            store[p] = vecs
+        end
+        local lx0t, lx1t = x0t - bx, x1t - bx
+        local lx0b, lx1b = x0b - bx, x1b - bx
+        local ly0, ly1 = 0, y1 - y0
+        set_vec(vecs[1], lx0t, ly0, 0); set_vec(vecs[2], lx1t, ly0, 0); set_vec(vecs[3], lx1b, ly1, 0)
+        set_vec(vecs[4], lx0t, ly0, 0); set_vec(vecs[5], lx1b, ly1, 0); set_vec(vecs[6], lx0b, ly1, 0)
+        p:clear()
+        p:add_triangles(vecs)
+    end
+end
+
+
+local function place_value_cell(place, surface, bg, frame, x, w, e, visible, u)
+    if u then
+        -- Blend the retained atlas or procedural underlay into the dark footer.
+        local y = (54 - 32) / 2 * u
+        place(bg, x, y, w, 32*u, INK_DARK, nil, nil, 4, .12, visible)
+        if not surface then
+            for i = 1, 4 do place(frame[i], x, y, w, u, INK_DARK, nil, nil, 5, nil, false) end
+        end
+        return
+    end
     local h = 32 * e
     if surface then
         -- Both frame and translucent fill are baked in; tint at full white.
@@ -441,7 +562,7 @@ end
 -- Measure the alternate value first, leaving the requested text on screen.
 -- Keep just the last pair per cell. Live text, font and ink bounds are still
 -- checked in both full verification passes, even on a measurement hit.
-local function measure_pair(p, text, other, fs, set_font)
+local function measure_pair(p, text, other, fs, set_font, capacity, suffix)
     if set_font then p:set_font_size(fs) end
     local alternate = 0
     if other ~= text then
@@ -450,26 +571,49 @@ local function measure_pair(p, text, other, fs, set_font)
         if not isfinite(w) or w < 0 then return nil end
         alternate = w
     end
+    if suffix and text ~= "100%" and other ~= "100%" then
+        p:set_text("100%")
+        local _, _, percent = p:text_rect()
+        if not isfinite(percent) or percent < 0 then return nil end
+        alternate = math.max(alternate, percent)
+    end
+    if capacity and capacity ~= text and capacity ~= other then
+        -- Measure the full resource, not just the digits left after damage.
+        p:set_text(capacity)
+        local _, _, full = p:text_rect()
+        if not isfinite(full) or full < 0 then return nil end
+        alternate = math.max(alternate, full)
+    end
     p:set_text(text)
+    if suffix and text:sub(-1) == "%" and type(p.set_range_color) == "function" then
+        p:set_range_color(#text-1, #text, suffix)
+    end
     local _, _, w = p:text_rect()
     if not isfinite(w) or w < 0 then return nil end
     return math.max(w, alternate)
 end
 
-local function number_width(self, cache, p, text, other, e, delta)
+local function number_width(self, cache, p, text, other, e, delta, metric, suffix)
     if not p or not alive(p) then
         self._primitive_lost, self._render_ok = true, false
         return 40 * e
     end
     local fs = 24 * e
     local same_font = delta and cache.p == p and cache.fs == fs
-    if same_font and cache.text == text and cache.other == other then return cache.width end
-    local ok, w = pcall(measure_pair, p, text, other, fs, not same_font)
+    local total = self._unit and metric and metric.valid and metric.provenance == "local" and metric.total
+    local mult = self._multiplier
+    local capacity = total and isfinite(total) and isfinite(mult) and mult > 0 and isfinite(total*mult)
+        and math.round(total*mult) or nil
+    if same_font and cache.text == text and cache.other == other and cache.capacity == capacity
+        and cache.suffix == suffix then return cache.width end
+    local ok, w = pcall(measure_pair, p, text, other, fs, not same_font,
+        capacity and tostring(capacity), suffix)
     if not ok or not w then
         self._render_ok, cache.p = false, nil
         return 40 * e
     end
     cache.p, cache.fs, cache.text, cache.other = p, fs, text, other
+    cache.capacity, cache.suffix = capacity, suffix
     cache.width = math.max(40 * e, math.ceil(w) + 2 * e)
     return cache.width
 end
@@ -493,7 +637,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     local at = converted and "" or mode == "real" and fmt_real(armor, multiplier) or fmt_pct(armor)
     local hr = health and health.valid and clamp01(health.ratio) or 0
     local ar = armor and armor.valid and clamp01(armor.ratio) or 0
-    local hp_ink = INK_HEALTH
+    local hp_ink, track = INK_HEALTH, HEALTH_TRACK
     local pc = peer_color
     if pc ~= nil then
         local ok, pr, pg, pb = pcall(read_rgb, pc)
@@ -501,9 +645,10 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             and pr >= 0 and pr <= 1 and pg >= 0 and pg <= 1 and pb >= 0 and pb <= 1 then
             if self._ink_r ~= pr or self._ink_g ~= pg or self._ink_b ~= pb then
                 self._peer_ink = Color(pr, pg, pb)
+                self._peer_track = Color(.03 + pr*.22, .03 + pg*.22, .03 + pb*.22)
                 self._ink_r, self._ink_g, self._ink_b = pr, pg, pb
             end
-            hp_ink = self._peer_ink
+            hp_ink, track = self._peer_ink, self._peer_track
         end
     end
     local expected, expected_index = self._expected, 0
@@ -537,7 +682,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     local function place_outline(outline, ox, oy, ow, oh, layer, visible, alpha)
         local stroke = 0
         if isfinite(ow) and isfinite(oh) and ow > 0 and oh > 0 then
-            stroke = math.min(2 * e, ow, oh)
+            stroke = math.min(2 * e, ow, oh, self._unit and oh/4 or oh)
         end
         if not isfinite(stroke) or stroke < 0 then stroke = 0 end
         if type(outline) ~= "table" then
@@ -560,15 +705,84 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             INK_ABSORB, nil, nil, layer, alpha, visible)
         return stroke
     end
-    local hfs, afs = 24 * e, 24 * e
+    local function place_quad(p, x, y, w, h, color, layer, alpha, visible, parent_y)
+        local py = parent_y or 0
+        local cy = self._bar_center_y or 0
+        local s0 = SLANT * (cy - (py + y))
+        local s1 = SLANT * (cy - (py + y + h))
+        local x0t, x1t = x + s0, x + w + s0
+        local x0b, x1b = x + s1, x + w + s1
+        if self._skin then
+            local ends = self._caps[p]
+            local center = x + (s0+s1)*.5
+            if ends then
+                -- The cap midpoint is the true resource boundary, not its outer pixel.
+                local cw = math.min(w, h*.35)
+                local on = visible and cw > 0
+                place(ends[1], center-cw*.5, y, cw, h, color, nil, nil, layer, alpha, on)
+                place(p, center+cw*.5, y, w-cw, h, color, nil, nil, layer, alpha, on and w>cw)
+                place(ends[2], center+w-cw*.5, y, cw, h, color, nil, nil, layer, alpha, on)
+            else
+                place(p, center+w*.5-h*.25, y, h*.5, h, color, nil, nil, layer, alpha, visible)
+            end
+            return
+        end
+        local bxq = math.min(x0t, x0b)
+        local bwq = math.max(x1t, x1b) - bxq
+        expected_index = expected_index + 1
+        local d = expected[expected_index] or {}
+        if d.p ~= p then reindex = true end
+        local prior = delta and d.p == p and d
+        if alpha == nil then alpha = color and color.a or 1 end
+        if visible == nil then visible = true end
+        if not p or not alive(p) then
+            self._primitive_lost, self._render_ok = true, false
+        elseif not (prior and d.x == bxq and d.y == y and d.w == bwq and d.h == h
+            and d.visible == visible and d.color == color and d.alpha == alpha
+            and d.layer == layer and d.mx0t == x0t and d.mx1t == x1t
+            and d.mx0b == x0b and d.mx1b == x1b and d.my1 == y + h) then
+            if not pcall(apply_quad, self, p, prior, x0t, x1t, x0b, x1b,
+                y, y + h, bxq, y, bwq, h, visible, color, alpha, layer) then
+                self._render_ok = false
+            end
+        end
+        d.p, d.x, d.y, d.w, d.h = p, bxq, y, bwq, h
+        d.color, d.alpha, d.visible, d.layer = color, alpha, visible, layer
+        d.mx0t, d.mx1t, d.mx0b, d.mx1b, d.my1 = x0t, x1t, x0b, x1b, y + h
+        expected[expected_index] = d
+    end
+    local u = self._unit
+    local rt = u and kyohud.hud.runtime
+    local probe = rt and rt._residual_probe
+    local start = probe and probe.active and not probe.done and not probe.mode and rt:_residual_stamp()
+    local font_scale = u or e
+    local hfs, afs = 24 * font_scale, 24 * font_scale
     self._hp_measure = self._hp_measure or {}
     self._ar_measure = self._ar_measure or {}
     local hw = number_width(self, self._hp_measure, self.health_text, ht,
-        mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), e, delta)
+        mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), font_scale, delta, health, u and hp_ink)
     local aw = number_width(self, self._ar_measure, self.armor_text, at,
-        converted and "" or mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), e, delta)
+        converted and "" or mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), font_scale, delta, armor, u and INK_NUMERIC_FRAME)
     local bx, by = 14 * e + hw + 12 * e, 3 * e
     local bw = self._w - 28 * e - hw - 12 * e - (converted and 0 or aw + 12 * e)
+    local ah, inset, hy = 26 * e, 6 * e, by + 6 * e
+    if u then
+        -- Centered slanted bars with equal side zones for the two readings.
+        hw, aw = math.max(hw, 48*u), math.max(aw, 48*u)
+        local block_h = BAR_BLOCK_H * u
+        local shear = SLANT * block_h / 2
+        local right_req = converted and (14*u + shear) or (aw + 41*u + shear)
+        bx = math.max(98*u, hw + 40*u + shear, right_req)
+        bw = self._w - bx - (converted and 14*u or bx)
+        by = (self._h - block_h) / 2
+        ah = ARMOR_H * u
+        inset = 0
+        hy = by + ah + BAR_GAP * u
+        self._bar_center_y = self._h / 2
+    else
+        self._bar_center_y = nil
+    end
+    if start then rt:_residual_record("vitals_layout", start) end
     if bw <= 16 * e then self._render_ok = false; return end
     -- Cocaine info meter: total/max is the capacity track, current/max the
     -- consumed fill. An explicit manager publication applied through
@@ -593,8 +807,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             show_im = im.total > 0 or im.current > 0
         end
     end
-    local ih, iw = 14 * e, bw - 12 * e
-    local usable = iw - 6 * e
+    local ih, iw = u and HEALTH_H*u or 14*e, bw - 2*inset
+    local gap = u and BAR_GAP*u or 2*e
+    local usable = iw - 3*gap
     -- Delayed-damage debt and absorption share one split: armor first, then
     -- residual health. Proven local (0, 0) armor is known absent, while nil
     -- current/total hides the respective overlay instead of inventing a split.
@@ -624,7 +839,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     local show_armor_absorb = absorb_ok and armor_absorb > 0
     -- Absorption is a LEFT-anchored prefix inside the native armor box. The
     -- amount is already clipped to current armor by split_effect_amount and is
-    -- normalized against the armor total; the box stays 26*e high at bx/by.
+    -- normalized against the armor total; the box follows the armor track.
     local armor_absorb_w = 0
     if show_armor_absorb then
         armor_absorb_w = bw * clamp01(armor_absorb / armor_absorb_total)
@@ -669,10 +884,19 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         end
     end
     place(self.root, self._x, self._y, self._w, self._h)
-    -- The opaque black underlay remains on all four sides at zero armor.
-    place(self._armor_bg, bx, by, bw, 26 * e, INK_OUTER_TRACK)
-    place(self.armor_fill, bx, by, bw * ar, 26 * e, INK_ARMOR)
-    place(self._delayed_armor, armor_debt_x, by, armor_debt_w, 26 * e,
+    local show_armor = not (u and converted)
+    local armor_color = u and ARMOR_TRACK or INK_OUTER_TRACK
+    if u and self._armor_track_poly then
+        place(self._armor_bg, bx, by, bw, ah, armor_color, nil, nil, nil, nil, false)
+        place(self.armor_fill, bx, by, bw * ar, ah, INK_ARMOR, nil, nil, nil, nil, false)
+        place_quad(self._armor_track_poly, bx, by, bw, ah, armor_color, 1, nil, show_armor, 0)
+        place_quad(self._armor_fill_poly, bx, by, bw * ar, ah, INK_ARMOR, 1, nil,
+            show_armor and bw * ar > 0.001, 0)
+    else
+        place(self._armor_bg, bx, by, bw, ah, armor_color, nil, nil, nil, nil, show_armor)
+        place(self.armor_fill, bx, by, bw * ar, ah, INK_ARMOR, nil, nil, nil, nil, show_armor)
+    end
+    place(self._delayed_armor, armor_debt_x, by, armor_debt_w, ah,
         INK_DEBT, nil, nil, 2, nil, show_armor_debt)
     -- Armor absorption contour: LEFT-anchored prefix over the full native armor
     -- box height. The preserved _absorb_armor reuses the computed TOP edge so
@@ -687,13 +911,18 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         self._render_ok = false
     end
     place_outline(self._absorb_armor_outline, bx, by,
-        armor_absorb_box_w, 26 * e, 2, show_armor_absorb, self._absorb_pulse_armor)
-    place(self._info_meter_bg, bx, by, im_bg_w, 26 * e,
+        armor_absorb_box_w, ah, 2, show_armor_absorb, self._absorb_pulse_armor)
+    place(self._info_meter_bg, bx, by, im_bg_w, ah,
         INK_INFO_BG, nil, nil, 2, 0.3, show_im)
-    place(self._info_meter_fill, bx, by, im_fill_w, 26 * e,
+    place(self._info_meter_fill, bx, by, im_fill_w, ah,
         INK_INFO_FILL, nil, nil, 2, 0.65, show_im)
-    place(self._health_bg, bx + 6 * e, by + 6 * e, iw, ih, INK_DARK)
-    place(self.health_fill, bx + 6 * e, by + 6 * e, iw, ih)
+    if u and self._armor_track_poly then
+        place(self._health_bg, bx + inset, hy, iw, ih, INK_DARK, nil, nil, nil, nil, false)
+        place_quad(self._health_track_poly, bx + inset, hy, iw, ih, INK_DARK, 2, nil, true, 0)
+    else
+        place(self._health_bg, bx + inset, hy, iw, ih, INK_DARK)
+    end
+    place(self.health_fill, bx + inset, hy, iw, ih)
     -- Ex-President reserve: value comes from stored stock, never extra current HP.
     local stored = health_effects and health_effects.stored_health
     local stored_known = stored ~= nil and stored.known == true
@@ -703,9 +932,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         and isfinite(stored_ratio) and stored_ratio >= 0
         and isfinite(stored_max) and stored_max > 0 and stored_max <= 1
     local stored_fill_ratio = show_stored and clamp01(stored_ratio / stored_max) or 0
-    place(self._stored_health_bg, bx, 35 * e, show_stored and bw or 0, 4 * e,
+    place(self._stored_health_bg, bx, u and 40*u or 35*e, show_stored and bw or 0, 4 * e,
         INK_DARK, nil, nil, 2, nil, show_stored)
-    place(self._stored_health_fill, bx, 35 * e, show_stored and bw * stored_fill_ratio or 0, 4 * e,
+    place(self._stored_health_fill, bx, u and 40*u or 35*e, show_stored and bw * stored_fill_ratio or 0, 4 * e,
         INK_STORED_HEALTH, nil, nil, 3, nil, show_stored)
     -- Dodge: the native radial_custom custom channel is replaced by a
     -- translucent blue overlay over the full armor track area. Unknown,
@@ -733,9 +962,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     end
     local show_dodge = dodge_ratio ~= nil and dodge_ratio > 0
     local dodge_w = show_dodge and bw * clamp01(dodge_ratio) or 0
-    place(self._dodge_bg, bx, by, bw, 26 * e,
+    place(self._dodge_bg, bx, by, bw, ah,
         INK_OUTER_TRACK, nil, nil, 2, 0.35, show_dodge)
-    place(self._dodge_indicator, bx, by, dodge_w, 26 * e,
+    place(self._dodge_indicator, bx, by, dodge_w, ah,
         INK_DODGE, nil, nil, 2, 0.55, show_dodge)
     self._rendered_dodge_ratio = show_dodge and clamp01(dodge_ratio) or nil
     local x, lo = 0, 0
@@ -747,8 +976,17 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         end
         local fill = clamp01((hr - lo) / SEGMENT_RATIOS[i])
         local s = self.health_segments[i]
-        place(s.background, x, 0, sw, ih, INK_TRACK)
-        place(s.fill, x, 0, sw * fill, ih, hp_ink)
+        local seg_track = u and track or INK_TRACK
+        if u and self._armor_track_poly then
+            place(s.background, x, 0, sw, ih, seg_track, nil, nil, 0, nil, false)
+            place(s.fill, x, 0, sw * fill, ih, hp_ink, nil, nil, 1, nil, false)
+            place_quad(s.background_poly, x, 0, sw, ih, seg_track, 0, nil, true, hy)
+            place_quad(s.fill_poly, x, 0, sw * fill, ih, hp_ink, 1, nil,
+                sw * fill > 1e-9, hy)
+        else
+            place(s.background, x, 0, sw, ih, seg_track)
+            place(s.fill, x, 0, sw * fill, ih, hp_ink)
+        end
         -- Segment-local debt interval, clipped to this segment so gaps and
         -- threshold markers stay untouched.
         local da = clamp01((debt_lo - lo) / SEGMENT_RATIOS[i])
@@ -784,10 +1022,15 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             -- thin/thick dividers at fractional proportional segment boundaries.
             -- Overlay the gap and its edges without changing the resource ratios.
             local thickness = math.ceil(3 * e)
-            local marker_x = math.floor(x + sw + e - thickness / 2 + 0.5)
-            place(self.markers[i], marker_x, 0, thickness, ih, INK_OUTER_TRACK)
+            local marker_x = math.floor(x + sw + gap/2 - thickness / 2 + 0.5)
+            if u and self._armor_track_poly then
+                place(self.markers[i], marker_x, 0, thickness, ih, INK_OUTER_TRACK, nil, nil, 2, nil, false)
+                place_quad(self._marker_polys[i], marker_x, 0, thickness, ih, INK_OUTER_TRACK, 2, nil, true, hy)
+            else
+                place(self.markers[i], marker_x, 0, thickness, ih, INK_OUTER_TRACK)
+            end
         end
-        x = x + sw + 2 * e
+        x = x + sw + gap
         lo = lo + SEGMENT_RATIOS[i]
     end
     local copr_markers = self._copr_markers
@@ -837,7 +1080,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     end
     if copr_ok then
         local marker_w = math.ceil(2 * e)
-        local marker_h = 14 * e
+        local marker_h = ih
         local total = #copr_markers
         for i = 1, total do
             local marker = copr_markers[i]
@@ -856,8 +1099,49 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     end
     local htx = 14 * e
     local atx = self._w - 14 * e - aw
-    place(self.health_text, htx, 4 * e, hw, 24 * e, hp_ink, ht, hfs, 6)
-    place(self.armor_text, atx, 4 * e, aw, 24 * e, INK_ARMOR, at, afs, 6, nil, not converted)
+    local ty, line_h = 4*e, hfs
+    if u then
+        -- Both readings are centered in equal side zones; the icon sits beside
+        -- its digits and the whole group is centered in its zone.
+        local cy = self._bar_center_y
+        local left_group = 20*u + 4*u + hw + 8*u
+        local icon_x = math.max(0, (bx - left_group) / 2)
+        htx = icon_x + 20*u + 4*u + 4*u
+        local right_group = 21*u + 4*u + aw + 8*u
+        local shield_x = (self._w - bx) + math.max(0, (bx - right_group) / 2)
+        atx = shield_x + 21*u + 4*u + 4*u
+        -- Native line height can exceed the requested font size.
+        ty, line_h = (self._h - 32*u) / 2, 32*u
+        local cross, shield = self._cross, self._shield
+        local cut_center = bx + bw/2
+        if self._skin then
+            place(cross[1], icon_x, cy - 10*u, 20*u, 20*u, hp_ink, nil, nil, 5)
+            place(shield[1], shield_x, cy - 11*u, 21*u, 22*u, INK_ARMOR, nil, nil, 5, nil, show_armor)
+            place(self._armor_cut[1], cut_center - ah/2, by, ah, ah, INK_DARK, nil, nil, 5, nil, show_armor)
+        else
+            place(cross[1], icon_x + 2*u, cy - 3*u, 16*u, 6*u, hp_ink, nil, nil, 5)
+            place(cross[2], icon_x + 7*u, cy - 8*u, 6*u, 16*u, hp_ink, nil, nil, 5)
+            -- Taper the white shield and step the central notch without a texture.
+            local sx = shield_x + 2.5*u
+            local sy = cy - 9*u
+            place(shield[1], sx, sy, 16*u, 10*u, INK_ARMOR, nil, nil, 5, nil, show_armor)
+            for i = 1, 4 do
+                local margin = (2*i-1)*u
+                place(shield[i+1], sx+margin, sy + 8*u + 2*i*u, 16*u-2*margin, 2*u,
+                    INK_ARMOR, nil, nil, 5, nil, show_armor)
+            end
+            place(shield[6], sx+2*u, sy+2*u, 12*u, 7*u, INK_DARK, nil, nil, 6, nil, show_armor)
+            for i = 1, 3 do
+                local margin = (2*i+1)*u
+                place(shield[6+i], sx+margin, sy + 7*u + 2*i*u, 16*u-2*margin, 2*u,
+                    INK_DARK, nil, nil, 6, nil, show_armor)
+                place(self._armor_cut[i], cut_center-1.5*u+(2-i)*SLANT*ah/3, by+(i-1)*ah/3, 3*u, ah/3,
+                    INK_DARK, nil, nil, 5, nil, show_armor)
+            end
+        end
+    end
+    place(self.health_text, htx, ty, hw, line_h, u and INK_ARMOR or hp_ink, ht, hfs, 6)
+    place(self.armor_text, atx, ty, aw, line_h, INK_ARMOR, at, afs, 6, nil, not converted)
     if self._value_surface and not delta then
         local ok, valid = pcall(value_bitmaps_valid, self)
         if not ok or not valid then
@@ -870,9 +1154,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         return
     end
     place_value_cell(place, self._value_surface, self._health_value_bg, self._health_value_frame,
-        htx - 4 * e, hw + 8 * e, e)
+        htx - 4 * e, hw + 8 * e, e, true, u)
     place_value_cell(place, self._value_surface, self._armor_value_bg, self._armor_value_frame,
-        atx - 4 * e, aw + 8 * e, e, not converted)
+        atx - 4 * e, aw + 8 * e, e, not converted, u)
     local expected_len = #expected
     if not reindex and expected_len == expected_index then return end
     if expected_len > expected_index then
@@ -965,6 +1249,7 @@ local function geometry_matches(p, d, verifier, index)
 end
 
 local function verify_expected(self)
+    if self._skin and not self._skin:valid() then self._primitive_lost = true; return false end
     if self._value_surface and not value_bitmaps_valid(self) then return false end
     for diag_index, d in ipairs(self._expected) do
         local p = d.p
@@ -1205,12 +1490,21 @@ local function verify_perk_primitive(self, expected, index, diag_verifier, p, pa
         end
         return false
     end
+    local ends = self._caps and self._caps[p]
+    if ends then
+        for i=1,2 do
+            local cap = ends[i]
+            if not cap or not alive(cap) or cap:parent() ~= (parent or self.root)
+                or not expected_has_valid_primitive(expected, index, cap, diag_verifier) then return false end
+        end
+    end
     return expected_has_valid_primitive(expected, index, p, diag_verifier)
 end
 
 -- Only the functions are reused. Every call rereads the live primitives
 -- inside the same protected pass, including after a native animation write.
 local function verify_perk_expected(self, kind, expected, index)
+    if self._skin and not self._skin:valid() then return false end
     local diag_verifier = kind == "maniac" and "perk" or nil
     if not verify_perk_primitive(self, expected, index, diag_verifier, self.root, self._parent) then return false end
     if not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_bg) then return false end
@@ -1230,10 +1524,30 @@ local function verify_perk_expected(self, kind, expected, index)
         end
         if not verify_perk_primitive(self, expected, index, diag_verifier, segment.background, self.health_fill) then return false end
         if not verify_perk_primitive(self, expected, index, diag_verifier, segment.fill, self.health_fill) then return false end
+        if segment.background_poly and (not verify_perk_primitive(self, expected, index, nil, segment.background_poly, self.health_fill)
+            or not verify_perk_primitive(self, expected, index, nil, segment.fill_poly, self.health_fill)) then return false end
+    end
+    if self._unit and self._armor_track_poly then
+        if not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_track_poly)
+            or not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_fill_poly)
+            or not verify_perk_primitive(self, expected, index, diag_verifier, self._health_track_poly) then return false end
     end
     if kind == "vitals" then
-        -- HP, shield and delayed damage share the same track. Verify the
-        -- hidden armor cell too: it must stay hidden at zero capacity.
+        if self._unit and self._armor_track_poly then
+            local polys = self._marker_polys
+            if type(polys) ~= "table" then return false end
+            for i = 1, 3 do
+                if not verify_perk_primitive(self, expected, index, nil, polys[i], self.health_fill) then return false end
+            end
+        end
+        if self._unit then
+            for i = 1, self._skin and 1 or 9 do
+                if not verify_perk_primitive(self, expected, index, nil, self._shield[i], self.root)
+                    or (i <= 3 and not verify_perk_primitive(self, expected, index, nil, self._armor_cut[i], self.root))
+                    or (i <= 2 and not verify_perk_primitive(self, expected, index, nil, self._cross[i], self.root)) then return false end
+            end
+        end
+        -- Verify the hidden armor cell too: it must stay hidden at zero capacity.
         if not verify_perk_primitive(self, expected, index, nil, self._delayed_armor)
             or not verify_perk_primitive(self, expected, index, nil, self.health_text)
             or not verify_perk_primitive(self, expected, index, nil, self.armor_text)
@@ -1297,7 +1611,14 @@ function G:destroy()
         safe_remove_owned(self._parent, self.root)
     end
     self.root = nil
+    self._armor_track_poly = nil
+    self._armor_fill_poly = nil
+    self._health_track_poly = nil
+    self._marker_polys = nil
+    self._quad_vectors = nil
     self.health_fill = nil
+    self._skin = nil
+    self._armor_cut, self._shield, self._cross = nil, nil, nil
     self.health_segments = nil
     self._expected = nil
     self._hp_measure, self._ar_measure = nil, nil

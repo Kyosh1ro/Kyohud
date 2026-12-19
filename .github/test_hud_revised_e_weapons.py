@@ -4,8 +4,8 @@ Approved B contract:
 - native _cards[2]=PRIMARY LEFT; native _cards[1]=SECONDARY RIGHT
 - selection change swaps BIG/SMALL, never reorders physical cards
 - no PRIMARY/SECONDARY or weapon-name labels displayed
-- BIG (active): clip/reserve 60e/22e inline row, mode badge visible
-- SMALL (inactive): clip/reserve 24e/15e column, clip ABOVE reserve, mode+mode_bg hidden
+- BIG (active): clip/reserve 42e/23e inline row, mode badge visible
+- SMALL (inactive): clip/reserve 26e/20e column, clip ABOVE reserve, mode+mode_bg hidden
 - actual ammo values, collector, maxima caches, modes/ALT, zero/unknown unchanged
 - backgrounds deferred to slice A
 
@@ -56,10 +56,10 @@ class SliceBFixedOrderTests(unittest.TestCase):
 
             assert(c1._root:x()<c2._root:x(), 'RED: card1 LEFT of card2')
 
-            assert(c1._clip_text:text()=='25', 'RED: card1 clip=25 (slot2)')
-            assert(c1._reserve_text:text()=='95', 'RED: card1 reserve=95 (slot2)')
-            assert(c2._clip_text:text()=='6', 'RED: card2 clip=6 (slot1)')
-            assert(c2._reserve_text:text()=='26', 'RED: card2 reserve=26 (slot1)')
+            assert(c1._clip_text:text()=='025', 'RED: card1 clip=25 (slot2)')
+            assert(c1._reserve_text:text()=='095', 'RED: card1 reserve=95 (slot2)')
+            assert(c2._clip_text:text()=='006', 'RED: card2 clip=6 (slot1)')
+            assert(c2._reserve_text:text()=='026', 'RED: card2 reserve=26 (slot1)')
 
             assert(c1._mode_text:visible(), 'RED: BIG mode visible')
             assert(c1._mode_bg:visible(), 'RED: BIG mode_bg visible')
@@ -69,10 +69,10 @@ class SliceBFixedOrderTests(unittest.TestCase):
             assert(not c1._name_text:visible(), 'RED: card1 label hidden')
             assert(not c2._name_text:visible(), 'RED: card2 label hidden')
 
-            assert(math.abs(c1._clip_text:font_size()-60)<.05, 'RED: BIG clip 60')
-            assert(math.abs(c1._reserve_text:font_size()-22)<.05, 'RED: BIG reserve 22')
-            assert(math.abs(c2._clip_text:font_size()-24)<.05, 'RED: SMALL clip 24')
-            assert(math.abs(c2._reserve_text:font_size()-15)<.05, 'RED: SMALL reserve 15')
+            assert(math.abs(c1._clip_text:font_size()-42)<.05, 'RED: BIG clip 42')
+            assert(math.abs(c1._reserve_text:font_size()-23)<.05, 'RED: BIG reserve 23')
+            assert(math.abs(c2._clip_text:font_size()-26)<.05, 'RED: SMALL clip 26')
+            assert(math.abs(c2._reserve_text:font_size()-20)<.05, 'RED: SMALL reserve 20')
 
             assert(c2._clip_text:y()<c2._reserve_text:y(),
                 'RED: SMALL clip above reserve')
@@ -99,14 +99,14 @@ class SliceBFixedOrderTests(unittest.TestCase):
 
             assert(not c1._mode_text:visible(), 'RED: card1 now SMALL mode hidden')
             assert(c2._mode_text:visible(), 'RED: card2 now BIG mode visible')
-            assert(math.abs(c1._clip_text:font_size()-24)<.05,
-                'RED: card1 SMALL clip 24')
-            assert(math.abs(c2._clip_text:font_size()-60)<.05,
-                'RED: card2 BIG clip 60')
+            assert(math.abs(c1._clip_text:font_size()-26)<.05,
+                'RED: card1 SMALL clip 26')
+            assert(math.abs(c2._clip_text:font_size()-42)<.05,
+                'RED: card2 BIG clip 42')
 
-            assert(c1._clip_text:text()=='25' and c1._reserve_text:text()=='95',
+            assert(c1._clip_text:text()=='025' and c1._reserve_text:text()=='095',
                 'RED: card1 data stable')
-            assert(c2._clip_text:text()=='6' and c2._reserve_text:text()=='26',
+            assert(c2._clip_text:text()=='006' and c2._reserve_text:text()=='026',
                 'RED: card2 data stable')
 
             for i=1,6 do
@@ -158,8 +158,8 @@ class SliceBFixedOrderTests(unittest.TestCase):
             RT:update(managers.hud,2.0,.06)
             assert(W:verify(), 'RED: certify after zero')
             local c2=W._cards[1]
-            assert(c2._clip_text:text()=='0', 'RED: zero clip shows "0"')
-            assert(c2._reserve_text:text()=='0', 'RED: zero reserve shows "0"')
+            assert(c2._clip_text:text()=='000' and c2._reserve_text:text()=='000')
+            assert(c2._ammo_pad==2 and c2._reserve_pad==2)
         ''')
 
 

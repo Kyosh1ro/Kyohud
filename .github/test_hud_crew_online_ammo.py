@@ -762,8 +762,8 @@ class CrewOnlineInactiveAmmoTests(unittest.TestCase):
             "RED: the inactive ammo row must be visible for humans")
         self.assertAlmostEqual(float(g._ia_fsize), float(g._wt_fsize), delta=1.0,
             msg="RED: inactive text font must match the active text font (same nominal 22e)")
-        self.assertGreaterEqual(float(g._wt_fsize), 20.0,
-            "RED: active text nominal font must stay large (near 22e, e=1 at 1920x1080)")
+        self.assertGreaterEqual(float(g._wt_fsize), 16.0,
+            "RED: active text nominal font must stay large (16e, e=1 at 1920x1080)")
         self.assertAlmostEqual(float(g._ia_r), 0.7, places=1,
             msg="RED: inactive text must be gray (r 0.7)")
         self.assertAlmostEqual(float(g._ia_g), 0.7, places=1,

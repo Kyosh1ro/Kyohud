@@ -33,12 +33,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_hud_crew_online_ammo import _crew_lua, RENDER_SETUP, ACTORS_PATH
 
 
-def _runtime():
+def _runtime(armor=True):
     lua, ok = _crew_lua()
     assert ok, "RED: lua/hud/crew.lua must exist"
+    lua.globals().publish_armor = armor
     lua.execute(RENDER_SETUP)
     # The base fixture records hooks; RENDER_SETUP wraps only later installs.
     lua.execute('kyohud.hud._installed_hooks.KyohHUD_Actors_Revives=nil; '
+                'kyohud.hud._installed_hooks.KyohHUD_Actors_Health=nil; '
                 'kyohud.hud._installed_hooks.KyohHUD_Actors_Armor=nil')
     for context in ('lib/managers/playermanager', 'lib/managers/hudmanagerpd2'):
         lua.globals().RequiredScript = context
@@ -59,7 +61,7 @@ def _runtime():
         managers.player:set_synced_ammo_info(2, 1, 30, 7, 67, 120)
         managers.player:set_synced_ammo_info(2, 2, 40, 12, 95, 160)
         -- Damage feedback now requires an actually observed armor channel.
-        managers.hud:set_teammate_armor(2, {current = 25, total = 50})
+        if publish_armor then managers.hud:set_teammate_armor(2, {current = 25, total = 50}) end
         R:mount(managers.hud)
         C:mount(managers.hud)
         C:update(managers.hud, 1.0, 0.05)
@@ -79,7 +81,7 @@ def _runtime():
         _G.deck_player = np
         _G.deck_radial = radial
         -- Publish after replacing the native panel, not on its old identity.
-        managers.hud:set_teammate_armor(2, {current = 25, total = 50})
+        if publish_armor then managers.hud:set_teammate_armor(2, {current = 25, total = 50}) end
     ''')
     return lua
 
@@ -273,6 +275,17 @@ class DelayedDamageDeckTests(CrewPerkdeckBase):
 
 
 class DamageFeedbackDeckTests(CrewPerkdeckBase):
+    def test_damage_before_first_armor_sample(self):
+        lua = _runtime(armor=False)
+        lua.execute('''
+            managers.hud:set_teammate_health(2,{current=40,total=100})
+            local indicator=deck_radial:bitmap({name='damage_indicator'})
+            indicator:set_shape(0,0,60,60); indicator:set_visible(true); indicator:set_alpha(.75)
+        ''')
+        _run(lua, '_deck_damage_top', ['damage_indicator'])
+        lua.execute('assert(not C._cards[2]._exp.armor_known)')
+        self._assert_owned(lua, '_deck_damage_top', ['damage_indicator'])
+
     def test_damage_feedback_renders_edges_and_releases_native_indicator(self):
         lua = _runtime()
         lua.execute(r'''

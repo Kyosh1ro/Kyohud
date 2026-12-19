@@ -152,7 +152,7 @@ class WeaponsFinalizationTests(unittest.TestCase):
             result = card:text() .. ' / ' .. W._cards[1]._reserve_text:text()
             same = card == W._cards[1]._ammo_text
         ''')
-        self.assertEqual(lua.globals().result, '2 / 26')
+        self.assertEqual(lua.globals().result, '002 / 026')
         self.assertTrue(lua.globals().same)
 
     def test_root_and_font_corruption_repaired_without_recreation(self):
@@ -225,7 +225,7 @@ class WeaponsFinalizationTests(unittest.TestCase):
             rendered = W._cards[1]._clip_text:text() .. ' / ' .. W._cards[1]._reserve_text:text()
         ''')
         self.assertEqual(lua.globals().snapshot_clip, 3)
-        self.assertEqual(lua.globals().rendered, '3 / 12')
+        self.assertEqual(lua.globals().rendered, '003 / 012')
 
     def test_small_budget_fails_closed_and_recovers(self):
         lua = activated()

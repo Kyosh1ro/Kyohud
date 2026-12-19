@@ -109,7 +109,7 @@ REPLAY = r'''
         for i, expected in ipairs({{clip1,reserve1},{clip2,reserve2}}) do
             local c = W._cards[i]
             assert(effective(c._clip_text) and effective(c._reserve_text))
-            assert(c._clip_text:text() == expected[1] and c._reserve_text:text() == expected[2])
+            assert(c._clip_text:text() == string.format('%03d',expected[1]) and c._reserve_text:text() == string.format('%03d',expected[2]))
             assert(effective(c._mode_text) == (selected == i), 'wrong prominent weapon')
             assert(not effective(native_slots[i]:child('ammo_clip')))
             assert(not effective(native_slots[i]:child('ammo_total')))

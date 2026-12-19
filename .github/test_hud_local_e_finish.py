@@ -121,18 +121,9 @@ class WeaponSplitClipReserveTests(unittest.TestCase):
             "RED: _clip_text primitive must exist before value assertions")
         self.assertNotEqual(g._z_res, "__MISSING__",
             "RED: _reserve_text primitive must exist before value assertions")
-        self.assertEqual(g._z_clip, "0",
-            "RED: zero clip must render '0' in _clip_text, not '--'")
-        self.assertEqual(g._z_res, "26",
-            "RED: reserve 26 must render '26' in _reserve_text")
-        self.assertEqual(g._nr_clip, "6",
-            "RED: clip 6 must render '6' in _clip_text")
-        self.assertEqual(g._nr_res, "--",
-            "RED: nil reserve must render '--' in _reserve_text")
-        self.assertEqual(g._nc_clip, "--",
-            "RED: nil clip must render '--' in _clip_text")
-        self.assertEqual(g._nc_res, "26",
-            "RED: reserve 26 must render '26' in _reserve_text")
+        self.assertEqual((g._z_clip, g._z_res), ('000', '026'))
+        self.assertEqual((g._nr_clip, g._nr_res), ('006', '--'))
+        self.assertEqual((g._nc_clip, g._nc_res), ('--', '026'))
 
 
 class WeaponSideBySideLayoutTests(unittest.TestCase):

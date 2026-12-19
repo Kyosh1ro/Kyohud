@@ -7,7 +7,7 @@ Interface under test:
     _down_top/_down_bottom/_down_left/_down_right rects
   Root extends upward reserving space; body children translate down preserving
   WORLD positions of name/gauge/ammo/equipment across normal->interaction->downed->normal.
-  State bottom <= mainbackdrop top - 2e; statebg covers icon/text in root coords.
+  State bottom <= alert tile top - 2e; statebg covers icon/text in root coords.
   Status+interaction disjoint if both present.
   Normal: no statebg/icon/outline visible; bots minimal no alerts.
   condition_icon mugshot_downed -> native bitmap 24e separate from downsheart.
@@ -98,7 +98,7 @@ class CrewCardStateAboveTests(unittest.TestCase):
     def test_state_above_red_fields_and_positioning(self):
         """Fields _state_bg/_condition_icon/_down_* MUST exist.
         Normal: no statebg/icon/outline visible.
-        Interaction ABOVE: state text bottom <= mainbackdrop top - 2e, font >= 18.
+        Interaction ABOVE: state text bottom <= alert tile top - 2e, font >= 18.
         Downed ABOVE: same body WORLD coords preserved, status+interaction disjoint.
         Normal restore: deco hidden. Bot: minimal no alerts.
         Unknown health alone must NOT trigger down state."""
@@ -192,11 +192,11 @@ class CrewCardStateAboveTests(unittest.TestCase):
             _same_eq_int = _inst._equipment_text == _eq_ref
             _st_bottom_int = _inst._interaction_text:y() + _inst._interaction_text:h()
             _bd_top_int = _inst._backdrop:y()
-            _state_above_int = _st_bottom_int <= _bd_top_int - 2
+            _inline = _inst._interaction_text:y() > _bd_top_int and _st_bottom_int <= _inst._ar_bg:y()
             _st_font_int = _inst._interaction_text:font_size()
             _sbg_vis_int = _inst._state_bg:visible()
             _st_vis_int = _inst._interaction_text:visible()
-            _int_string = _inst._interaction_text:text()
+            _int_string = _inst._interaction_text:text()..' '.._inst._rank_text:text()
             _ok_int = _inst:verify()
         ''')
         gi = lua.globals()
@@ -220,12 +220,12 @@ class CrewCardStateAboveTests(unittest.TestCase):
         self.assertTrue(bool(gi._same_hp_int), "same _hp_bg during interaction")
         self.assertTrue(bool(gi._same_wp_int), "same _weapon_text during interaction")
         self.assertTrue(bool(gi._same_eq_int), "same _equipment_text during interaction")
-        self.assertTrue(bool(gi._state_above_int),
-            "state text bottom <= mainbackdrop top - 2e during interaction")
+        self.assertTrue(bool(gi._inline),
+            "action in name row above armor")
         self.assertGreaterEqual(float(gi._st_font_int), 18.0,
             "state text font >= 18 during interaction")
-        self.assertTrue(bool(gi._sbg_vis_int),
-            "state_bg visible during interaction")
+        self.assertFalse(bool(gi._sbg_vis_int),
+            "state_bg absent during interaction")
         self.assertTrue(bool(gi._st_vis_int),
             "interaction text visible during interaction")
         self.assertEqual(gi._int_string, "lockpick 50%")
@@ -253,7 +253,7 @@ class CrewCardStateAboveTests(unittest.TestCase):
             _same_bd_dn = _inst._backdrop == _bd_ref
             _st_bottom_dn = _inst._status_text:y() + _inst._status_text:h()
             _bd_top_dn = _inst._backdrop:y()
-            _state_above_dn = _st_bottom_dn <= _bd_top_dn - 2
+            _state_above_dn = _st_bottom_dn <= _inst._tile:y() + _inst._tile:h() and _inst._status_text:y() >= _inst._tile:y()
             _st_font_dn = _inst._status_text:font_size()
             _sbg_vis_dn = _inst._state_bg:visible()
             _st_vis_dn = _inst._status_text:visible()
@@ -277,11 +277,11 @@ class CrewCardStateAboveTests(unittest.TestCase):
         self.assertTrue(bool(gd._same_ci_dn), "same _condition_icon after downed")
         self.assertTrue(bool(gd._same_bd_dn), "same _backdrop after downed")
         self.assertTrue(bool(gd._state_above_dn),
-            "state text bottom <= mainbackdrop top - 2e during downed")
+            "state text inside tile during downed")
         self.assertGreaterEqual(float(gd._st_font_dn), 18.0,
             "state text font >= 18 during downed")
-        self.assertTrue(bool(gd._sbg_vis_dn),
-            "state_bg visible during downed")
+        self.assertFalse(bool(gd._sbg_vis_dn),
+            "no banner during downed")
         self.assertTrue(bool(gd._st_vis_dn),
             "status text visible during downed")
         self.assertTrue(bool(gd._ci_vis_dn),
@@ -309,12 +309,12 @@ class CrewCardStateAboveTests(unittest.TestCase):
             _it_w_both = _inst._interaction_text:w()
             _it_right = _it_x_both + _it_w_both
             _st_left = _st_x_both
-            _disjoint = _it_right <= _st_left + 0.5
+            _disjoint = _st_x_both + _st_w_both <= _it_x_both
             _sbg_vis_both = _inst._state_bg:visible()
-            _sbg_x_both = _inst._state_bg:x()
-            _sbg_y_both = _inst._state_bg:y()
-            _sbg_w_both = _inst._state_bg:w()
-            _sbg_h_both = _inst._state_bg:h()
+            _sbg_x_both = _inst._tile:x()
+            _sbg_y_both = _inst._tile:y()
+            _sbg_w_both = _inst._tile:w()
+            _sbg_h_both = _inst._tile:h()
             _sbg_right = _sbg_x_both + _sbg_w_both
             _sbg_bottom = _sbg_y_both + _sbg_h_both
             _st_x = _inst._status_text:x()
@@ -328,10 +328,10 @@ class CrewCardStateAboveTests(unittest.TestCase):
             _sbg_covers_st = _sbg_x_both <= _st_x and _sbg_y_both <= _st_y and
                 _sbg_right >= _st_right and _sbg_bottom >= _st_bottom
             local body = _inst._backdrop
-            _body_covers_ci = _ci_x >= body:w() * .8 and _ci_y >= body:y() and
+            _body_covers_ci = _ci_x >= 0 and _ci_right <= _inst._hp_bg:x() and _ci_y >= body:y() and
                 _ci_right <= body:w() and _ci_bottom <= body:y() + body:h()
-            _header_equipment = _inst._projectile_text:y() < _sbg_bottom and
-                _inst._downs_text:y() < _sbg_bottom and _st_right <= _inst._projectile_text:x()
+            _header_equipment = _inst._projectile_text:x() >= _sbg_right and
+                _inst._downs_text:x() >= _sbg_right and _inst._downs_text:x() < _inst._projectile_text:x()
             _ok_both = _inst:verify()
         ''')
         gb = lua.globals()
@@ -339,12 +339,12 @@ class CrewCardStateAboveTests(unittest.TestCase):
         self.assertTrue(bool(gb._it_vis_both), "interaction visible with both")
         self.assertTrue(bool(gb._disjoint),
             "status and interaction must be disjoint if both present")
-        self.assertTrue(bool(gb._sbg_vis_both),
-            "state_bg visible with both status and interaction")
+        self.assertFalse(bool(gb._sbg_vis_both),
+            "no banner with both status and interaction")
         self.assertTrue(bool(gb._sbg_covers_st),
-            "state_bg covers status text")
-        self.assertTrue(bool(gb._body_covers_ci), "condition icon inside right side of body")
-        self.assertTrue(bool(gb._header_equipment), "header reserves the last equipment and downs")
+            "tile covers status text")
+        self.assertTrue(bool(gb._body_covers_ci), "condition icon inside left side of body")
+        self.assertTrue(bool(gb._header_equipment), "header stays clear of equipment and downs")
         self.assertTrue(bool(gb._ok_both), "verify true with both status and interaction")
 
         lua.execute('''
@@ -448,7 +448,7 @@ class CrewCardStateAboveTests(unittest.TestCase):
         """condition_icon mugshot_downed bitmap 38e separate from downsheart.
         Native bitmap texture guis/textures/hud_icons, fixture captured rect {240,464,48,48}.
         Pulse icon alpha .55-1 at t=0,.5,1,2 incl time backwards finite, VARIES.
-        Subtle four red strokes alpha .15-.5, thin, covering actual mainbackdrop perimeter.
+        Subtle four red strokes alpha .15-.5, thin, covering actual alert tile perimeter.
         Root/backdrop remains dark, peer name/health color unchanged.
         Inject state/icon/stroke corruption -> verify false -> ordinary update repair same primitive.
         Scales .95/1/1.05 compact loops."""
@@ -504,10 +504,10 @@ class CrewCardStateAboveTests(unittest.TestCase):
             pcall(function() _dt_color = _inst._down_top:color() end)
             _dt_alpha = _inst._down_top:alpha()
             _dt_h = _inst._down_top:h()
-            _bd_y = _inst._backdrop:y()
-            _bd_x = _inst._backdrop:x()
-            _bd_w = _inst._backdrop:w()
-            _bd_h = _inst._backdrop:h()
+            _bd_y = _inst._tile:y()
+            _bd_x = _inst._tile:x()
+            _bd_w = _inst._tile:w()
+            _bd_h = _inst._tile:h()
             _dt_x = _inst._down_top:x()
             _dt_y = _inst._down_top:y()
             _dt_w = _inst._down_top:w()
@@ -571,13 +571,13 @@ class CrewCardStateAboveTests(unittest.TestCase):
         self.assertLessEqual(float(g._dt_h), 3.0,
             "down_top thin (height <= 3)")
         self.assertTrue(bool(g._dt_covers_top),
-            "down_top covers mainbackdrop top perimeter")
+            "down_top covers alert tile top perimeter")
         self.assertTrue(bool(g._db_covers_bottom),
-            "down_bottom covers mainbackdrop bottom perimeter")
+            "down_bottom covers alert tile bottom perimeter")
         self.assertTrue(bool(g._dl_covers_left),
-            "down_left covers mainbackdrop left perimeter")
+            "down_left covers alert tile left perimeter")
         self.assertTrue(bool(g._dr_covers_right),
-            "down_right covers mainbackdrop right perimeter")
+            "down_right covers alert tile right perimeter")
         self.assertTrue(bool(g._ok1), "verify true with downed human")
 
         lua.execute('''
@@ -826,7 +826,7 @@ class CrewCardStateSafetyTests(unittest.TestCase):
             condition("mugshot_downed", "À terre")
             rt:update(mgr, 1, 1)
             assert(crew._render_verified and card:verify())
-            assert(card._state_bg:visible() and card._condition_icon:visible())
+            assert(not card._state_bg:visible() and card._status_text:visible() and card._condition_icon:visible())
             assert(native:alpha() == 0)
             assert(card.root == card_root and crew._root == parent)
             assert(math.abs(_world_y(card._hp_bg) - gauge_y) < .01)
@@ -834,7 +834,7 @@ class CrewCardStateSafetyTests(unittest.TestCase):
             assert(_world_y(card._state_bg) >= _world_y(parent))
             assert(_world_y(card._backdrop) + card._backdrop:h() <= _world_y(parent) + parent:h() + .01)
             assert(card._state_bg:y() >= 0)
-            assert(card._state_bg:y() + card._state_bg:h() < card._backdrop:y())
+            assert(card._status_text:y() >= card._backdrop:y())
             condition("mugshot_normal", "")
             rt:update(mgr, 2, 1)
             assert(crew._render_verified and card:verify())

@@ -1,20 +1,4 @@
-"""Crew Card ammo primitives -- _weapon_text (clip) and _reserve_text (reserve).
-
-One test method validating:
-  _weapon_text shows zero-padded clip only (e.g. "001"), never the raw identifier.
-  _reserve_text shows "/" + zero-padded reserve (e.g. "/045").
-  Clip font size > reserve font size; clip WHITE, reserve DIM 0.7.
-  Equipment text vertical center == human outer armor track (_ar_bg) center.
-  All 3 equipment icons share that same vertical center.
-  Ammo row sits above equipment row.
-  Corruption of _reserve_text -> verify false -> update alone repairs same ref.
-  Formatting loop: 0/0=>000,/000; 45/195=>045,/195; nil/nil=>---,/---;
-    1000/1234=>1000,/1234; negative/NaN/infinite=>---,/---.
-  Bot switch hides both ammo primitives.
-
-RED: production code currently concatenates name_id + clip/reserve into
-_weapon_text and has no _reserve_text primitive.
-"""
+"""Crew clip, reserve and equipment share the lower row."""
 import unittest
 
 from test_hud_crew_card import _lua
@@ -67,13 +51,13 @@ class CrewCardAmmoPrimitiveTests(unittest.TestCase):
             _rr, _rg, _rb = rc.r, rc.g, rc.b
 
             _eq_cy = inst._equipment_text:y() + inst._equipment_text:h() * 0.5
-            _ar_cy = inst._ar_bg:y() + inst._ar_bg:h() * 0.5
+            _ammo_cy = inst._weapon_text:y() + inst._weapon_text:h() * .5
             _ar_h = inst._ar_bg:h()
             _di_cy = inst._deployable_icon:y() + inst._deployable_icon:h() * 0.5
             _ci_cy = inst._cables_icon:y() + inst._cables_icon:h() * 0.5
             _pi_cy = inst._projectile_icon:y() + inst._projectile_icon:h() * 0.5
 
-            _ammo_above_eq = inst._weapon_text:y() < inst._equipment_text:y()
+            _ammo_after_eq = inst._weapon_text:x() > inst._projectile_text:x()
 
             _ok1 = inst:verify()
 
@@ -110,12 +94,10 @@ class CrewCardAmmoPrimitiveTests(unittest.TestCase):
         self.assertAlmostEqual(float(g._rg), 0.7, places=1)
         self.assertAlmostEqual(float(g._rb), 0.7, places=1)
 
-        self.assertAlmostEqual(float(g._eq_cy), float(g._ar_cy) - float(g._ar_h) * 0.25, delta=0.05,
-            msg="equipment text vertical center must sit a quarter armor height above the armor center")
-        for ic in ("_di_cy", "_ci_cy", "_pi_cy"):
-            self.assertAlmostEqual(float(g[ic]), float(g._ar_cy) - float(g._ar_h) * 0.25, delta=0.05,
-                msg=f"icon {ic} center must sit a quarter armor height above the armor center")
-        self.assertTrue(bool(g._ammo_above_eq), "ammo must sit above equipment")
+        self.assertAlmostEqual(g._eq_cy, g._di_cy, delta=.05)
+        self.assertAlmostEqual(g._pi_cy-g._di_cy, 22, delta=.05)
+        self.assertAlmostEqual(g._ci_cy-g._pi_cy, 22, delta=.05)
+        self.assertFalse(g._ammo_after_eq)
 
         self.assertTrue(bool(g._ok1), "clean verify must pass")
         self.assertFalse(bool(g._ok2),

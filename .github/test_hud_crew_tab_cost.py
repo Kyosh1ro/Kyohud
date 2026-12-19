@@ -63,7 +63,7 @@ class CrewWork(unittest.TestCase):
             local actor=h.actors:get_crew_snapshot()[1]
             assert(card:update(actor,3) and card:verify())
             local a=card._exp
-            assert(a.name_color==a.health_fill_color and a.health_text_color==a.health_fill_color,
+            assert(a.peer_dot_color==a.health_fill_color and a.health_text_color==a.health_fill_color,
                 'duplicate health palette')
             assert(a.armor_fill_color==a.armor_text_color)
             assert(card:update(actor,3.1) and card:verify())

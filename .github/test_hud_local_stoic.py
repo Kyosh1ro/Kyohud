@@ -73,7 +73,7 @@ end
 function check_block(value,flask)
     local g=P._gauge
     assert(shown(g.health_text) and g.health_text:text()==value, 'health '..g.health_text:text())
-    for i,ammo in ipairs({'6/26','25/95'}) do
+    for i,ammo in ipairs({'006/026','025/095'}) do
         local c=W._cards[i]
         assert(shown(c._clip_text) and shown(c._reserve_text))
         assert(c._clip_text:text()..'/'..c._reserve_text:text()==ammo)

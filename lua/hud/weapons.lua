@@ -455,6 +455,8 @@ local WROOT = "kyohud_weapons_panel"
 local CNAMES = {"weapon_card1", "weapon_card2"}
 local RW, RH = 360, 120
 local CARD_GAP = 8
+local CARD_PAD_X = 6
+local CARD_COUNTER_GAP = 5
 local UI = 0.05
 local LKEYS = {"ky_hud_weapon_secondary", "ky_hud_weapon_primary"}
 local MKEYS = {single="ky_hud_weapon_single", auto="ky_hud_weapon_auto", burst="ky_hud_weapon_burst", volley="ky_hud_weapon_volley"}
@@ -567,7 +569,7 @@ end
 
 local function sync_separator(p, x, g)
     if not check_alive(p) then return end
-    local y,w,h=12*g.e,g.e,g.h-22*g.e
+    local y,w,h=(g.joined and 8 or 12)*g.e,g.e,g.h-(g.joined and 20 or 22)*g.e
     if p:x()~=x or p:y()~=y or p:w()~=w or p:h()~=h then p:set_shape(x,y,w,h) end
     if not separator_white(p) then p:set_color(Color(1,1,1)) end
     if not separator_alpha(p) then p:set_alpha(.12) end
@@ -596,29 +598,59 @@ function weapons:_apply()
     for i=1,2 do
         local slot=snap.slots[i] or {}
         self._cards[i]._compact_selected=i==selected
+        self._cards[i]._short_band=g.joined
         widths[i]=self._cards[i]:preferred_width(slot,i==selected,texts,g.e)
         if not widths[i] then self._layout_cache=nil;return end
     end
+    local natural={widths[1],widths[2]}
     local eq=kyohud.hud.equipment
     local reserve=kyohud.settings.enable_equipment and eq and eq._required_width or 0
     if eq and eq._required_scale and eq._required_scale~=g.e then reserve=reserve*g.e/eq._required_scale end
     local used=g.w-g.trailing-reserve-g.gutter
     local budget=used-g.inset-CARD_GAP*g.e
     local sum=widths[1]+widths[2]
-    if sum<=0 or budget<=0 or (not g.joined and budget<sum) then self._layout_cache=nil;return end
-    -- Only the joined layout can trim the equal padding of both cards.
-    -- Never borrow space from the ink or mode badge.
+    if sum<=0 or budget<=0 then self._layout_cache=nil;return end
+    -- Generous padding first: 12e per card (6e each side). When two
+    -- deployables leave less room, give the padding back before fitting only
+    -- the active magazine against its measured capacity.
+    local pad_total=2*CARD_PAD_X*g.e
     local trim=math.max(0,(sum-budget)/2)
+    if trim>pad_total then
+        local active=self._cards[selected]
+        local other=3-selected
+        local idle=self._cards[other]
+        self._cards[selected]._compact_pad=0
+        self._cards[other]._compact_pad=0
+        widths[other]=math.max(idle._compact_clip_w,idle._compact_reserve_w)
+        widths[selected]=budget-widths[other]
+        local available=widths[selected]-CARD_COUNTER_GAP*g.e-active._compact_reserve_w
+        local ratio=available/active._compact_clip_w
+        if ratio<.5 or ratio>=1 or widths[selected]<active._compact_badge_w then self._layout_cache=nil;return end
+        active._compact_clip_scale=ratio
+        active._compact_clip_w=available
+    elseif trim>0 then
+        local newpad=math.max(0,CARD_PAD_X-trim/(2*g.e))
+        for i=1,2 do
+            widths[i]=widths[i]-trim
+            self._cards[i]._compact_pad=newpad
+        end
+    else
+        for i=1,2 do
+            local scaled=widths[i]*(budget/sum)
+            local extra=scaled-natural[i]
+            widths[i]=scaled
+            self._cards[i]._compact_pad=CARD_PAD_X+math.max(0,extra/(2*g.e))
+        end
+    end
     for i=1,2 do
-        widths[i]=trim>0 and widths[i]-trim or widths[i]*(budget/sum)
         local c=self._cards[i]
         local min_w
         if i==selected then
-            min_w=math.max(c._compact_clip_w+5*g.e+c._compact_reserve_w,c._compact_mode_w+8*g.e)
+            min_w=math.max(c._compact_clip_w+CARD_COUNTER_GAP*g.e+c._compact_reserve_w,c._compact_badge_w)
         else
             min_w=math.max(c._compact_clip_w,c._compact_reserve_w)
         end
-        if widths[i]<min_w then self._layout_cache=nil;return end
+        if widths[i]+.001<min_w then self._layout_cache=nil;return end
     end
     self._used_width=used
     self._separator_x=g.inset+widths[2]+(CARD_GAP-1)*g.e/2
@@ -627,7 +659,7 @@ function weapons:_apply()
     for i = 1, 2 do
         local left=i==2 and g.inset or g.inset+CARD_GAP*g.e+widths[2]
         local c=self._cards[i]
-        local top,h=12*g.e,g.h-22*g.e
+        local top,h=(g.joined and 8 or 12)*g.e,g.h-(g.joined and 20 or 22)*g.e
         -- render still reads and repairs the actual widget bounds each pass.
         if c._x~=left or c._y~=top or c._w~=widths[i] or c._h~=h then c:layout(left,top,widths[i],h) end
     end
@@ -641,7 +673,7 @@ end
 local function separator_matches(self, lc)
     local p=self._separator
     return check_alive(p) and p:visible() and near(p:x(),self._separator_x)
-        and near(p:y(),12*lc.e) and near(p:w(),lc.e) and near(p:h(),lc.h-22*lc.e)
+        and near(p:y(),(lc.joined and 8 or 12)*lc.e) and near(p:w(),lc.e) and near(p:h(),lc.h-(lc.joined and 20 or 22)*lc.e)
         and separator_white(p) and separator_alpha(p)
 end
 

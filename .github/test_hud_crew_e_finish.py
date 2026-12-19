@@ -1,37 +1,4 @@
-"""Crew card finish -- downs heart, clip/reserve font parity, interaction/status
-separation from downs (RED tracer), content backdrop + conditional certification.
-
-Three compact tests against lua/hud/components/crew_card.lua via real lupa.luajit21.
-
-Method 1: human 340x120 clip=24 reserve=114 downs=3.
-  FIRST: clip/reserve font sizes equal.
-  Require _downs_icon bitmap + _downs_text persistent primitives.
-  Heart texture guis/dlcs/chico/textures/pd2/specialization/icons_atlas crop {64,0,64,64}.
-  Heart 22e visible RIGHT of reserve; count 3 RIGHT of heart; all bounds <= cardwidth.
-  Ammo clip/reserve tightly packed gap <= 6e, no overlap.
-  downs=0 -> text "0"; nil -> heart visible, count "--".
-  Corrupt heart texture -> verify false -> update -> verify true same object.
-  Certification positive clean / corrupt reserve X / repair sameobject.
-
-Method 2: human normal downs=3 interaction=nil.
-  _status_text and _interaction_text empty + invisible (downs separated).
-  Real interaction -> t=5 -> visible text "lockpick 50%".
-  Top <= armor bottom + 8e (no large permanent gap).
-  Status hidden during interaction.
-  Cancel -> empty hidden.
-  condition bleed_out/arrested -> status visible no prefix downs.
-  normal/nil -> hidden empty; bot -> both hidden.
-
-Method 3: content backdrop + conditional certification.
-  _backdrop rect exists, parent==inst.root, visible, dark RGB<=.1, alpha .65.
-  Geometry covers name/ammo/heart+gauge/equipment, height<.75*cardh on normal.
-  Verifytrue before corrupt set_alpha(0) -> verifyfalse -> update verifies true samebg.
-  Active interaction: backdrop bottom covers interaction box, height grows only occupied row.
-  Cancel restores normalheight, gaugeY unchanged, samebg.
-  Native condition: mugshot_normal+empty hides status; mugshot_downed+"À terre" shows supplied string.
-
-No production writes. No shell/Git. Reuses fixtures by import.
-"""
+"""Downs, ammo, body backdrop and interaction certification."""
 import unittest
 
 from test_hud_crew_e_equipment_icons import _lua, ICON_FIXTURE
@@ -148,11 +115,11 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
 
         self.assertTrue(bool(g._di_vis), "RED: heart visible for downs=3")
         e_val = float(120) / 120.0
-        self.assertAlmostEqual(float(g._di_w), 22.0 * e_val, delta=0.05,
-            msg="RED: heart size must be 22e")
+        self.assertAlmostEqual(float(g._di_w), 26.0 * e_val, delta=0.05,
+            msg="RED: heart size must be 26e")
 
-        self.assertGreaterEqual(float(g._di_x), float(g._res_right) - 0.5,
-            "RED: heart must be RIGHT of reserve text")
+        self.assertLessEqual(float(g._dt_right), float(g._clip_right) - 0.5,
+            "RED: downs must be left of ammo")
 
         self.assertGreaterEqual(float(g._dt_x), float(g._di_right) - 0.5,
             "RED: count must be RIGHT of heart icon")
@@ -298,7 +265,7 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
                 tweak_data_id="lockpick", duration=10, started_t=0
             }
             _inst:update(_g_actor, 5)
-            _it2_text = _inst._interaction_text:text()
+            _it2_text = _inst._interaction_text:text()..' '.._inst._rank_text:text()
             _it2_vis = _inst._interaction_text:visible()
             _st2_vis = _inst._status_text:visible()
             _st2_text = _inst._status_text:text()
@@ -442,13 +409,13 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
         self.assertLessEqual(float(g._bd_r), 0.1, "RED: dark R<=.1")
         self.assertLessEqual(float(g._bd_g), 0.1, "RED: dark G<=.1")
         self.assertLessEqual(float(g._bd_b), 0.1, "RED: dark B<=.1")
-        self.assertAlmostEqual(float(g._bd_alpha), 0.65, places=2, msg="RED: alpha .65")
+        self.assertAlmostEqual(float(g._bd_alpha), 0.86, places=2, msg="RED: alpha .86")
         self.assertLessEqual(float(g._bd_y), float(g._nm_y) + 0.5, "RED: covers name top")
         self.assertGreaterEqual(float(g._bd_y) + float(g._bd_h), float(g._nm_bottom) - 0.5, "RED: covers name")
         self.assertGreaterEqual(float(g._bd_y) + float(g._bd_h), float(g._wp_bottom) - 0.5, "RED: covers ammo")
         self.assertGreaterEqual(float(g._bd_y) + float(g._bd_h), float(g._heart_bottom) - 0.5, "RED: covers heart+gauge")
         self.assertGreaterEqual(float(g._bd_y) + float(g._bd_h), float(g._eq_bottom) - 0.5, "RED: covers equipment")
-        self.assertLess(float(g._bd_h), 0.75 * float(g._cardh), "RED: height<.75*cardh normal")
+        self.assertAlmostEqual(float(g._bd_h), 82 * float(g._cardh) / 120)
         self.assertTrue(bool(g._ok_clean), "RED: verifytrue before corrupt")
         lua.execute('''
             _inst._backdrop:set_alpha(0)
@@ -462,7 +429,7 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
         self.assertFalse(bool(gc._ok_bad), "RED: verifyfalse after set_alpha(0)")
         self.assertTrue(bool(gc._ok_rep), "RED: update verifies true")
         self.assertTrue(bool(gc._same_bg), "RED: samebg after repair")
-        self.assertAlmostEqual(float(gc._bd_alpha_rep), 0.65, places=2, msg="RED: alpha restored")
+        self.assertAlmostEqual(float(gc._bd_alpha_rep), 0.86, places=2, msg="RED: alpha restored")
         lua.execute('''
             _g_actor.interaction = {enabled=true, success=false, tweak_data_id="lockpick", duration=10, started_t=0}
             _inst:update(_g_actor, 5)
@@ -474,8 +441,8 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
             _state_top = _inst._state_bg:y()
         ''')
         gi = lua.globals()
-        self.assertGreaterEqual(float(gi._state_bottom), float(gi._it_bottom) - 0.5, "state backing covers interaction")
-        self.assertLess(float(gi._state_bottom), float(gi._bd_y_int), "state backing is above main body")
+        self.assertGreaterEqual(float(gi._bd_bottom_int), float(gi._it_bottom), "body covers interaction")
+        self.assertEqual(float(gi._state_bottom), 0, "no extra action header")
         self.assertAlmostEqual(float(gi._bd_h_int), float(g._bd_h), places=3, msg="body backdrop does not grow for the header")
         lua.execute('''
             _g_actor.interaction = nil
