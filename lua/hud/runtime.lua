@@ -571,6 +571,9 @@ function RT:_residual_load()
             mission_pickup_layout = {count = 0, sum = 0, max = 0},
             mission_pickup_event = {count = 0, sum = 0, max = 0},
             interaction_open = {count = 0, sum = 0, max = 0},
+            notice_build = {count = 0, sum = 0, max = 0},
+            notice_frame = {count = 0, sum = 0, max = 0},
+            notice_release = {count = 0, sum = 0, max = 0},
             interaction_validity = {count = 0, sum = 0, max = 0},
             interaction_width = {count = 0, sum = 0, max = 0},
             interaction_release = {count = 0, sum = 0, max = 0},
@@ -1613,6 +1616,7 @@ function RT:_residual_finish()
             "deployable_zero_present", "deployable_zero_throttled", "deployable_color",
             "carry_local_event", "carry_peer_event", "carry_local_layout", "carry_pickup_open", "carry_pickup_land",
             "interaction_open", "interaction_validity", "interaction_width", "interaction_release", "interaction_handoff",
+            "notice_build", "notice_frame", "notice_release",
             "mission_pickup_layout", "mission_pickup_event", "crew_vital_owner", "crew_pickup_event", "crew_pickup_layout",
             "crew_progress_event", "crew_progress_check", "crew_roster", "crew_snapshot",
             "team_tab_kill_event",
@@ -2443,6 +2447,7 @@ function RT:destroy(manager)
     end
     if self._timeline then self._timeline:finish(self, "destroy") end
     if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
+    if kyohud.hud.notifications then kyohud.hud.notifications:destroy() end
     self:_coordinate_mission("destroy", manager)
     self:_coordinate_objectives("destroy", manager)
     self:_coordinate_alerts("destroy", manager)
