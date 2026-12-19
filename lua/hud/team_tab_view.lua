@@ -71,9 +71,9 @@ function V:put(c, value, allow_excerpt)
     if str == "" then return end
     local minimum = math.min(size, 13)
     while true do
-        -- A changed counter normally still fits at its nominal size. Check
-        -- that live size, not the previous fit, and measure the new glyphs.
-        if not c.is_counter or size ~= c.size or p:font_size() ~= size then p:set_font_size(size) end
+        -- Cells start at nominal size. Repair drift and shrink as needed,
+        -- but don't invalidate the text layout just to reapply that size.
+        if size ~= c.size or p:font_size() ~= size then p:set_font_size(size) end
         local fits, w, h = measured_fit(p)
         if fits then return w end
         if size == minimum then
@@ -542,12 +542,26 @@ function V:update(t, dt)
     return self:header() and self:crew(), true
 end
 
--- The same font measurements size both the board and its crew cells. Only the
--- actual perk names can change during a press; keep the other advances.
-local function measure_grid(self)
-    local m = self.measure
-    local function tw(str, size) return measure_text(m, str, size) end
-    local skills_tw = tw(SKILLS_SAMPLE, SKILLS_SIZE)
+-- Retain only the fixed advances from a successful press. Recheck a font
+-- sample on this workspace; actual cells and perk names still fit live.
+local function measure_grid(self, root)
+    local m, previous = self.measure, self.data.tab_grid
+    self.data.tab_grid = nil
+    local sample = measure_text(m, SKILLS_SAMPLE, SKILLS_SIZE)
+    local font, w, h = tweak_data.menu.pd2_medium_font, root:w(), root:h()
+    if previous and previous.font == font and previous.sample == sample
+            and previous.w == w and previous.h == h and previous.deck == self.perk_label
+            and previous.kill == self.kills_label and previous.special == self.specials_label
+            and previous.protection == self.armor_label and previous.latency == self.ping_label then
+        return previous, true
+    end
+    local valid = sample > 0
+    local function tw(str, size)
+        local width = measure_text(m, str, size)
+        if not (width > 0) then valid = false end
+        return width
+    end
+    local skills_tw = sample
     if skills_tw + 20 > FIRST_MAX then skills_tw = tw(SKILLS_SAMPLE, SKILLS_SIZE - 1) end
     local first = skills_tw + 20
     local perk_min = tw(self.perk_label, HEAD_SIZE) + 8
@@ -556,7 +570,10 @@ local function measure_grid(self)
     local armor = math.max(ARMOR_SIZE, tw(self.armor_label, HEAD_SIZE)) + 8
     local ping = math.max(tw("888 ms", PING_SIZE), tw(self.ping_label, HEAD_SIZE)) + 8
     local weapons = WEAPON_LANE_W * 2 + WEAPON_LANE_GAP + 8
-    return {first = first, perk_min = perk_min, kills = kills, specials = specials, armor = armor,
+    return {font = font, w = w, h = h, sample = sample, valid = valid,
+        deck = self.perk_label, kill = self.kills_label, special = self.specials_label,
+        protection = self.armor_label, latency = self.ping_label,
+        first = first, perk_min = perk_min, kills = kills, specials = specials, armor = armor,
         ping = ping, weapons = weapons, fixed = first + kills + specials + weapons + armor + ping}
 end
 
@@ -730,8 +747,9 @@ function V.create(root, hud, data, build, stamp, report)
         font_size = SKILLS_SIZE, x = 0, y = 0, w = root:w(), h = 1, wrap = false, word_wrap = false})
     self.measure:set_visible(false)
     local rt, start = stamp()
-    self.grid = measure_grid(self)
-    if start then rt:_residual_record("team_tab_columns", start) end
+    local grid, reused = measure_grid(self, root)
+    self.grid = grid
+    if start then rt:_residual_record("team_tab_columns", start, reused and "team_tab_grid_hit" or "team_tab_grid_build") end
     local preferred = 16 + self.grid.fixed + math.max(96, self.grid.perk_min)
     local b = build(root, #tracked, report, preferred)
     if not b then return end
@@ -793,6 +811,7 @@ function V.create(root, hud, data, build, stamp, report)
     end
 
     if self:refresh_loot(true) and self:update() then
+        if grid.valid then data.tab_grid = grid end
         self.pending_xp = true
         return self
     end
@@ -822,7 +841,6 @@ function V:_build_rows(b)
         r.perk = cell(p,"perk",c.x_perk,0,c.perk-6,h,17,self.ink,nil,true)
         r.kills = cell(p,"kills",c.x_kills,0,c.kills-6,h,21,self.ink,"right")
         r.specials = cell(p,"specials",c.x_specials,0,c.specials-6,h,21,self.ink,"right")
-        r.kills.is_counter, r.specials.is_counter = true, true
         r.armor = p:panel({name="armor",x=c.x_armor,y=0,w=c.armor-6,h=h})
         r.art_x = math.floor((r.armor:w() - ARMOR_SIZE)/2)
         r.vest = {name="worn_armor", fails=0}

@@ -23,7 +23,7 @@ local function source()
     local rec = stats and stats._global and stats._global.session
     if session ~= net or heist ~= rec then
         session, heist, peers = net, rec, {}
-        D.estimate, D.payout, D.bots = nil, nil, nil
+        D.estimate, D.payout, D.bots, D.tab_grid = nil, nil, nil, nil
     end
     return net, stats
 end
@@ -462,7 +462,7 @@ end
 function D:open(hud)
     source()
     if self.bot_hud ~= hud then
-        self.estimate, self.payout = nil, nil
+        self.estimate, self.payout, self.tab_grid = nil, nil, nil
         self.bots, self.bot_hud = nil, hud
     end
     active = hud
@@ -482,7 +482,7 @@ end
 function D:reset(hud)
     if active and active ~= hud then return end
     active, session, heist, peers = nil, nil, nil, {}
-    self.estimate, self.payout, self.bots, self.bot_hud = nil, nil, nil, nil
+    self.estimate, self.payout, self.bots, self.bot_hud, self.tab_grid = nil, nil, nil, nil, nil
     factory_cache, factory_order = {}, {}
     factory_manager, factory_weapon_table, factory_definitions, factory_lookup = nil, nil, nil, nil
     outfit_primary_index, outfit_secondary_index = nil, nil

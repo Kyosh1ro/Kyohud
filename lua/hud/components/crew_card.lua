@@ -1342,18 +1342,18 @@ local function render_header(self, exp, e, w, state_right, status_str, suffix, i
     end
     if st_w < 0 or it_w < 0 then error("state budget exhausted") end
 
-    shape(self._status_text, st_x, state_text_y, st_w, state_text_h)
+    local fit_w, fit_h = shape(self._status_text, st_x, state_text_y, st_w, state_text_h)
     write_color(self._status_text, WARN)
     set_visible(self._status_text, status_visible)
-    exp.status_text = self:_fit(self._status_text, "st", status_str, state_font, true, suffix)
+    exp.status_text = self:_fit(self._status_text, "st", status_str, state_font, true, suffix, fit_w, fit_h, true)
     expect_rect(exp, "status_text_geo", st_x, state_text_y, st_w, state_text_h)
     exp.status_text_visible = status_visible
     exp.status_text_color = store_color(WARN)
 
-    shape(self._interaction_text, it_x, state_text_y, it_w, state_text_h)
+    fit_w, fit_h = shape(self._interaction_text, it_x, state_text_y, it_w, state_text_h)
     write_color(self._interaction_text, WHITE)
     set_visible(self._interaction_text, int_visible)
-    exp.interaction_text = self:_fit(self._interaction_text, "itx", int_str, state_font, true)
+    exp.interaction_text = self:_fit(self._interaction_text, "itx", int_str, state_font, true, nil, fit_w, fit_h, true)
     expect_rect(exp, "interaction_text_geo", it_x, state_text_y, it_w, state_text_h)
     exp.interaction_text_visible = int_visible
     exp.interaction_text_color = white_rgb

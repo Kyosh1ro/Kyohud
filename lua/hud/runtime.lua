@@ -111,7 +111,317 @@ local detail_phases = {
     "priority_team", "crew_conflict", "recovery_mission", "recovery_objectives",
 }
 
+-- Optional "timeline" sentinel: sample selected synchronous scopes, not
+-- the full residual tree. Six fixed buckets, no per-frame table or logging.
+local Timeline = {}
+Timeline.__index = Timeline
+
+function Timeline:_residual_stamp()
+    if self.invalid then return nil end
+    local ok, now = pcall(os and os.clock)
+    if not ok or not finite(now) or (self.clock and now < self.clock) then
+        self.invalid = true
+        return nil
+    end
+    self.clock = now
+    return now
+end
+
+-- Match each synchronous TAB route with its own slowest nested phase.
+-- Inventory notifications may re-enter an update. Never combine maxima
+-- from different calls, or fold TAB into the runtime phase totals.
+function Timeline:tab_stamp(route)
+    local start = self:_residual_stamp()
+    if start and route then
+        local depth = self.depth + 1
+        self.depth = depth
+        if depth <= 8 then
+            self.children[depth], self.costs[depth] = "none", 0
+            self.pays[depth], self.estimates[depth] = 0, 0
+        end
+    end
+    return start
+end
+
+local tab_routes = {team_tab_open=true, team_tab_close=true, team_tab_event=true,
+    team_tab_refresh=true, team_tab_throttled=true}
+
+function Timeline:tab_record(name, ms)
+    local row, depth = self.row, self.depth
+    -- Count only KyoHUD reads, never the native screen constructor.
+    if name == "team_tab_payout" then
+        row.pay_calls, row.pay_sum = row.pay_calls + 1, row.pay_sum + ms
+    elseif name == "team_tab_payout_hit" then
+        row.pay_hits = row.pay_hits + 1
+    end
+    if depth <= 8 and name == "team_tab_payout" then
+        row.pay = math.max(row.pay, ms)
+        self.pays[depth] = self.pays[depth] + ms
+    elseif depth <= 8 and name == "team_tab_estimate" then
+        row.xp = math.max(row.xp, ms)
+        self.estimates[depth] = self.estimates[depth] + ms
+    end
+    if depth <= 0 then return end
+    if tab_routes[name] then
+        self.depth = depth - 1
+        if depth > 8 then return end
+        if name == "team_tab_open" then
+            row.opens, row.open = row.opens + 1, math.max(row.open, ms)
+            if ms >= 9.999999 then row.tab_seconds[self.second] = true end
+        elseif name ~= "team_tab_close" then
+            row.calls = row.calls + 1
+            if ms >= 9.999999 then
+                row.tab_slow = row.tab_slow + 1
+                row.tab_seconds[self.second] = true
+            end
+            if ms > row.tab_ms then
+                row.tab, row.tab_ms, row.tab_at = name, ms, self.elapsed
+                row.child, row.child_ms = self.children[depth], self.costs[depth]
+                row.at_pay, row.at_est = self.pays[depth], self.estimates[depth]
+            end
+        end
+    elseif depth <= 8 and ms > self.costs[depth] then
+        self.children[depth], self.costs[depth] = name, ms
+    end
+end
+
+-- Consecutive boundaries partition only the outer update's Harmony pass.
+-- Event-driven calls do not inherit this timer. No extra reads of HUD objects.
+function Timeline:split(name)
+    local now = self:_residual_stamp()
+    if not now or not self.boundary then return end
+    local ms = (now - self.boundary) * 1000
+    if name == "local_sync" then self.sync_boundary = now end
+    if name == "crew_sync" then
+        self:sync_split("other", now)
+        local row = self.row
+        if ms > row.sync_ms then
+            row.sync_ms, row.sync_at = ms, self.elapsed
+            row.sync_phase, row.sync_cost = self.sync_phase, self.sync_cost
+        end
+    end
+    self.boundary, self.spans[name] = now, ms
+    if ms > self.hcost then self.hphase, self.hcost = name, ms end
+end
+
+-- Crew boundaries are independent of Harmony, including its peak selection.
+function Timeline:crew_split(name, now)
+    now = now or self:_residual_stamp()
+    if not now or not self.boundary then return end
+    local ms = (now - self.boundary) * 1000
+    self.crew_parts[name] = ms
+    if name == "paint" then
+        local row = self.row
+        row.paints, row.paint_ms = row.paints + 1, row.paint_ms + ms
+        row.paint_max = math.max(row.paint_max, ms)
+    end
+    self.boundary = now
+end
+
+-- Partition only Harmony's remote sync (the full presentation is timed by
+-- Crew). Repeated sections from multiple occupants belong to the same call.
+function Timeline:sync_split(name, now)
+    now = now or self:_residual_stamp()
+    if not now or not self.sync_boundary then return end
+    local ms = (now - self.sync_boundary) * 1000 + (self.sync_parts[name] or 0)
+    self.sync_boundary, self.sync_parts[name] = now, ms
+    if ms > self.sync_cost then self.sync_phase, self.sync_cost = name, ms end
+end
+
+function Timeline.summary(values, format)
+    local fields = {}
+    for key, value in pairs(values) do fields[#fields + 1] = string.format(format, key, value) end
+    table.sort(fields)
+    return table.concat(fields, ",")
+end
+
+function Timeline:_residual_record(name, start)
+    if not start then return end
+    local now = self:_residual_stamp()
+    if not now then return end
+    local ms = (now - start) * 1000
+    local row = self.row
+    if name == "crew" and self.crew_mode then
+        if self.crew_mode == "full" then
+            row.crew_full, row.crew_full_ms = row.crew_full + 1, row.crew_full_ms + ms
+            self:crew_split("finish", now)
+        else
+            row.crew_limited, row.crew_limited_ms = row.crew_limited + 1, row.crew_limited_ms + ms
+            self:crew_split("limited", now)
+        end
+    end
+    if self.depth > 0 and name:sub(1, 9) == "team_tab_" then
+        self:tab_record(name, ms)
+    elseif name == "runtime" then
+        -- Both samples are outside the timed interval. Net heap decreases
+        -- include other Lua users and cannot identify the cause of a hitch.
+        local after = self.heap_before and self.read_heap()
+        if after then
+            row.samples = row.samples + 1
+            local drop = after < self.heap_before and 1 or 0
+            row.drops = row.drops + drop
+            if ms >= 9.999999 then
+                row.slow_samples = row.slow_samples + 1
+                row.slow_drops = row.slow_drops + drop
+            end
+        end
+        row.frames = row.frames + 1
+        if self.held then row.held = row.held + 1 end
+        row.sum = row.sum + ms
+        if ms >= 9.999999 then
+            row.slow = row.slow + 1
+            row.seconds[self.second] = true
+            if self.limited then row.limited = row.limited + 1 end
+            if self.crew_mode then
+                local key = self.crew_mode == "full" and "slow_crew_full" or "slow_crew_limited"
+                row[key] = row[key] + 1
+                for name, duration in pairs(self.crew_parts) do
+                    row.slow_c[name] = (row.slow_c[name] or 0) + duration
+                end
+            end
+            if self.acquired then row.changes = row.changes + 1 end
+            local groups = kyohud.hud.runtime._h5_groups
+            local has_player = groups and groups.local_p_p ~= nil
+            if self.had_player and not has_player then row.loss = row.loss + 1 end
+            if has_player and not self.had_player then row.gain = row.gain + 1 end
+            row.dominant[self.phase] = (row.dominant[self.phase] or 0) + 1
+            for key, duration in pairs(self.spans) do
+                row.slow_h[key] = (row.slow_h[key] or 0) + duration
+            end
+        end
+        if ms > row.peak then
+            row.peak, row.at = ms, self.elapsed
+            row.hpeak, row.hcost = self.hphase, self.hcost
+            row.phase, row.cost, row.with_tab = self.phase, self.cost, self.held
+        end
+    elseif ms > self.cost then
+        self.phase, self.cost = name, ms
+    end
+end
+
+-- Offsets are game seconds from capture start, not CPU or presentation time.
+local function timeline_seconds(marks, bucket)
+    local list = {}
+    for s = 1, 30 do
+        if marks[s] then list[#list + 1] = (bucket - 1) * 30 + s - 1 end
+    end
+    return table.concat(list, ",")
+end
+
+-- Damage belongs to the preceding combat callback, not RT:update. Bucket
+-- against the last tick; never merge its clock or peak with a runtime sample.
+function Timeline:record_damage(q)
+    local now = self:_residual_stamp()
+    if not now or not q.start then return end
+    local d = self.row.damage
+    local path = q.native and "native" or q.path or "direct"
+    local reason = q.reason or "unknown"
+    if q.slot then reason = reason .. ":" .. q.slot end
+    if q.native then d.refusals[reason] = (d.refusals[reason] or 0) + 1 end
+    local total = (now - q.start) * 1000
+    local guard = ((q.checked or q.native or now) - q.start) * 1000
+    local ammo = q.ammo_end and (q.ammo_end - q.ammo_start) * 1000 or 0
+    local native = q.native and (now - q.native) * 1000 or 0
+    local other = math.max(0, total - guard - ammo - native)
+    d.count, d[path] = d.count + 1, d[path] + 1
+    d.sum, d.parts = d.sum + total, d.parts + q.stock_parts
+    d[path .. "_ms"] = d[path .. "_ms"] + total
+    if total >= 9.999999 then
+        d.slow = d.slow + 1
+        d.guard, d.ammo = d.guard + guard, d.ammo + ammo
+        d.fallback, d.other = d.fallback + native, d.other + other
+    end
+    if total > d.peak then
+        d.peak, d.path, d.reason = total, path, q.native and reason or "none"
+        d.check, d.lookup, d.stock, d.rest = guard, ammo, native, other
+    end
+end
+
+function Timeline:report_damage(i, d)
+    if d.count == 0 then return end
+    local reasons = {}
+    for key, count in pairs(d.refusals) do reasons[#reasons + 1] = key .. "=" .. count end
+    table.sort(reasons)
+    pcall(log, string.format("[KyoHUD][Timeline] damage_bucket=%d damage=%d plain=%d assembly=%d native=%d direct=%d stock_parts=%d refusals=%s" ..
+        " total_ms=%.2f plain_total=%.2f assembly_total=%.2f native_total=%.2f direct_total=%.2f dslow=%d slow_guard=%.2f slow_ammo=%.2f slow_native=%.2f slow_other=%.2f" ..
+        " dpeak=%s:%.2f refusal=%s guard_ms=%.2f ammo_ms=%.2f native_ms=%.2f other_ms=%.2f",
+        i, d.count, d.plain, d.assembly, d.native, d.direct, d.parts, table.concat(reasons, ","),
+        d.sum, d.plain_ms, d.assembly_ms, d.native_ms, d.direct_ms, d.slow, d.guard, d.ammo, d.fallback, d.other,
+        d.path, d.peak, d.reason, d.check, d.lookup, d.stock, d.rest))
+end
+
+function Timeline:finish(rt, reason)
+    rt._timeline = nil
+    if not self.origin then return end
+    for i, row in ipairs(self.buckets) do
+        pcall(log, string.format("[KyoHUD][Timeline] bucket=%d stop=%s frames=%d slow10=%d sum_ms=%.2f runtime_ms=%.2f at=%.3f phase=%s:%.2f gap_ms=%.2f seconds=%s" ..
+            " gap_seconds=%s tab_seconds=%s held=%d peak_tab=%s at_pay=%.2f at_est=%.2f opens=%d open_ms=%.2f calls=%d tab_slow=%d tab=%s:%.2f tab_at=%.3f child=%s:%.2f payout_ms=%.2f xp_ms=%.2f" ..
+            " slow_limited=%d slow_h5_changes=%d slow_player_loss=%d slow_player_gain=%d slow_phases=%s hpeak=%s:%.2f slow_h_ms=%s" ..
+            " crew_full=%d:%.2f crew_limited=%d:%.2f slow_crew_full=%d slow_crew_limited=%d slow_c_ms=%s" ..
+            " sync_ms=%.2f sync_at=%.3f sync_peak=%s:%.2f heap_drop=%d/%d slow_drop=%d/%d" ..
+            " paint_calls=%d paint_ms=%.2f paint_max=%.2f pay_calls=%d pay_hits=%d pay_sum=%.2f",
+            i, reason, row.frames, row.slow, row.sum, row.peak, row.at,
+            row.phase, row.cost, row.gap, timeline_seconds(row.seconds, i),
+            timeline_seconds(row.gap_seconds, i), timeline_seconds(row.tab_seconds, i),
+            row.held, tostring(row.with_tab), row.at_pay, row.at_est,
+            row.opens, row.open, row.calls, row.tab_slow, row.tab, row.tab_ms, row.tab_at,
+            row.child, row.child_ms, row.pay, row.xp,
+            row.limited, row.changes, row.loss, row.gain, self.summary(row.dominant, "%s:%d"), row.hpeak, row.hcost,
+            self.summary(row.slow_h, "%s:%.2f"), row.crew_full, row.crew_full_ms, row.crew_limited, row.crew_limited_ms,
+            row.slow_crew_full, row.slow_crew_limited, self.summary(row.slow_c, "%s:%.2f"),
+            row.sync_ms, row.sync_at, row.sync_phase, row.sync_cost, row.drops, row.samples, row.slow_drops, row.slow_samples,
+            row.paints, row.paint_ms, row.paint_max, row.pay_calls, row.pay_hits, row.pay_sum))
+        self:report_damage(i, row.damage)
+    end
+end
+
+function Timeline:tick(rt, t)
+    if self.invalid or not finite(t) or (self.last and t < self.last) then
+        self:finish(rt, "clock")
+        return
+    end
+    if kyohud.settings.enable_hud_foundation ~= true or not rt:_residual_player_alive() then
+        if self.origin then self:finish(rt, "inactive") end
+        self.warm, self.last = nil, nil
+        return
+    end
+    local last = self.last
+    self.last = t
+    self.warm = self.warm or t
+    if t - self.warm < 5 then return end
+    if not self.origin then
+        self.origin = t
+        last = nil
+    end
+    local elapsed = t - self.origin
+    if elapsed >= 180 or self.count >= 54000 then
+        self:finish(rt, elapsed >= 180 and "elapsed" or "limit")
+        return
+    end
+    self.count, self.elapsed = self.count + 1, elapsed
+    self.row = self.buckets[math.floor(elapsed / 30) + 1]
+    self.second = math.floor(elapsed) % 30 + 1
+    if last then
+        local gap = (t - last) * 1000
+        self.row.gap = math.max(self.row.gap, gap)
+        if gap > 16.7 then self.row.gap_seconds[self.second] = true end
+    end
+    self.held = kyohud.team_tab_hides_cards and kyohud:team_tab_hides_cards() == true or false
+    self.phase, self.cost = "none", 0
+    self.hphase, self.hcost = "none", 0
+    self.crew_mode = nil
+    self.sync_phase, self.sync_cost, self.sync_boundary = "none", 0, nil
+    for name in pairs(self.sync_parts) do self.sync_parts[name] = nil end
+    for name in pairs(self.crew_parts) do self.crew_parts[name] = nil end
+    self.generation, self.limited, self.acquired = rt._h5_generation, false, false
+    self.had_player = rt._h5_groups and rt._h5_groups.local_p_p ~= nil
+    for name in pairs(self.spans) do self.spans[name] = nil end
+    self.heap_before = self.read_heap()
+    return self
+end
+
 function RT:_residual_load()
+    self._timeline = nil
     self._residual_probe = nil
     if type(ModPath) ~= "string" or ModPath == "" then return end
     if type(io) ~= "table" or type(io.open) ~= "function" then return end
@@ -149,6 +459,26 @@ function RT:_residual_load()
             pcall(function() flag:close() end)
             mode = "assault"
         end
+    end
+    if not mode and readable and type(flag) == "string" and flag:match("^%s*timeline%s*$") then
+        local buckets = {}
+        for i = 1, 6 do
+            buckets[i] = {frames=0, sum=0, slow=0, peak=0, at=0, phase="none", cost=0, gap=0, seconds={}, gap_seconds={}, tab_seconds={},
+                crew_full=0, crew_limited=0, crew_full_ms=0, crew_limited_ms=0,
+                pay_calls=0, pay_hits=0, pay_sum=0,
+                paints=0, paint_ms=0, paint_max=0,
+                samples=0, drops=0, slow_samples=0, slow_drops=0,
+                sync_ms=0, sync_at=0, sync_phase="none", sync_cost=0,
+                slow_crew_full=0, slow_crew_limited=0, slow_c={},
+                limited=0, changes=0, loss=0, gain=0, dominant={}, slow_h={}, hpeak="none", hcost=0,
+                damage={count=0, plain=0, assembly=0, native=0, direct=0, parts=0, refusals={},
+                    sum=0, plain_ms=0, assembly_ms=0, native_ms=0, direct_ms=0, slow=0, guard=0,
+                    ammo=0, fallback=0, other=0, path="none", peak=-1, reason="none"},
+                opens=0, open=0, calls=0, tab_slow=0, tab="none", tab_ms=0, tab_at=0,
+                child="none", child_ms=0, pay=0, xp=0, at_pay=0, at_est=0, held=0, with_tab=false}
+        end
+        self._timeline = setmetatable({buckets=buckets, spans={}, crew_parts={}, sync_parts={}, count=0, depth=0, children={}, costs={}, pays={}, estimates={}}, Timeline)
+        return
     end
     self._residual_probe = {
         peak = mode == nil and {} or nil,
@@ -315,6 +645,8 @@ function RT:_residual_load()
             team_tab_loot = {count = 0, sum = 0, max = 0},
             team_tab_xp = {count = 0, sum = 0, max = 0},
             team_tab_footer = {count = 0, sum = 0, max = 0},
+            team_tab_grid_hit = {count = 0, sum = 0, max = 0},
+            team_tab_grid_build = {count = 0, sum = 0, max = 0},
             team_tab_columns = {count = 0, sum = 0, max = 0},
             team_tab_weapon_render = {count = 0, sum = 0, max = 0},
             team_tab_armor_read = {count = 0, sum = 0, max = 0},
@@ -326,6 +658,9 @@ function RT:_residual_load()
             team_tab_payout_hit = {count = 0, sum = 0, max = 0},
             team_tab_payout = {count = 0, sum = 0, max = 0},
             team_tab_bot_read = {count = 0, sum = 0, max = 0},
+            buff_damage_plain = {count = 0, sum = 0, max = 0},
+            buff_damage_assembly = {count = 0, sum = 0, max = 0},
+            buff_damage_fallback = {count = 0, sum = 0, max = 0},
             buff_provider_update = {count = 0, sum = 0, max = 0},
             buff_notify = {count = 0, sum = 0, max = 0},
             objectives_anim = {count = 0, sum = 0, max = 0},
@@ -673,6 +1008,7 @@ local function probe_heap()
     if not ok or not finite(value) or value < 0 then return nil end
     return value
 end
+Timeline.read_heap = probe_heap
 
 function RT:_residual_record(name, start, detail)
     local p = self._residual_probe
@@ -1276,6 +1612,8 @@ function RT:_residual_finish()
             "subtitle_event", "subtitle_layout", "subtitle_place", "team_tab_open", "team_tab_close",
             "team_tab_event", "team_tab_refresh", "team_tab_throttled", "team_tab_roster", "team_tab_loot", "team_tab_xp",
             "team_tab_profile", "team_tab_context", "team_tab_estimate", "team_tab_estimate_hit", "team_tab_bot_read", "team_tab_payout", "team_tab_payout_hit",
+            "buff_damage_plain", "buff_damage_assembly", "buff_damage_fallback",
+            "team_tab_grid_build", "team_tab_grid_hit",
             "team_tab_footer", "team_tab_columns", "team_tab_weapon_render", "team_tab_armor_read", "team_tab_armor_render"}) do
             local phase = ph[name]
             message = message .. string.format("; %s %d %.3f %.3f", name, phase.count, phase.sum * 1000, phase.max * 1000)
@@ -2092,6 +2430,7 @@ function RT:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
+    if self._timeline then self._timeline:finish(self, "destroy") end
     if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
     self:_coordinate_mission("destroy", manager)
     self:_coordinate_objectives("destroy", manager)
@@ -2121,10 +2460,9 @@ function RT:update(manager, t, dt)
             self:_frame_qpc_row_begin(t)
         end
     end
+    local timer = self._timeline and self._timeline:tick(self, t) or self
     local runtime_start
-    if probe then
-        runtime_start = self:_residual_stamp()
-    end
+    if probe or timer ~= self then runtime_start = timer:_residual_stamp() end
     -- quality split approved 2026-11-10: a module whose update does not run on
     -- this frame must never retain the previous frame's ran/verified state.
     local P = kyohud.hud.player
@@ -2136,20 +2474,20 @@ function RT:update(manager, t, dt)
     if E then E._update_ran_now = false; E._verify_ok_now = false; E._kingpin_source_cache = nil end
     if C then C._update_ran_now = false; C._verify_ok_now = false end
     if not t then
-        self:_residual_record("runtime", runtime_start)
+        timer:_residual_record("runtime", runtime_start)
         return
     end
 
     if kyohud.settings.enable_hud_foundation == true then
-        local phase_start = self:_residual_stamp()
+        local phase_start = timer:_residual_stamp()
         self:_coordinate_alerts("update", t, dt)
-        self:_residual_record("alerts", phase_start)
-        phase_start = self:_residual_stamp()
+        timer:_residual_record("alerts", phase_start)
+        phase_start = timer:_residual_stamp()
         self:_coordinate_assault("update", t, dt)
-        self:_residual_record("assault", phase_start)
+        timer:_residual_record("assault", phase_start)
         -- Inclusive classifications of the existing bounded update, not
         -- additive timers. Only scalar history; no retained engine handles.
-        if phase_start then
+        if phase_start and probe then
             local assault = kyohud.hud.assault
             local wave = assault and assault._wave
             local vip = assault and assault._vip ~= nil or false
@@ -2157,56 +2495,65 @@ function RT:update(manager, t, dt)
             local percent = vip and assault._vip.percent or nil
             local active = assault and assault._state and assault._state.active
             local shown = assault and assault._native_acquired
-            if wave then self:_residual_record("assault_wave", phase_start) end
-            if vip then self:_residual_record("assault_vip", phase_start) end
+            if wave then timer:_residual_record("assault_wave", phase_start) end
+            if vip then timer:_residual_record("assault_vip", phase_start) end
             if wave or vip or probe.wave_number or probe.vip then
                 if probe.wave_number ~= number or probe.vip ~= vip or probe.wave_active ~= active
                     or probe.variant_shown ~= shown or probe.vip_percent ~= percent then
-                    self:_residual_record("assault_variant_transition", phase_start)
+                    timer:_residual_record("assault_variant_transition", phase_start)
                 elseif assault and assault._last_counter_time ~= t then
-                    self:_residual_record("assault_variant_throttled", phase_start)
+                    timer:_residual_record("assault_variant_throttled", phase_start)
                 end
             end
             probe.vip_percent = percent
             probe.wave_number, probe.vip, probe.wave_active, probe.variant_shown = number, vip, active, shown
         end
-        phase_start = self:_residual_stamp()
+        phase_start = timer:_residual_stamp()
         if self._stoic_trace_enabled == true then
             pcall(self._maniac_diag_poll, self, false)
             if self:_maniac_diag_live() then self._maniac_diag_phase = "player_render" end
         end
         self:_coordinate_player("update", t, dt)
         self._maniac_diag_phase = nil
-        self:_residual_record("player", phase_start)
-        phase_start = self:_residual_stamp()
+        timer:_residual_record("player", phase_start)
+        phase_start = timer:_residual_stamp()
         self:_coordinate_weapons("update", t, dt)
-        self:_residual_record("weapons", phase_start)
-        phase_start = self:_residual_stamp()
+        timer:_residual_record("weapons", phase_start)
+        phase_start = timer:_residual_stamp()
         self:_coordinate_equipment("update", t, dt)
-        self:_residual_record("equipment", phase_start)
-        phase_start = self:_residual_stamp()
-        local crew_receipt = self:_coordinate_crew("update", t, dt)
-        self:_residual_record("crew", phase_start)
-        phase_start = self:_residual_stamp()
-        self:_sync_local_backdrop(t, crew_receipt)
+        timer:_residual_record("equipment", phase_start)
+        phase_start = timer:_residual_stamp()
+        local timeline = timer ~= self and timer or nil
+        if timeline then timeline.boundary = phase_start end
+        local crew_receipt = self:_coordinate_crew("update", t, dt, timeline)
+        timer:_residual_record("crew", phase_start)
+        phase_start = timer:_residual_stamp()
+        if timeline then timeline.boundary = phase_start end
+        self:_sync_local_backdrop(t, crew_receipt, timeline)
+        if timeline then timeline:split("backdrop") end
         if C and C._progress_routes then C:check_progress(t) end
         pcall(self._kingpin_transition, self, "runtime_state")
-        self:_residual_record("harmony", phase_start)
+        if timeline then
+            timeline:split("progress")
+            timeline.limited = P and P._mounted and not P._update_ran_now
+            timeline.acquired = timeline.generation ~= self._h5_generation
+        end
+        timer:_residual_record("harmony", phase_start)
     end
 
     if kyohud.settings.enable_hud_foundation == true and kyohud.settings.enable_objectives == true then
         local objectives = kyohud.hud.objectives
         if objectives and type(objectives.animate) == "function" and objectives._mounted then
-            local phase_start = self:_residual_stamp()
+            local phase_start = timer:_residual_stamp()
             objectives:animate(t, dt)
-            self:_residual_record("objectives_anim", phase_start)
+            timer:_residual_record("objectives_anim", phase_start)
         end
     end
 
-    local recovery_start = self:_residual_stamp()
+    local recovery_start = timer:_residual_stamp()
     if self._last_recovery_time ~= nil and t >= self._last_recovery_time and (t - self._last_recovery_time) < RECOVERY_INTERVAL then
-        self:_residual_record("recovery", recovery_start)
-        self:_residual_record("runtime", runtime_start)
+        timer:_residual_record("recovery", recovery_start)
+        timer:_residual_record("runtime", runtime_start)
         return
     end
 
@@ -2216,8 +2563,8 @@ function RT:update(manager, t, dt)
     if kyohud.settings.enable_hud_foundation ~= true then
         self:_retry_pending_h5_releases()
         self:unmount()
-        self:_residual_record("recovery", recovery_start)
-        self:_residual_record("runtime", runtime_start)
+        timer:_residual_record("recovery", recovery_start)
+        timer:_residual_record("runtime", runtime_start)
         return
     end
 
@@ -2228,18 +2575,18 @@ function RT:update(manager, t, dt)
         self:_do_refresh()
     else
         if mgr and not self._manager then self._manager = mgr end
-        local mount_start = detail and self:_residual_stamp()
+        local mount_start = detail and timer:_residual_stamp()
         self:mount(mgr)
-        if mount_start then self:_residual_record("recovery_mount", mount_start) end
+        if mount_start then timer:_residual_record("recovery_mount", mount_start) end
     end
-    local start = detail and self:_residual_stamp()
+    local start = detail and timer:_residual_stamp()
     self:_coordinate_mission("update", t, dt)
-    if start then self:_residual_record("recovery_mission", start) end
-    start = detail and self:_residual_stamp()
+    if start then timer:_residual_record("recovery_mission", start) end
+    start = detail and timer:_residual_stamp()
     self:_coordinate_objectives("update", t, dt)
-    if start then self:_residual_record("recovery_objectives", start) end
-    self:_residual_record("recovery", recovery_start)
-    self:_residual_record("runtime", runtime_start)
+    if start then timer:_residual_record("recovery_objectives", start) end
+    timer:_residual_record("recovery", recovery_start)
+    timer:_residual_record("runtime", runtime_start)
 end
 
 -- quality split approved 2026-11-10: throttled frames read the live root
@@ -3643,8 +3990,8 @@ local function converted_armor_current(P, actors, entry_panel)
         and P._render_verified == true and P:verify_perk("vitals")
 end
 
-local function h5_collect_player_targets(entry_panel, P)
-    local targets = {}
+local function h5_collect_player_targets(entry_panel, P, scratch)
+    local targets = scratch or {}
     if not entry_panel or not panel_alive(entry_panel) then return targets end
     -- Only called for the certified, effectively visible local player. Its
     -- layout deliberately omits the name. Keep the existing reversible H5
@@ -3828,8 +4175,8 @@ function RT:_on_weapon_mode_write(entry, before)
     if start then self:_residual_record("weapon_mode_hook", start) end
 end
 
-local function h5_collect_equipment_targets(entry_panel, E)
-    local targets = {}
+local function h5_collect_equipment_targets(entry_panel, E, scratch)
+    local targets = scratch or {}
     if not entry_panel or not panel_alive(entry_panel) then return targets end
     local player = h5_child_verified(entry_panel, "player")
     if not player then return targets end
@@ -4032,8 +4379,8 @@ local function h5_append_crew_targets(targets, parent, names)
     end
 end
 
-local function h5_collect_crew_targets(entry_panel, current, shown)
-    local targets = {}
+local function h5_collect_crew_targets(entry_panel, current, shown, scratch)
+    local targets = scratch or {}
     if current.name and shown.name then h5_append_crew_targets(targets, entry_panel, H5_PLAYER_ID_LEAVES) end
     local health = current.health and shown.health
     local armor = current.armor and shown.armor
@@ -4982,6 +5329,15 @@ function RT:_sync_damage_feedback(p_ok, p_vis, mgr, entry, handled_keys)
     handled_keys[H5_DAMAGE_GROUP] = true
 end
 
+do
+-- Keep the cursor local to the caller, including across nested engine reads.
+-- A closure capturing the buffer, cursor and sentinel would allocate every pass.
+local function push(sig, n, nil_token, value)
+    if value == nil then value = nil_token end
+    sig[n + 1] = value
+    return n + 1
+end
+
 -- Crew coverage memo key. Rebuilt from fresh live fields on every update: the
 -- roster entries, the actor registry generations and the publication records
 -- that write_crew_native_coverage consumes. Equal signatures mean the cached
@@ -5014,30 +5370,25 @@ function RT:_h5_crew_coverage_signature()
         sig = alt and sig_b or sig_a
     end
     local n = 0
-    local function push(value)
-        if value == nil then value = nil_token end
-        n = n + 1
-        sig[n] = value
-    end
     local ACT = kyohud.hud.actors
     local C = kyohud.hud.crew
-    push(ACT)
-    push(C)
-    push(self._manager)
+    n = push(sig, n, nil_token, ACT)
+    n = push(sig, n, nil_token, C)
+    n = push(sig, n, nil_token, self._manager)
     if not ACT then
         local tail = #sig
         for i = n + 1, tail do sig[i] = nil end
         return sig
     end
-    push(ACT._crew_source_session)
-    push(ACT._crew_source_criminals)
-    push(ACT._crew_source_mgr)
+    n = push(sig, n, nil_token, ACT._crew_source_session)
+    n = push(sig, n, nil_token, ACT._crew_source_criminals)
+    n = push(sig, n, nil_token, ACT._crew_source_mgr)
     local net = managers and managers.network or nil
     local session_ok, live_session = safe_call(net, "session")
     if session_ok ~= CALL_OK then live_session = nil end
-    push(live_session)
-    push(managers and managers.criminals)
-    push(managers and managers.hud)
+    n = push(sig, n, nil_token, live_session)
+    n = push(sig, n, nil_token, managers and managers.criminals)
+    n = push(sig, n, nil_token, managers and managers.hud)
     local entries = ACT._crew_entries
     local reg = ACT._store
     local player_mgr = managers and managers.player or nil
@@ -5048,99 +5399,99 @@ function RT:_h5_crew_coverage_signature()
     -- Wholesale replacement of the live sources consumed by
     -- crew_publication_current must change this key even when the per-peer
     -- records are kept: the player manager itself and the four live registry
-    -- tables it exposes. push() maps nil to the shared nil token.
-    push(player_mgr)
-    push(pm_global)
-    push(pm_global and pm_global.synced_deployables)
-    push(pm_global and pm_global.synced_cable_ties)
-    push(pm_global and pm_global.synced_grenades)
-    push(pm_global and pm_global.synced_ammo_info)
+    -- tables it exposes. The writer maps nil to the shared nil token.
+    n = push(sig, n, nil_token, player_mgr)
+    n = push(sig, n, nil_token, pm_global)
+    n = push(sig, n, nil_token, pm_global and pm_global.synced_deployables)
+    n = push(sig, n, nil_token, pm_global and pm_global.synced_cable_ties)
+    n = push(sig, n, nil_token, pm_global and pm_global.synced_grenades)
+    n = push(sig, n, nil_token, pm_global and pm_global.synced_ammo_info)
     for pos = 1, 3 do
         local live = entries and entries[pos]
         if not live then
-            push(false)
+            n = push(sig, n, nil_token, false)
         else
-            push(true)
-            push(live.occupant_token)
-            push(live.slot)
-            push(live.peer_id)
-            push(live.ai == true)
-            push(live.name ~= nil)
-            push(live.position)
-            push(live._identity_key)
-            push(live.phase)
-            push(live.health and live.health.valid == true)
-            push(live.bleedout and live.bleedout.valid == true)
+            n = push(sig, n, nil_token, true)
+            n = push(sig, n, nil_token, live.occupant_token)
+            n = push(sig, n, nil_token, live.slot)
+            n = push(sig, n, nil_token, live.peer_id)
+            n = push(sig, n, nil_token, live.ai == true)
+            n = push(sig, n, nil_token, live.name ~= nil)
+            n = push(sig, n, nil_token, live.position)
+            n = push(sig, n, nil_token, live._identity_key)
+            n = push(sig, n, nil_token, live.phase)
+            n = push(sig, n, nil_token, live.health and live.health.valid == true)
+            n = push(sig, n, nil_token, live.bleedout and live.bleedout.valid == true)
             local w = live.weapon
-            push(w and w.selection_index)
-            push(w and w.unit_id)
+            n = push(sig, n, nil_token, w and w.selection_index)
+            n = push(sig, n, nil_token, w and w.unit_id)
             local ammo = w and w.ammo
-            push(ammo and ammo.current_clip)
-            push(ammo and ammo.total_raw)
-            push(ammo and ammo.reserve)
+            n = push(sig, n, nil_token, ammo and ammo.current_clip)
+            n = push(sig, n, nil_token, ammo and ammo.total_raw)
+            n = push(sig, n, nil_token, ammo and ammo.reserve)
             local slots = live.ammo_slots
             for si = 1, 2 do
                 local sa = slots and slots[si]
-                push(sa and sa.current_clip)
-                push(sa and sa.total_raw)
-                push(sa and sa.reserve)
+                n = push(sig, n, nil_token, sa and sa.current_clip)
+                n = push(sig, n, nil_token, sa and sa.total_raw)
+                n = push(sig, n, nil_token, sa and sa.reserve)
             end
             local eq = live.equipment
             local dep = eq and eq.deployable
-            push(dep and dep.id)
-            push(dep and dep.amount)
+            n = push(sig, n, nil_token, dep and dep.id)
+            n = push(sig, n, nil_token, dep and dep.amount)
             local ties = eq and eq.cable_ties
-            push(ties and ties.amount)
+            n = push(sig, n, nil_token, ties and ties.amount)
             local proj = eq and eq.projectile
-            push(proj and proj.id)
-            push(proj and proj.amount)
-            push(proj and proj.kind)
+            n = push(sig, n, nil_token, proj and proj.id)
+            n = push(sig, n, nil_token, proj and proj.amount)
+            n = push(sig, n, nil_token, proj and proj.kind)
             local r = reg and reg[live.slot]
             if r then
-                push(r.generation)
-                push(r.peer_id)
-                push(r.ai == true)
-                push(r.health and r.health.valid == true)
-                push(r.health and r.health.provenance)
-                push(r.armor and r.armor.valid == true)
-                push(r.armor and r.armor.provenance)
-                push(r.downs)
-                push(r.condition_icon)
+                n = push(sig, n, nil_token, r.generation)
+                n = push(sig, n, nil_token, r.peer_id)
+                n = push(sig, n, nil_token, r.ai == true)
+                n = push(sig, n, nil_token, r.health and r.health.valid == true)
+                n = push(sig, n, nil_token, r.health and r.health.provenance)
+                n = push(sig, n, nil_token, r.armor and r.armor.valid == true)
+                n = push(sig, n, nil_token, r.armor and r.armor.provenance)
+                n = push(sig, n, nil_token, r.downs)
+                n = push(sig, n, nil_token, r.condition_icon)
             else
-                for _ = 1, 9 do push(false) end
+                for _ = 1, 9 do n = push(sig, n, nil_token, false) end
             end
             if live.ai ~= true and type(live.peer_id) == "number" then
                 local peer_id = live.peer_id
                 local peer_ok, live_peer = safe_call(live_session, "peer", peer_id)
                 if peer_ok ~= CALL_OK then live_peer = nil end
-                push(live_peer)
+                n = push(sig, n, nil_token, live_peer)
                 local published = ACT._pm_published
                 for _, channel in ipairs(H5_CREW_PUBLICATIONS) do
                     local rec = published and published[channel] and published[channel][peer_id]
-                    push(rec and rec.record)
-                    push(rec and rec.registry_source)
-                    push(rec and rec.session)
-                    push(rec and rec.pm)
-                    push(rec and rec.peer_obj)
+                    n = push(sig, n, nil_token, rec and rec.record)
+                    n = push(sig, n, nil_token, rec and rec.registry_source)
+                    n = push(sig, n, nil_token, rec and rec.session)
+                    n = push(sig, n, nil_token, rec and rec.pm)
+                    n = push(sig, n, nil_token, rec and rec.peer_obj)
                 end
                 for si = 1, 2 do
                     local rec = published and published.ammo
                         and published.ammo[peer_id * 1000 + si]
-                    push(rec and rec.record)
-                    push(rec and rec.registry_source)
-                    push(rec and rec.session)
-                    push(rec and rec.pm)
-                    push(rec and rec.peer_obj)
+                    n = push(sig, n, nil_token, rec and rec.record)
+                    n = push(sig, n, nil_token, rec and rec.registry_source)
+                    n = push(sig, n, nil_token, rec and rec.session)
+                    n = push(sig, n, nil_token, rec and rec.pm)
+                    n = push(sig, n, nil_token, rec and rec.peer_obj)
                 end
                 if pm_global then
-                    push(pm_global.synced_deployables and pm_global.synced_deployables[peer_id])
-                    push(pm_global.synced_cable_ties and pm_global.synced_cable_ties[peer_id])
-                    push(pm_global.synced_grenades and pm_global.synced_grenades[peer_id])
+                    n = push(sig, n, nil_token, pm_global.synced_deployables and pm_global.synced_deployables[peer_id])
+                    n = push(sig, n, nil_token, pm_global.synced_cable_ties and pm_global.synced_cable_ties[peer_id])
+                    n = push(sig, n, nil_token, pm_global.synced_grenades and pm_global.synced_grenades[peer_id])
                     local ammo_info = pm_global.synced_ammo_info and pm_global.synced_ammo_info[peer_id]
-                    push(ammo_info and ammo_info[1])
-                    push(ammo_info and ammo_info[2])
+                    n = push(sig, n, nil_token, ammo_info and ammo_info[1])
+                    n = push(sig, n, nil_token, ammo_info and ammo_info[2])
                 else
-                    for _ = 1, 5 do push(false) end
+                    for _ = 1, 5 do n = push(sig, n, nil_token, false) end
                 end
             end
         end
@@ -5148,6 +5499,7 @@ function RT:_h5_crew_coverage_signature()
     local tail = #sig
     for i = n + 1, tail do sig[i] = nil end
     return sig
+end
 end
 
 local function h5_yield_crew_state(card)
@@ -5241,7 +5593,19 @@ end
 
 local h5_root_exposed = root_exposed
 
-function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
+do
+-- Only reclaim a discarded candidate, never the array owned by a lease
+-- (including a pending release). A wrapped collector may retain its input.
+local function recycle_targets(rt, key, targets)
+    local held = rt._h5_groups and rt._h5_groups[key]
+    if not held or held.targets == targets or rt._h5_acquire_group ~= rt._residual_h5_acquire_wrapper then
+        return nil
+    end
+    for i = #targets, 1, -1 do targets[i] = nil end
+    return targets
+end
+
+function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt, timeline)
     local probe = self._residual_probe
     local sub = probe and not probe.done and probe.active
         and type(self._residual_stamp) == "function"
@@ -5401,6 +5765,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         return certifications
     end
     if section then self:_residual_record("h5_proof", section) end
+    if timeline then timeline:split("h5_proof") end
 
     section = detail and self:_residual_stamp() or nil
     local player_slot = h5_player_slot()
@@ -5408,6 +5773,8 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     -- Scratch carries no target, source or certification into the next pass.
     local handled_keys = self._h5_handled_scratch or {}
     self._h5_handled_scratch = nil
+    local scratch = self._h5_target_scratch
+    self._h5_target_scratch = nil
     local local_entry = teammate_panels[player_slot]
     local conflict = self._local_radial_conflict
     if conflict and p_ok then
@@ -5434,7 +5801,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                 local source
                 if p_ok and p_vis then
                     local s0 = sub and self:_residual_stamp() or nil
-                    local p_targets = h5_collect_player_targets(entry_panel, P)
+                    local p_targets = h5_collect_player_targets(entry_panel, P, scratch)
                     if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_player_targets") end
                     if #p_targets > 0 then
                         source = {
@@ -5444,6 +5811,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                             local_radial_writer = entry._main_player == true and entry._id == player_slot,
                         }
                         self:_h5_acquire_group("local_p_p", p_targets, source)
+                        scratch = recycle_targets(self, "local_p_p", p_targets)
                     else
                         self:_h5_release_group("local_p_p")
                     end
@@ -5453,12 +5821,13 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                 handled_keys["local_p_p"] = true
                 if w_ok and w_vis then
                     local s0 = sub and self:_residual_stamp() or nil
-                    local w_targets, tabs = {}, {}
+                    local w_targets, tabs = scratch or {}, {}
                     local modes = h5_collect_weapon_targets(entry, W, w_targets, tabs)
                     if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_weapon_targets") end
                     source = h5_local_source(source, entry_panel, mgr, self._generation)
                     if #w_targets > 0 then
                         self:_h5_acquire_group("local_p_w", w_targets, source)
+                        scratch = recycle_targets(self, "local_p_w", w_targets)
                     else
                         self:_h5_release_group("local_p_w")
                     end
@@ -5481,7 +5850,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                 handled_keys["local_p_w"] = true
                 if e_ok and e_vis then
                     local s0 = sub and self:_residual_stamp() or nil
-                    local e_targets = h5_collect_equipment_targets(entry_panel, E)
+                    local e_targets = h5_collect_equipment_targets(entry_panel, E, scratch)
                     if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_equipment_targets") end
                     if s0 and E._depleted_record then
                         self:_residual_record(E._update_ran_now and "deployable_zero_present" or "deployable_zero_throttled", s0)
@@ -5489,6 +5858,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                     if #e_targets > 0 then
                         source = h5_local_source(source, entry_panel, mgr, self._generation)
                         self:_h5_acquire_group("local_p_e", e_targets, source)
+                        scratch = recycle_targets(self, "local_p_e", e_targets)
                     else
                         self:_h5_release_group("local_p_e")
                     end
@@ -5643,6 +6013,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         self:_h5_release_group(H5_FLASH_GROUP)
     end
     if section then self:_residual_record("h5_local", section) end
+    if timeline then timeline:split("h5_local") end
 
     section = detail and self:_residual_stamp() or nil
     if c_ok and c_vis and ACT and type(ACT.write_crew_native_coverage) == "function" then
@@ -5681,6 +6052,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
             end
         end
         if s0 then self:_residual_record("harmony_duplicates_sig", s0) end
+        if timeline then timeline:split("h5_sig") end
         if type(rows) == "table" then
             -- At most two earlier slots can precede this position.
             local first_slot, second_slot
@@ -5710,7 +6082,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                     handled_keys[key] = true
                                     if s0 then self:_residual_record("harmony_duplicates_validate", s0) end
                                     local s0 = sub and self:_residual_stamp() or nil
-                                    local targets = h5_collect_crew_targets(entry_panel, current, shown)
+                                    local targets = h5_collect_crew_targets(entry_panel, current, shown, scratch)
                                     local state_icon
                                     if not current.ai and (card._transient or (C._recharges and C._recharges[pos])) then
                                         state_icon = self:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled_keys)
@@ -5721,6 +6093,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
                                         self:_h5_acquire_group(key, targets, {
                                             entry_panel = entry_panel, manager = mgr, root_gen = self._generation,
                                         })
+                                        scratch = recycle_targets(self, key, targets)
                                     else
                                         self:_h5_release_group(key)
                                     end
@@ -5754,6 +6127,7 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
         h5_yield_unmatched_states(C)
     end
     if section then self:_residual_record("h5_crew", section) end
+    if timeline then timeline:split("h5_crew") end
 
 
     if self._h5_groups and self._h5_groups[H5_HACKER_ACTIVE_GROUP] then
@@ -5819,7 +6193,9 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
     end
     for key in pairs(handled_keys) do handled_keys[key] = nil end
     self._h5_handled_scratch = handled_keys
+    self._h5_target_scratch = scratch
     return certifications
+end
 end
 
 function RT:_retry_pending_h5_releases()
@@ -5858,6 +6234,7 @@ function RT:_retry_pending_h5_releases()
 end
 
 function RT:_release_all_h5()
+    self._h5_target_scratch = nil
     self._h5_handled_scratch = nil
     h5_child_index_reset()
     damage_feedback_hide_owned()
@@ -9182,6 +9559,7 @@ local function crew_percent(ratio)
 end
 
 function RT:_release_crew_perkdeck(slot)
+    if slot == nil then self._crew_deck_scratch = nil end
     local decks = self._crew_perkdeck
     if not decks then return end
     if slot ~= nil then
@@ -9207,7 +9585,7 @@ end
 -- H5 group. The priority guard is unchanged: it still inspects the same leaves,
 -- but a certified alpha-0 lease makes them non-blocking exactly like the local
 -- delayed/reserve/COPR groups. Any proof failure releases and fails closed.
-function RT:_sync_crew_perkdeck(mgr, t, incoming)
+function RT:_sync_crew_perkdeck(mgr, t, incoming, timeline)
     if t ~= nil and self._crew_deck_last_t == t then return end
     if t ~= nil then self._crew_deck_last_t = t end
     local C = kyohud.hud.crew
@@ -9228,7 +9606,11 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
     local ACT = kyohud.hud.actors
     local probe = self._residual_probe
     local timed = probe and probe.active and not probe.done
-    local claimed = nil
+    -- Detach before any more callbacks. Nested events get their own empty
+    -- workspace; published bindings, data and leaf arrays are never recycled.
+    local scratch = self._crew_deck_scratch
+    self._crew_deck_scratch = nil
+    local claimed = scratch and scratch.claimed
     for pos = 1, CREW_DECK_MAX do
         local card = C._cards and C._cards[pos]
         -- A native HUD slot is not a card index. Resolve the slot of the exact
@@ -9257,7 +9639,10 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
         -- subsystems and is never treated as a remote crew slot.
         if slot == h5_player_slot() then card_ready = false end
         if card_ready then
-            claimed = claimed or {}
+            if not scratch then
+                scratch = {claimed = {}, seen = {}, source = {}}
+                claimed = scratch.claimed
+            end
             claimed[slot] = true
         end
         if not card_ready then
@@ -9277,8 +9662,6 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 end
             end
             local data = {active = false}
-            local leaves = {}
-            local seen = {}
             -- Only a positively identified remote human is replaced. Unknown
             -- occupancy (nil AI flag) and bots keep the native leaf untouched,
             -- so the existing fail-closed guard behavior is preserved.
@@ -9289,6 +9672,8 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 card:set_perkdeck(data)
                 pcall(card._render_perkdeck, card)
             else
+                if timeline then timeline:sync_split("prepare") end
+                local leaves, seen = {}, scratch.seen
                 local collect_start = timed and self:_residual_stamp() or nil
                 -- Shared ability animation: the panel's default colour is not progress.
                 local ability = h5_child_verified(radial, "radial_ability")
@@ -9451,6 +9836,7 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                     data.damage = {active = true, alpha = damage_alpha}
                 end
 
+                for leaf in pairs(seen) do seen[leaf] = nil end
                 if collect_start then
                     local phase = t == nil and "crew_deck_collect_event"
                         or (C._update_ran_now == true and "crew_deck_collect_present" or "crew_deck_collect_throttled")
@@ -9458,7 +9844,9 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 end
                 card:set_perkdeck(data)
                 local start = timed and self:_residual_stamp() or nil
+                if timeline then timeline:sync_split("collect") end
                 local certified = kyohud.hud.crew_card._render_and_verify_deck(card)
+                if timeline then timeline:sync_split("render") end
                 if start then
                     local phase = t == nil and "crew_deck_event"
                         or (C._update_ran_now == true and "crew_deck_present" or "crew_deck_throttled")
@@ -9467,11 +9855,15 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
 
                 local acquired = false
                 if certified and #leaves > 0 then
-                    self:_h5_acquire_group(group_key, leaves, {
-                        entry_panel = entry_panel,
-                        manager = mgr,
-                        root_gen = self._generation,
-                    })
+                    -- Only our own acquisition copies these three fields. A
+                    -- wrapper may retain the source, so give it a private one.
+                    local source = self._h5_acquire_group == self._residual_h5_acquire_wrapper
+                        and scratch.source or {}
+                    source.entry_panel, source.manager, source.root_gen = entry_panel, mgr, self._generation
+                    self:_h5_acquire_group(group_key, leaves, source)
+                    if source == scratch.source then
+                        source.entry_panel, source.manager, source.root_gen = nil, nil, nil
+                    end
                     local state = self._h5_groups and self._h5_groups[group_key]
                     acquired = state ~= nil and state._release_pending ~= true
                         and state.property == "alpha"
@@ -9514,6 +9906,7 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 else
                     if self._crew_perkdeck then self._crew_perkdeck[slot] = nil end
                 end
+                if timeline then timeline:sync_split("lease") end
             end
         end
     end
@@ -9527,9 +9920,13 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
             end
         end
     end
+    if claimed then
+        for slot in pairs(claimed) do claimed[slot] = nil end
+        self._crew_deck_scratch = scratch
+    end
 end
 
-function RT:_sync_local_backdrop(t, crew_receipt)
+function RT:_sync_local_backdrop(t, crew_receipt, timeline)
     local diag_previous_phase = self._maniac_diag_phase
     if self._stoic_trace_enabled == true then
         pcall(self._maniac_diag_poll, self, true)
@@ -9560,9 +9957,12 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     self:_sync_hacker_active()
     if timed then self:_residual_record(active_phase, hacker_start) end
     section = detail and self:_residual_stamp() or nil
-    self:_sync_crew_perkdeck(self._manager, t)
+    if timeline then timeline:split("local_sync") end
+    self:_sync_crew_perkdeck(self._manager, t, nil, timeline)
     if section then self:_residual_record("harmony_crew_sync", section) end
+    if timeline then timeline:split("crew_sync") end
     self:_apply_native_priority(t)
+    if timeline then timeline:split("priority") end
     if self:_maniac_diag_live() then self._maniac_diag_phase = "post_priority" end
     section = detail and self:_residual_stamp() or nil
     self:_delayed_replacement_post_priority(t)
@@ -9578,7 +9978,9 @@ function RT:_sync_local_backdrop(t, crew_receipt)
     -- Only a real timed update pass may reuse the coordination memo. Direct or
     -- event-driven coordination invocations keep the full fresh certification.
     self._h5_coord_cache_pass = t ~= nil
-    local certifications = self:_coordinate_h5_native_duplicates(crew_receipt)
+    if timeline then timeline:split("post") end
+    local certifications = self:_coordinate_h5_native_duplicates(crew_receipt, timeline)
+    if timeline then timeline:split("h5_tail") end
     self._h5_coord_cache_pass = false
     self._maniac_diag_phase = diag_previous_phase
     local backdrop_start = timed and self:_residual_stamp() or nil
@@ -9994,12 +10396,12 @@ function RT:_copr_replacement_post_priority(t)
     self:_residual_record("copr", start)
 end
 
-function RT:_coordinate_h5_native_duplicates(crew_receipt)
+function RT:_coordinate_h5_native_duplicates(crew_receipt, timeline)
     local probe = self._residual_probe
     if not probe or probe.done or not probe.active
         or type(self._residual_stamp) ~= "function"
         or type(self._residual_record) ~= "function" then
-        return self:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)
+        return self:_coordinate_h5_native_duplicates_unprofiled(crew_receipt, timeline)
     end
     local start = self:_residual_stamp()
     local certifications = self:_coordinate_h5_native_duplicates_unprofiled(crew_receipt)

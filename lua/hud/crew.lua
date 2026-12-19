@@ -1036,7 +1036,7 @@ function C:on_heist_start(manager)
     self._last_present_time = nil
 end
 
-function C:update(manager, t, dt)
+function C:update(manager, t, dt, timeline)
     -- quality split approved 2026-11-10
     self._update_ran_now = false
     self._verify_ok_now = false
@@ -1065,8 +1065,10 @@ function C:update(manager, t, dt)
     local poll = self._last_poll_time == nil or t < self._last_poll_time or (t - self._last_poll_time) >= CREW_POLL_INTERVAL
     -- Poll frames must never be consumed by the presentation throttle, else conflict stays stale.
     if not poll and self._last_present_time ~= nil and t >= self._last_present_time and (t - self._last_present_time) < PRESENT_INTERVAL then
+        if timeline then timeline.crew_mode = "limited" end
         return
     end
+    if timeline then timeline.crew_mode = "full" end
     local rt = kyohud.hud.runtime
     local probing = rt and rt._residual_probe
     if actors and (poll or (mgr ~= nil and actors._crew_human_add_manager == mgr)) and type(actors.refresh_crew) == "function" then
@@ -1097,10 +1099,13 @@ function C:update(manager, t, dt)
         if aok ~= CALL_OK or alpha_now ~= 1 then
             safe_call(self._root, "set_alpha", 1)
         end
+        if timeline then timeline:crew_split("prepare") end
         if rt and type(rt._sync_crew_perkdeck) == "function" then
             rt:_sync_crew_perkdeck(mgr, t, snap)
         end
+        if timeline then timeline:crew_split("deck") end
         self:_present_cards(snap, t)
+        if timeline then timeline:crew_split("paint") end
     end
     if poll then
         local start = probing and probing.mode == nil and rt:_residual_stamp()

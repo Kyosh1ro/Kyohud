@@ -703,6 +703,8 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- Private receivers for the read-only stat query. Never patch a game object
     -- or retain its blueprint, parts, state or multiplier between refreshes.
     local factory_view, market_view = {}, {}
+    -- Only bound during the protected private query; nested reads restore it.
+    local damage_trace
 
     function factory_view:_part_data(id, model, overrides)
         local catalog = tweak_data.weapon.factory
@@ -713,12 +715,50 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 and not (spec.override and spec.override[id]) and not (overrides and overrides[id]) then
             return part
         end
+        if damage_trace then damage_trace.stock_parts = damage_trace.stock_parts + 1 end
         return managers.weapon_factory:_part_data(id, model, overrides)
     end
 
+    -- The stock assembler preserves the input order when no part can add,
+    -- override or exclude another. In that case the last ammo entry wins.
+    -- Inspect the live parts every time; never keep a blueprint or its stats.
+    local plain_ammo_reader
+    local function plain_ammo(model, blueprint)
+        local catalog = tweak_data.weapon.factory
+        local spec, parts = catalog[model], catalog.parts
+        if not spec or getmetatable(spec) or getmetatable(parts) then return false end
+        local stats
+        for _, id in ipairs(blueprint) do
+            local part = parts[id]
+            if (spec.adds and spec.adds[id]) or (spec.override and spec.override[id])
+                    or type(part) ~= "table" or getmetatable(part) or part.override or part.adds or part.adds_type
+                    or part.depends_on or part.forbids then return false end
+            if part.type == "ammo" then stats = part.custom_stats end
+        end
+        return true, stats
+    end
+
+    local function damage_stamp()
+        local rt = KH.hud and KH.hud.runtime
+        local probe = rt and rt._residual_probe
+        if probe and probe.active and not probe.done and not probe.mode then
+            return rt, rt:_residual_stamp()
+        end
+    end
+
     function market_view:ignore_damage_upgrades(name, blueprint)
+        local rt, start = damage_stamp()
+        local trace = damage_trace
+        if trace then trace.ammo_start = trace.timer:_residual_stamp() end
         local model = managers.weapon_factory:get_factory_id_by_weapon_id(name)
-        local stats = factory_view:get_ammo_data_from_weapon(model, blueprint)
+        local simple, stats
+        if plain_ammo_reader then simple, stats = plain_ammo(model, blueprint) end
+        if not simple then stats = factory_view:get_ammo_data_from_weapon(model, blueprint) end
+        if trace then
+            trace.path = simple and "plain" or "assembly"
+            trace.ammo_end = trace.timer:_residual_stamp()
+        end
+        if start then rt:_residual_record(simple and "buff_damage_plain" or "buff_damage_assembly", start) end
         if stats and stats.ignore_damage_upgrades ~= nil then return stats.ignore_damage_upgrades end
         return managers.blackmarket:ignore_damage_upgrades(name, nil)
     end
@@ -816,6 +856,11 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             local fn = rawget(class, key)
             if not spec.fn then
                 if not recognized(fn, spec) then return nil, "source", i end
+                if key == "get_ammo_data_from_weapon" then
+                    local body = string.dump(fn)
+                    plain_ammo_reader = body:find("get_assembled_blueprint", 1, true)
+                        and body:find("ammo", 1, true) and body:find("custom_stats", 1, true)
+                end
                 spec.fn = fn
                 if view and not view[key] then view[key] = fn end
             elseif fn ~= spec.fn then
@@ -823,6 +868,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             end
         end
 
+        if damage_trace then damage_trace.checked = damage_trace.timer:_residual_stamp() end
         local user = base._setup and base._setup.user_unit
         local movement = alive(user) and user:movement()
         local value = market_view:damage_multiplier(base._name_id, base:categories(), base._silencer,
@@ -833,11 +879,36 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     -- The optional diagnostic observes the refusal and slot at this boundary.
     -- Never pass diagnostic arguments on to the game.
+    local function measured_native(rt, start, ...)
+        rt:_residual_record("buff_damage_fallback", start)
+        return ...
+    end
+
     function KH.ReadNativeDamageMultiplier(base)
+        local rt, start = damage_stamp()
+        if start then return measured_native(rt, start, base:damage_multiplier()) end
         return base:damage_multiplier()
     end
 
+    local function finish_damage(trace, ...)
+        trace.timer:record_damage(trace)
+        return ...
+    end
+
     function KH.ReadDamageMultiplier(base)
+        local rt = KH.hud and KH.hud.runtime
+        local timer = rt and rt._timeline
+        if timer and timer.row and not timer.invalid then
+            local previous = damage_trace
+            local trace = {timer=timer, start=timer:_residual_stamp(), stock_parts=0}
+            damage_trace = trace
+            local ok, value, reason, slot = pcall(damage_view, base)
+            damage_trace = previous
+            if ok and type(value) == "number" then return finish_damage(trace, value) end
+            trace.reason, trace.slot = ok and reason or "error", slot
+            trace.native = timer:_residual_stamp()
+            return finish_damage(trace, KH.ReadNativeDamageMultiplier(base, trace.reason, slot))
+        end
         local ok, value, reason, slot = pcall(damage_view, base)
         if ok and type(value) == "number" then return value end
         return KH.ReadNativeDamageMultiplier(base, ok and reason or "error", slot)

@@ -74,10 +74,12 @@ local function repaint_cards(hud)
     return ok
 end
 
-local function stamp()
+local function stamp(route)
     local rt = KH.hud and KH.hud.runtime
     local p = rt and rt._residual_probe
     if p and p.active and not p.done then return rt, rt:_residual_stamp() end
+    local timeline = rt and rt._timeline
+    if timeline and timeline.row then return timeline, timeline:tab_stamp(route) end
 end
 
 local function ordinary()
@@ -228,7 +230,7 @@ function routes:show(...)
     local a = armed
     if not a or a.screen ~= self then return getmetatable(self).show(self, ...) end
     disarm()
-    local rt, start = stamp()
+    local rt, start = stamp(true)
     local built, shown = pcall(build, a)
     if built and shown then
         active = a
@@ -247,7 +249,7 @@ end
 
 function routes:hide(...)
     if not active or active.screen ~= self then return getmetatable(self).hide(self, ...) end
-    local rt, start = stamp()
+    local rt, start = stamp(true)
     retire()
     if start then rt:_residual_record("team_tab_close", start) end
 end
@@ -264,7 +266,7 @@ for _, key in ipairs({"update", "loot_value_updated", "on_ext_inventory_changed"
     routes[key] = function(self, ...)
         local a = active
         if not a or a.screen ~= self then return getmetatable(self)[key](self, ...) end
-        local rt, start = stamp()
+        local rt, start = stamp(true)
         local updated, kept, refreshed = pcall(refresh, a, key, ...)
         if start then rt:_residual_record(key ~= "update" and "team_tab_event" or
             (refreshed and "team_tab_refresh" or "team_tab_throttled"), start) end
