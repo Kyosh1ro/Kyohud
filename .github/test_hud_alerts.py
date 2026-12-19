@@ -6,8 +6,9 @@ animations, and without requiring any subsequent manager:update repair tick.
 
 Slice 2: standard Point of No Return (PNR) replacement via HUD runtime:
   - Lifecycle coordinated via RT:mount / RT:update / RT:refresh_settings
-  - Owned alerts._root_panel with persistent children pnr_timer, pnr_status,
-    and pnr_title, verified via alerts:_verify_render()
+  - Owned alerts._root_panel with persistent children pnr_timer and pnr_title
+    (R7: no inside/outside status text and no icon cell), verified via
+    alerts:_verify_render()
   - Acquires visible=false on the 8 exact native PNR leaves under owner "alerts"
     (icon_noreturnbox on point_of_no_return_panel, plus point_of_no_return_text,
     point_of_no_return_timer, bg, left_top, left_bottom, right_top, right_bottom
@@ -540,21 +541,13 @@ class AlertsStandardPnrReplacementTests(unittest.TestCase):
             local pnr_title = AL._root_panel:child("pnr_title")
             assert(type(pnr_timer) == "table" and pnr_timer:visible() == true,
                 "RED: persistent child pnr_timer must exist and be visible")
-            assert(type(pnr_status) == "table" and pnr_status:visible() == true,
-                "RED: persistent child pnr_status must exist and be visible")
             assert(type(pnr_title) == "table" and pnr_title:visible() == true,
-                "RED: persistent child pnr_title must exist and be visible")
+                "R7: persistent child pnr_title must exist and be visible")
+            assert(pnr_status == nil,
+                "R7: PNR must not expose inside/outside status text")
 
             assert(pnr_timer:text() == "01:05",
                 "RED: pnr_timer text for 65.9s must be '01:05', got " .. tostring(pnr_timer:text()))
-
-            local outside_text = pnr_status:text()
-            assert(type(outside_text) == "string" and #outside_text > 0,
-                "RED: pnr_status text must be nonempty when is_inside=false")
-            assert(not outside_text:find("^LOC:"),
-                "RED: pnr_status must not be raw LOC fallback, got " .. tostring(outside_text))
-            assert(outside_text:upper():find("OUTSIDE") ~= nil,
-                "RED: pnr_status when is_inside=false must contain OUTSIDE, got " .. tostring(outside_text))
 
             local title_text = pnr_title:text()
             assert(type(title_text) == "string" and #title_text > 0 and not title_text:find("^LOC:"),
@@ -610,11 +603,10 @@ class AlertsStandardPnrReplacementTests(unittest.TestCase):
 
             local saved_root = AL._root_panel
             local saved_timer = pnr_timer
-            local saved_status = pnr_status
             local saved_title = pnr_title
             local panel_id_after_first = _panel_id
 
-            -- Transition 1: feed(65.1, true) + tick => INSIDE label
+            -- Transition 1: feed(65.1, true) + tick => timer unchanged, no status text
             state._point_of_no_return_timer = 65.1
             state._is_inside_point_of_no_return = true
             managers.hud:feed_point_of_no_return_timer(65.1, true)
@@ -622,13 +614,10 @@ class AlertsStandardPnrReplacementTests(unittest.TestCase):
 
             assert(pnr_timer:text() == "01:05",
                 "RED: pnr_timer text for 65.1s must be '01:05', got " .. tostring(pnr_timer:text()))
-            local inside_text = pnr_status:text()
-            assert(type(inside_text) == "string" and #inside_text > 0 and not inside_text:find("^LOC:"),
-                "RED: pnr_status text must be nonempty when is_inside=true")
-            assert(inside_text ~= outside_text,
-                "RED: INSIDE status must be distinct from OUTSIDE status")
-            assert(inside_text:upper():find("INSIDE") ~= nil,
-                "RED: pnr_status when is_inside=true must contain INSIDE, got " .. tostring(inside_text))
+            assert(AL._root_panel:child("pnr_status") == nil,
+                "R7: feed must not create status text")
+            assert(pnr_title:text() == title_text,
+                "R7: feed must not replace the PNR title")
             assert(AL:_verify_render() == true,
                 "RED: AL:_verify_render() must remain true after feed(65.1, true)")
 
@@ -640,14 +629,10 @@ class AlertsStandardPnrReplacementTests(unittest.TestCase):
 
             assert(pnr_timer:text() == "00:00",
                 "RED: pnr_timer text for 0s must be '00:00', got " .. tostring(pnr_timer:text()))
-            assert(pnr_status:text():upper():find("INSIDE") ~= nil,
-                "RED: pnr_status must remain INSIDE at 0s")
             assert(rawequal(AL._root_panel, saved_root),
                 "RED: AL._root_panel identity must be preserved across ticks")
             assert(rawequal(AL._root_panel:child("pnr_timer"), saved_timer),
                 "RED: pnr_timer primitive identity must be preserved")
-            assert(rawequal(AL._root_panel:child("pnr_status"), saved_status),
-                "RED: pnr_status primitive identity must be preserved")
             assert(rawequal(AL._root_panel:child("pnr_title"), saved_title),
                 "RED: pnr_title primitive identity must be preserved")
             assert(_panel_id == panel_id_after_first,

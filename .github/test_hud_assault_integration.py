@@ -398,7 +398,8 @@ class SourceRebindRuntimeTests(unittest.TestCase):
         self.assertEqual(g._n2, 0, "source B number=0")
         self.assertEqual(g._h2, 0, "source B hostages=0")
         self.assertEqual(g._cv2, 0, "source B converted=0")
-        self.assertEqual(int(g._nv2), 0, "NV must be 0 after source rebind")
+        self.assertEqual(int(g._nv2), 7,
+            "idle quiet-play must lease exactly 7 hostage leaves after source rebind")
         self.assertTrue(bool(g._or2), "ownedroot must still exist")
         self.assertTrue(bool(g._si2), "ownedroot same identity")
         self.assertEqual(g._c17b, 17, "no resetcombat, sentinel 17 preserved")

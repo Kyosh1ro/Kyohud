@@ -506,6 +506,12 @@ function RT:_residual_load()
             assault_verify_light = {count = 0, sum = 0, max = 0},
             assault_native = {count = 0, sum = 0, max = 0},
             assault_animation = {count = 0, sum = 0, max = 0},
+            assault_idle = {count = 0, sum = 0, max = 0},
+            alerts_pnr_sync = {count = 0, sum = 0, max = 0},
+            alerts_verify_pnr = {count = 0, sum = 0, max = 0},
+            alerts_casing_sync = {count = 0, sum = 0, max = 0},
+            alerts_casing_tick = {count = 0, sum = 0, max = 0},
+            alerts_verify_casing = {count = 0, sum = 0, max = 0},
             assault_wave = {count = 0, sum = 0, max = 0},
             assault_vip = {count = 0, sum = 0, max = 0},
             assault_variant_transition = {count = 0, sum = 0, max = 0},
@@ -1599,6 +1605,7 @@ function RT:_residual_finish()
     if ok_format then
         -- Keep additional counters outside the large format call (LuaJIT register limit).
         for _, name in ipairs({"assault_wave", "assault_vip", "assault_variant_transition", "assault_variant_throttled",
+            "assault_idle", "alerts_pnr_sync", "alerts_verify_pnr", "alerts_casing_sync", "alerts_casing_tick", "alerts_verify_casing",
             "perk_event", "perk_present", "perk_throttled", "perk_timer",
             "local_debt_write", "local_base_write", "weapon_leaves_present", "weapon_leaves_throttled", "weapon_mode_hook",
             "backdrop_present", "backdrop_throttled", "backdrop_event", "backdrop_rebuild", "backdrop_dds", "backdrop_reuse",

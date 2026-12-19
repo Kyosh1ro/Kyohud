@@ -42,17 +42,18 @@ def runtime(mode, before=""):
 
 
 FIELDS = {
-    "assault": ["_root_panel", "_ticker_panel", "_ticker_a", "_ticker_b",
-                "_glyph_prim", "_hostages_bg", "_converted_bg",
-                "_hostages_icon", "_converted_icon", "_hostages_prim"],
+    "assault": ["_root_panel", "_bg_rect", "_status_bg", "_ticker_panel",
+                "_ticker_a", "_ticker_b", "_title_panel", "_title_a", "_title_b",
+                "_hostages_bg", "_converted_bg", "_hostages_icon",
+                "_converted_icon", "_hostages_prim", "_converted_prim"],
     "casing": ["_casing_root_panel", "_casing_ticker_panel", "_casing_a",
-               "_casing_b", "_casing_bg", "_casing_icon"],
-    "pnr": ["_root_panel", "_pnr_bg", "_pnr_icon", "_pnr_status_bg",
-            "_timer_prim", "_title_prim", "_status_prim"],
+               "_casing_b", "_casing_bg"],
+    "pnr": ["_root_panel", "_pnr_bg", "_pnr_time_bg", "_timer_prim",
+            "_title_prim"],
 }
 DECORATION = {"assault": "_hostages_bg", "casing": "_casing_bg", "pnr": "_pnr_bg"}
-ICON = {"assault": "_glyph_prim", "casing": "_casing_icon", "pnr": "_pnr_icon"}
-TEXT = {"assault": "_ticker_a", "casing": "_casing_a", "pnr": "_timer_prim"}
+ICON = {"assault": "_converted_icon"}
+TEXT = {"assault": "_hostages_prim", "casing": "_casing_a", "pnr": "_timer_prim"}
 
 
 class GeometryRecoveryTests(unittest.TestCase):
@@ -179,12 +180,23 @@ class NativeUserdataAcceptanceTests(unittest.TestCase):
                     lua.globals().test_throw = throwing
                     lua.globals().presentation_mode = mode
                     lua.execute(r'''
+                        kyohud.settings.enable_assault = (presentation_mode == "assault")
+                        _db_calls = 0
                         function Idstring(path) return path end
                         DB = {has=function()
+                            _db_calls = _db_calls + 1
                             if test_throw then error("unavailable DB") end
                             return false
                         end}
                         local rt = kyohud.hud.runtime
+                        if presentation_mode == "assault" then
+                            subject = kyohud.hud.assault
+                            root_field = "_root_panel"
+                        else
+                            subject = kyohud.hud.alerts
+                            root_field = presentation_mode == "casing"
+                                and "_casing_root_panel" or "_root_panel"
+                        end
                         rt:mount(managers.hud)
                         if presentation_mode=="casing" then
                             managers.hud:show_casing(nil)
@@ -198,8 +210,34 @@ class NativeUserdataAcceptanceTests(unittest.TestCase):
                         end
                         rt:update(managers.hud,1,.05)
                         rt:update(managers.hud,1.6,.05)
-                        assert(#kyohud.hud.native_visibility._entries==0,
-                            "missing replacement texture cannot mask native HUD")
+                        if presentation_mode == "assault" then
+                            assert(not subject:_verify_render(),
+                                "missing Assault textures must fail closed")
+                            assert(subject._root_panel ~= nil
+                                and subject._root_panel:visible() == false,
+                                "missing Assault textures must hide owned root")
+                            local n = 0
+                            for _, e in ipairs(kyohud.hud.native_visibility._entries or {}) do
+                                if e.owner == "assault" then n = n + 1 end
+                            end
+                            assert(n == 0,
+                                "missing replacement texture cannot mask native Assault HUD")
+                        else
+                            assert(_db_calls == 0,
+                                "R7 V3 alerts have no owned textures and must not probe DB.has")
+                            assert(subject:_verify_render(),
+                                "R7 V3 alerts must render without bitmap textures")
+                            assert(subject._casing_icon == nil and subject._pnr_icon == nil,
+                                "R7 V3 alerts must not create owned bitmap icons")
+                            local expected = presentation_mode == "casing" and 7 or 8
+                            local n = 0
+                            for _, e in ipairs(kyohud.hud.native_visibility._entries or {}) do
+                                if e.owner == "alerts" then n = n + 1 end
+                            end
+                            assert(n == expected,
+                                "alerts native mask count must be " .. expected
+                                .. ", got " .. tostring(n))
+                        end
                     ''')
 
     def test_color_userdata_positive_and_negative(self):
@@ -278,7 +316,7 @@ class LayoutScaleMatrixTests(unittest.TestCase):
                             rt:update(managers.hud, 1.6, .05)
                             local p = subject[root_field]
                             local e = math.min(requested_w/1920, requested_h/1080)*requested_scale
-                            local rh = presentation_mode == "casing" and 40 or 70
+                            local rh = presentation_mode == "casing" and 40 or 78
                             assert(math.abs(p:w()-383*e)<.01, "reference width")
                             assert(math.abs(p:h()-rh*e)<.01, "reference height")
                             assert(math.abs(p:y()-36*e)<.01, "reference top")
@@ -300,10 +338,201 @@ class LayoutScaleMatrixTests(unittest.TestCase):
         lua.execute(r'''
             local title, timer = subject._title_prim, subject._timer_prim
             assert(timer:text()=="01:05", "complete real timer")
+            assert(subject._pnr_icon == nil
+                and subject._root_panel:child("pnr_status") == nil
+                and subject._root_panel:child("pnr_icon") == nil,
+                "R7 V3 PNR has no owned status/icon cell")
             local _,_,tw,th = title:text_rect()
             assert(title:text()~="" and tw<=title:w()+.5, "fitted title ink")
             assert(title:x()+title:w()+10 <= timer:x()+.5, "title/timer gap")
             assert(subject:_verify_render(), "long UTF8 title certified")
+        ''')
+
+
+class AlertsNativeIdleSafetyTests(unittest.TestCase):
+    """PNR/casing native leaves are restored on idle and passive transitions."""
+
+    def test_pnr_idle_show_hide_and_passive_release_restore_native(self):
+        lua, ok = _lua_with_assault_and_alerts_casing_slice(True)
+        self.assertTrue(ok, "alerts fixture prerequisite must exist")
+        lua.execute(r'''
+            kyohud.settings.enable_assault = false
+            local RT = kyohud.hud.runtime
+            local AL = kyohud.hud.alerts
+            local nv = kyohud.hud.native_visibility
+            local corner = managers.hud._hud_assault_corner
+            local function count_alerts()
+                local n = 0
+                for _, e in ipairs(nv._entries or {}) do
+                    if e.owner == "alerts" then n = n + 1 end
+                end
+                return n
+            end
+            local function assert_native_restored()
+                assert(_na.icon_noreturnbox:visible() == true)
+                for _, leaf in ipairs({_na.pnr_bg, _na.pnr_lt, _na.pnr_lb, _na.pnr_rt}) do
+                    assert(leaf:visible() == true)
+                end
+                assert(_na.pnr_rb:visible() == false)
+                assert(_na.pnr_text:visible() == true)
+                assert(_na.pnr_timer:visible() == true)
+                assert(_na.noreturn_bg_box:visible() == true
+                    and math.abs(_na.noreturn_bg_box:alpha() - 0.87) < 0.001)
+                assert(_na.pnr_third_party:visible() == true
+                    and math.abs(_na.pnr_third_party:alpha() - 0.59) < 0.001)
+            end
+            local function assert_native_masked()
+                for _, leaf in ipairs({_na.icon_noreturnbox, _na.pnr_text,
+                    _na.pnr_timer, _na.pnr_bg, _na.pnr_lt, _na.pnr_lb,
+                    _na.pnr_rt, _na.pnr_rb}) do
+                    assert(leaf:visible() == false)
+                end
+                assert(_na.noreturn_bg_box:visible() == true
+                    and math.abs(_na.noreturn_bg_box:alpha() - 0.87) < 0.001)
+                assert(_na.pnr_third_party:visible() == true)
+            end
+
+            RT:mount(managers.hud)
+            assert(_na.pnr_panel:visible() == false)
+            assert_native_restored()
+            for i = 1, 3 do
+                RT:update(managers.hud, 10 + i * 0.1, 0.05)
+            end
+            assert(AL._root_panel == nil or AL._root_panel:visible() == false,
+                "idle PNR must hide owned root")
+            assert(count_alerts() == 0, "idle PNR must own no native targets")
+            assert_native_restored()
+
+            local s = managers.groupai:state()
+            s._point_of_no_return_timer = 65.9
+            s._point_of_no_return_id = 101
+            s._point_of_no_return_tweak_id = "noreturn"
+            s._is_inside_point_of_no_return = false
+            managers.hud:show_point_of_no_return_timer("noreturn")
+            managers.hud:feed_point_of_no_return_timer(65.9, false)
+            RT:update(managers.hud, 11.0, 0.05)
+            assert(AL:_verify_render(), "PNR must certify")
+            assert(count_alerts() == 8, "PNR must acquire 8 exact leaves")
+            assert(_na.pnr_panel:visible() == true)
+            assert_native_masked()
+
+            managers.hud:hide_point_of_no_return_timer()
+            assert(AL._root_panel == nil or AL._root_panel:visible() == false,
+                "PNR owned root hidden on hide event")
+            assert(count_alerts() == 0, "PNR hide releases native immediately")
+            assert_native_restored()
+            assert(_na.pnr_panel:visible() == false)
+            for i = 1, 3 do
+                RT:update(managers.hud, 12 + i * 0.6, 0.05)
+            end
+            assert(count_alerts() == 0)
+            assert_native_restored()
+
+            managers.hud:show_point_of_no_return_timer("noreturn")
+            managers.hud:feed_point_of_no_return_timer(65.9, false)
+            RT:update(managers.hud, 15.0, 0.05)
+            assert(count_alerts() == 8 and AL:_verify_render())
+            corner._point_of_no_return = false
+            RT:update(managers.hud, 15.6, 0.05)
+            assert(not AL._state.active,
+                "PNR active cleared when native source reports false")
+            assert(count_alerts() == 0,
+                "passive PNR idle transition releases native")
+            assert(AL._root_panel == nil or AL._root_panel:visible() == false,
+                "passive PNR idle transition hides owned root")
+            assert_native_restored()
+            for i = 1, 3 do
+                RT:update(managers.hud, 16 + i * 0.6, 0.05)
+            end
+            assert(count_alerts() == 0)
+            assert_native_restored()
+        ''')
+
+    def test_casing_idle_and_passive_transition_restore_native(self):
+        lua, ok = _lua_with_assault_and_alerts_casing_slice(True)
+        self.assertTrue(ok, "casing fixture prerequisite must exist")
+        lua.execute(r'''
+            kyohud.settings.enable_assault = false
+            local RT = kyohud.hud.runtime
+            local AL = kyohud.hud.alerts
+            local nv = kyohud.hud.native_visibility
+            local corner = managers.hud._hud_assault_corner
+            local function count_alerts()
+                local n = 0
+                for _, e in ipairs(nv._entries or {}) do
+                    if e.owner == "alerts" then n = n + 1 end
+                end
+                return n
+            end
+            local function assert_native_restored()
+                assert(_na.icon_casingbox:visible() == true)
+                assert(math.abs(_na.icon_casingbox:alpha() - 0.63) < 0.001)
+                for _, leaf in ipairs({_na.cas_bg, _na.cas_lt, _na.cas_lb, _na.cas_rt}) do
+                    assert(leaf:visible() == true
+                        and math.abs(leaf:alpha() - 0.43) < 0.001)
+                end
+                assert(_na.cas_rb:visible() == false
+                    and math.abs(_na.cas_rb:alpha() - 0.43) < 0.001)
+                assert(math.abs(_na.cas_text_panel:alpha() - 0.43) < 0.001)
+                assert(_na.casing_bg_box:visible() == true
+                    and math.abs(_na.casing_bg_box:alpha() - 0.87) < 0.001)
+                assert(_na.decoy_tp:visible() == true
+                    and math.abs(_na.decoy_tp:alpha() - 0.55) < 0.001)
+                assert(_na.cas_third_party:visible() == true
+                    and math.abs(_na.cas_third_party:alpha() - 0.59) < 0.001)
+            end
+            local function assert_native_masked()
+                for _, leaf in ipairs({_na.icon_casingbox, _na.cas_bg,
+                    _na.cas_lt, _na.cas_lb, _na.cas_rt, _na.cas_rb}) do
+                    assert(leaf:visible() == false)
+                end
+                assert(math.abs(_na.cas_text_panel:alpha() - 0) < 0.001)
+                assert(_na.casing_panel:visible() == true)
+                assert(_na.casing_bg_box:visible() == true
+                    and math.abs(_na.casing_bg_box:alpha() - 0.87) < 0.001)
+                assert(_na.decoy_tp:visible() == true
+                    and math.abs(_na.decoy_tp:alpha() - 0.55) < 0.001)
+                assert(_na.cas_third_party:visible() == true
+                    and math.abs(_na.cas_third_party:alpha() - 0.59) < 0.001)
+            end
+
+            RT:mount(managers.hud)
+            assert(_na.casing_panel:visible() == false)
+            assert_native_restored()
+            for i = 1, 3 do
+                RT:update(managers.hud, 10 + i * 0.1, 0.05)
+            end
+            assert(AL._casing_root_panel == nil
+                or AL._casing_root_panel:visible() == false,
+                "idle casing must hide owned root")
+            assert(count_alerts() == 0, "idle casing must own no native targets")
+            assert_native_restored()
+
+            managers.hud:show_casing(nil)
+            RT:update(managers.hud, 10.2, 0.05)
+            assert(AL:_verify_render(), "casing must certify")
+            assert(count_alerts() == 7, "casing must acquire 7 exact leaves")
+            assert(AL._casing_root_panel:visible() == true)
+            assert(_na.casing_panel:visible() == true)
+            assert_native_masked()
+
+            corner._casing = false
+            RT:update(managers.hud, 10.8, 0.05)
+            assert(AL._casing_active == false and AL._casing_mode == nil,
+                "passive casing idle transition clears captured mode")
+            assert(count_alerts() == 0,
+                "passive casing idle transition releases native")
+            assert(AL._casing_root_panel == nil
+                or AL._casing_root_panel:visible() == false,
+                "passive casing idle transition hides owned root")
+            assert(_na.casing_panel:visible() == true,
+                "native casing parent remains untouched")
+            assert_native_restored()
+            for i = 1, 3 do
+                RT:update(managers.hud, 11 + i * 0.6, 0.05)
+            end
+            assert(count_alerts() == 0)
+            assert_native_restored()
         ''')
 
 

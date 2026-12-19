@@ -5,7 +5,7 @@ amount at layout.text_w. Short current title with amount gets pushed right
 by longer history.
 
 Desired: amount left ink edge follows actual fitted current title ink right
-edge plus 10*layout.e (allow outward round safety ~1 logical unit).
+edge plus 4*layout.e (allow outward round safety ~1 logical unit).
 
 Test: short current "Branchez les batteries" with amount 1/3, completed
 longer history. Assert certification valid, amount visible exact 1/3, and
@@ -22,7 +22,7 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
     def test_short_current_amount_follows_current_ink_not_history_width(self):
         """Short current with amount 1/3, longer completed history.
 
-        Assert amount left edge follows current title ink right edge + 10*e,
+        Assert amount left edge follows current title ink right edge + 4*e,
         not layout.text_w (max width across all slots).
         """
         lua, ok = _lua_native_ready_animation()
@@ -92,18 +92,18 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
 
             local amount_x = slot1.amount:x()
 
-            local desired_amount_x = current_ink_right + 10 * e
+            local desired_amount_x = current_ink_right + 4 * e
             local tolerance = 1.5 * e
 
             local layout_text_w = O._layout_cache.text_w
 
             assert(math.abs(amount_x - desired_amount_x) <= tolerance,
                 string.format(
-                    "amount left edge must follow current title ink + 10*e (not layout.text_w):\n" ..
+                    "amount left edge must follow current title ink + 4*e (not layout.text_w):\n" ..
                     "  current title: '%s' (ink width=%.1f)\n" ..
                     "  history title: '%s' (much longer)\n" ..
                     "  current_ink_right=%.1f\n" ..
-                    "  desired amount_x=%.1f (current_ink_right + 10*e)\n" ..
+                    "  desired amount_x=%.1f (current_ink_right + 4*e)\n" ..
                     "  actual amount_x=%.1f\n" ..
                     "  layout.text_w=%.1f (max width across all slots)\n" ..
                     "  tolerance=%.1f\n" ..
@@ -136,7 +136,7 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
 
         Parameterized at hud_scale 0.95, 1.0, 1.05 with fresh runtime per case.
         At each scale, verify amount left edge follows current title ink right
-        edge + 10*layout.e using actual layout.e, exact visible amount 1/3,
+        edge + 4*layout.e using actual layout.e, exact visible amount 1/3,
         and amount NOT at layout.text_w.
         """
         for scale in (0.95, 1.0, 1.05):
@@ -214,10 +214,10 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
                             "  parent_w=%.1f parent_h=%.1f requested_scale=%.2f expected_e=%.6f actual_e=%.6f",
                             parent_w, parent_h, requested_scale, expected_e, O._layout_cache.e))
 
-                    local expected_font_size = math.floor(28 * expected_e)
+                    local expected_font_size = math.floor(26 * expected_e)
                     assert(slot1_font_size == expected_font_size,
                         string.format(
-                            "primitive font_size must equal math.floor(28 * expected_e):\\n" ..
+                            "primitive font_size must equal math.floor(26 * expected_e):\\n" ..
                             "  expected_font_size=%d actual_font_size=%d expected_e=%.6f",
                             expected_font_size, slot1_font_size, expected_e))
 
@@ -229,14 +229,14 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
                     local current_ink_right = text_x + current_ink_w
 
                     local amount_x = slot1.amount:x()
-                    local desired_amount_x = current_ink_right + 10 * e
+                    local desired_amount_x = current_ink_right + 4 * e
                     local tolerance = 1.5 * e
 
                     local layout_text_w = O._layout_cache.text_w
 
                     assert(math.abs(amount_x - desired_amount_x) <= tolerance,
                         string.format(
-                            "amount must follow current ink + 10*e at scale %.2f:\\n" ..
+                            "amount must follow current ink + 4*e at scale %.2f:\\n" ..
                             "  desired=%.1f actual=%.1f tolerance=%.1f e=%.4f",
                             ''' + str(scale) + ''', desired_amount_x, amount_x, tolerance, e))
 
@@ -255,7 +255,7 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
         -> settled (2.200,.150).
 
         At midpoint: locate extra pair (text+amount) while visible, assert
-        extra amount x follows extra text ink right + 10*e, and render
+        extra amount x follows extra text ink right + 4*e, and render
         certification holds.
 
         After settled: slot1 has successor with correct spacing. Retained
@@ -321,12 +321,12 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
             local extra_text_x = extra.text:x()
             local extra_ink_right = extra_text_x + extra_ink_w
             local extra_amount_x = extra.amount:x()
-            local desired_extra_x = extra_ink_right + 10 * e
+            local desired_extra_x = extra_ink_right + 4 * e
             local tolerance = 1.5 * e
 
             assert(math.abs(extra_amount_x - desired_extra_x) <= tolerance,
                 string.format(
-                    "extra amount x must follow extra text ink + 10*e at midpoint:\\n" ..
+                    "extra amount x must follow extra text ink + 4*e at midpoint:\\n" ..
                     "  desired=%.1f actual=%.1f tolerance=%.1f e=%.4f",
                     desired_extra_x, extra_amount_x, tolerance, e))
 
@@ -355,11 +355,11 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
             local _, _, s1_ink_w, _ = s1.text:text_rect()
             local s1_ink_right = s1.text:x() + s1_ink_w
             local s1_amount_x = s1.amount:x()
-            local s1_desired_x = s1_ink_right + 10 * e
+            local s1_desired_x = s1_ink_right + 4 * e
 
             assert(math.abs(s1_amount_x - s1_desired_x) <= tolerance,
                 string.format(
-                    "row1 amount x must follow row1 text ink + 10*e after settled:\\n" ..
+                    "row1 amount x must follow row1 text ink + 4*e after settled:\\n" ..
                     "  desired=%.1f actual=%.1f",
                     s1_desired_x, s1_amount_x))
 
@@ -509,12 +509,12 @@ class AmountSpacingAfterCurrentTitleTests(unittest.TestCase):
 
             local _, _, current_ink_w, _ = slot1.text:text_rect()
             local current_ink_right = slot1.text:x() + current_ink_w
-            local desired_amount_x = current_ink_right + 10 * e
+            local desired_amount_x = current_ink_right + 4 * e
             local tolerance = 1.5 * e
 
             assert(math.abs(amount_x - desired_amount_x) <= tolerance,
                 string.format(
-                    "counter spacing must follow fitted current ink + 10*e exactly:\\n" ..
+                    "counter spacing must follow fitted current ink + 4*e exactly:\\n" ..
                     "  desired=%.1f actual=%.1f tolerance=%.1f e=%.4f gap_left=%.1f",
                     desired_amount_x, amount_x, tolerance, e, amount_x - current_ink_right))
         ''')

@@ -129,11 +129,11 @@ function L.mission_objectives(w, h, scale, mission, objectives, reserve_native)
     local width = math.min(640 * e, w - 2 * x)
     -- Keep the native centered timer readable when Mission is disabled.
     if not mission then width = math.min(width, w * 0.5 - x - 80 * e) end
-    local objective_y = y + (mission and (44 + 3) * e or 0)
-    if width <= 0 or y + 44 * e > h or objective_y + 120 * e > h then return nil end
-    return { e = e, x = x, y = y, w = width, mission_h = 44 * e,
-        objectives_y = objective_y, row_h = 41 * e, content_h = 38 * e,
-        objectives_h = 123 * e }
+    local objective_y = y + (mission and (43 + 4) * e or 0)
+    if width <= 0 or y + 43 * e > h or objective_y + 108 * e > h then return nil end
+    return { e = e, x = x, y = y, w = width, mission_h = 43 * e,
+        objectives_y = objective_y, row_h = 36 * e, content_h = 33 * e,
+        objectives_h = 108 * e }
 end
 
 function L.objectives_region(w, h)
@@ -154,14 +154,13 @@ function L.assault_alerts(parent_w, parent_h, scale, variant)
     local es = g.uniform_scale * g.scale
     local RIGHT_MARGIN = 40 * es
     local TOP = 36 * es
-    local TICKER_W = 340 * es
+    local TICKER_W = 383 * es
     local TICKER_H = 40 * es
-    local GAP = 3 * es
     local STATUS_W = 40 * es
     local STATUS_H = 40 * es
     local COUNTER_VGAP = 4 * es
-    local COUNTER_H = 26 * es
-    local ROOT_W = TICKER_W + GAP + STATUS_W
+    local COUNTER_H = 34 * es
+    local ROOT_W = TICKER_W
     local ROOT_H = (variant == "casing") and TICKER_H or (TICKER_H + COUNTER_VGAP + COUNTER_H)
     local root_x = parent_w - RIGHT_MARGIN - ROOT_W
     local root_y = TOP
@@ -179,13 +178,13 @@ function L.assault_alerts(parent_w, parent_h, scale, variant)
         root_h = ROOT_H,
         ticker = { x = 0, y = 0, w = TICKER_W, h = TICKER_H },
         bg = { x = 0, y = 0, w = TICKER_W, h = TICKER_H },
-        status = { x = TICKER_W + GAP, y = 0, w = STATUS_W, h = STATUS_H },
+        status = { x = TICKER_W - STATUS_W, y = 0, w = STATUS_W, h = STATUS_H },
         counter_y = TICKER_H + COUNTER_VGAP,
         counter_h = COUNTER_H,
         ticker_font = math.max(12, math.floor(20 * es)),
-        counter_font = math.max(10, math.floor(16 * es)),
+        counter_font = math.max(10, math.floor(22 * es)),
         cell_pad = 10 * es,
-        icon_size = 16 * es,
+        icon_size = 24 * es,
         icon_gap = 6 * es,
         cell_gap = 3 * es,
     }

@@ -1,9 +1,11 @@
-"""LOT3b -- hud/alerts.lua: casing inherited alpha via color().a (RED state).
+"""LOT3b -- hud/alerts.lua: casing inherited alpha via color().a (R7 V3).
 
-Engine evidence (22:35:36): root_alpha .98327851295471191, _casing_bg color().a
-.78662282228469849 ~= .8*root_alpha (diff 1.19e-08). Diesel propagates parent
-alpha through color().a readback; the static .8 comparison in al_style_matches
-is incorrect for inherited alpha contexts.
+R7 V3 casing uses one full-width dark plate: _casing_bg local alpha is
+DARK_A (0xED/255). Diesel propagates parent alpha through color().a
+readback, so effective bg color().a must equal DARK_A * root alpha and
+ticker text color().a must follow root alpha through the ticker parent.
+There is no owned lateral icon cell in R7 V3; the native icon remains a
+masked native leaf and is verified separately.
 
 Fixture approach:
   - Reuse actual _lua_with_casing_close_fixture from test_hud_casing_close.py
@@ -16,13 +18,13 @@ Fixture approach:
   - Runtime color() dynamically follows parent alpha including nested ticker
   - Do NOT change alpha() local getter (kept local contract)
   - Test RED: valid preclose cert true7; hide then ordinary updates/native
-    resumes .05 monotonic -> owned root partial alpha, bg color.a=.8*rootalpha,
-    icon/text color.a=rootalpha through ticker parent, local alpha bg .8
+    resumes .05 monotonic -> owned root partial alpha, bg color.a=DARK_A*rootalpha,
+    text color.a=rootalpha through ticker parent, local alpha bg DARK_A
     others 1, production _verify_render true throughout with seven ownership
     until final icon event; final hidden 0 ownership no manual repair tick
   - Native targets remain masked at each phase, same owned primitives preserved
-  - Add compact corruption negative coverage: bg/icon/tickerA/tickerB/root
-    RGB/local alpha/text/geometry/parent fail and restored true AT MIDPOINT
+  - Add compact corruption negative coverage: bg/root RGB/local alpha/text/
+    geometry/parent fail and restored true AT MIDPOINT
   - Near-zero/end fade exercised through PRODUCTION ordinary updates until
     expected exit_alpha reaches 0; no manual set_alpha
   - Missing/nonfinite getters must fail not default
@@ -63,10 +65,8 @@ def _lua_with_inherited_alpha_casing():
 class CasingInheritedAlphaTests(unittest.TestCase):
     """Inherited alpha via color().a: parent effect proven, alpha() local contract.
 
-    Engine evidence: root_alpha .9832785, _casing_bg color().a ~= .8*root_alpha.
-    Test RED: static .8 comparison in al_style_matches fails when root alpha
-    changes during closing. Production _verify_render must account for inherited
-    alpha products in color().a readbacks.
+    R7 V3: casing plate local alpha is DARK_A; no owned icon cell remains.
+    Production _verify_render must accept inherited alpha products in color().a.
     """
 
     def test_inherited_alpha_color_a_follows_parent_during_close(self):
@@ -101,7 +101,6 @@ class CasingInheritedAlphaTests(unittest.TestCase):
 
             local saved_root = AL._casing_root_panel
             local saved_bg = AL._casing_bg
-            local saved_icon = AL._casing_icon
             local saved_a = AL._casing_a
             local saved_b = AL._casing_b
             local saved_ticker = AL._casing_ticker_panel
@@ -126,8 +125,8 @@ class CasingInheritedAlphaTests(unittest.TestCase):
                 "Prerequisite: same root identity at midpoint")
             assert(AL._casing_bg == saved_bg,
                 "Prerequisite: same bg identity at midpoint")
-            assert(AL._casing_icon == saved_icon,
-                "Prerequisite: same icon identity at midpoint")
+            assert(AL._casing_ticker_panel == saved_ticker,
+                "Prerequisite: same ticker panel identity at midpoint")
             assert(AL._casing_a == saved_a,
                 "Prerequisite: same ticker_a identity at midpoint")
             assert(AL._casing_b == saved_b,
@@ -144,25 +143,29 @@ class CasingInheritedAlphaTests(unittest.TestCase):
             assert(root_alpha > 0 and root_alpha < 1,
                 "Prerequisite: owned root partial alpha at midpoint, got " .. tostring(root_alpha))
 
+            local DARK_A = 0xED / 255
             local bg_color_a = saved_bg:color().a
-            local expected_bg_effective = 0.8 * root_alpha
+            local expected_bg_effective = DARK_A * root_alpha
             local bg_local_alpha = saved_bg:alpha()
 
             assert(math.abs(bg_color_a - expected_bg_effective) < 0.001,
-                "RED: bg color().a must be .8*rootalpha, got " .. tostring(bg_color_a)
+                "RED: bg color().a must be DARK_A*rootalpha, got " .. tostring(bg_color_a)
                 .. " expected " .. tostring(expected_bg_effective))
 
-            assert(math.abs(bg_local_alpha - 0.8) < 0.001,
-                "RED: bg local alpha() must be .8, got " .. tostring(bg_local_alpha))
+            assert(math.abs(bg_local_alpha - DARK_A) < 0.001,
+                "RED: bg local alpha() must be DARK_A, got " .. tostring(bg_local_alpha))
 
-            local icon_color_a = saved_icon:color().a
-            assert(math.abs(icon_color_a - root_alpha) < 0.001,
-                "RED: icon color().a must be rootalpha, got " .. tostring(icon_color_a)
+            local ticker_color_a = saved_ticker:color().a
+            assert(math.abs(ticker_color_a - root_alpha) < 0.001,
+                "RED: ticker panel color().a must be rootalpha, got " .. tostring(ticker_color_a)
                 .. " expected " .. tostring(root_alpha))
 
-            local icon_local_alpha = saved_icon:alpha()
-            assert(math.abs(icon_local_alpha - 1) < 0.001,
-                "RED: icon local alpha() must be 1, got " .. tostring(icon_local_alpha))
+            local ticker_local_alpha = saved_ticker:alpha()
+            assert(math.abs(ticker_local_alpha - 1) < 0.001,
+                "RED: ticker panel local alpha() must be 1, got " .. tostring(ticker_local_alpha))
+
+            assert(AL._casing_icon == nil,
+                "R7 V3 casing must not own a lateral icon primitive")
 
             local ticker_a_color_a = saved_a:color().a
             assert(math.abs(ticker_a_color_a - root_alpha) < 0.001,
@@ -213,8 +216,8 @@ class CasingInheritedAlphaTests(unittest.TestCase):
                 "Prerequisite: root identity preserved through 10 iterations")
             assert(AL._casing_bg == saved_bg,
                 "Prerequisite: bg identity preserved through 10 iterations")
-            assert(AL._casing_icon == saved_icon,
-                "Prerequisite: icon identity preserved through 10 iterations")
+            assert(AL._casing_ticker_panel == saved_ticker,
+                "Prerequisite: ticker panel identity preserved through 10 iterations")
             assert(AL._casing_a == saved_a,
                 "Prerequisite: ticker_a identity preserved through 10 iterations")
             assert(AL._casing_b == saved_b,
@@ -254,8 +257,8 @@ class CasingInheritedAlphaTests(unittest.TestCase):
                 "RED: root identity retained or cleared")
             assert(AL._casing_bg == nil or AL._casing_bg == saved_bg,
                 "RED: bg identity retained or cleared")
-            assert(AL._casing_icon == nil or AL._casing_icon == saved_icon,
-                "RED: icon identity retained or cleared")
+            assert(AL._casing_ticker_panel == nil or AL._casing_ticker_panel == saved_ticker,
+                "RED: ticker panel identity retained or cleared")
             assert(AL._casing_a == nil or AL._casing_a == saved_a,
                 "RED: ticker_a identity retained or cleared")
             assert(AL._casing_b == nil or AL._casing_b == saved_b,
@@ -265,7 +268,7 @@ class CasingInheritedAlphaTests(unittest.TestCase):
     def test_inherited_alpha_corruption_negative_midpoint(self):
         """RED: corruption negative coverage at midpoint.
 
-        Compact: bg/icon/tickerA/tickerB/root RGB/local alpha/text/geometry/parent
+        Compact: bg/root RGB/local alpha/text/geometry/parent
         fail and restored true AT MIDPOINT. Near-zero/end fade exercised through
         PRODUCTION ordinary updates until exit_alpha reaches 0.
         Missing/nonfinite getters must fail not default.
@@ -294,7 +297,6 @@ class CasingInheritedAlphaTests(unittest.TestCase):
 
             local saved_root = AL._casing_root_panel
             local saved_bg = AL._casing_bg
-            local saved_icon = AL._casing_icon
             local saved_a = AL._casing_a
             local saved_b = AL._casing_b
 
@@ -337,16 +339,11 @@ class CasingInheritedAlphaTests(unittest.TestCase):
                 function() saved_bg:set_alpha(bg_orig_alpha) end,
                 "bg_local_alpha")
 
-            local icon_orig_color = saved_icon:color()
-            local icon_color_clone = Color(1, icon_orig_color.r, icon_orig_color.g, icon_orig_color.b)
-            local icon_local_alpha_before = saved_icon:alpha()
+            local root_orig_alpha = saved_root:alpha()
             check_restore(
-                function() saved_icon:set_color(Color(1, 0.2, 0.3, 0.4)) end,
-                function()
-                    saved_icon:set_color(icon_color_clone)
-                    saved_icon:set_alpha(icon_local_alpha_before)
-                end,
-                "icon_RGB")
+                function() saved_root:set_alpha(0.5) end,
+                function() saved_root:set_alpha(root_orig_alpha) end,
+                "root_alpha")
 
             local ticker_a_orig_text = saved_a:text()
             check_restore(
@@ -383,8 +380,6 @@ class CasingInheritedAlphaTests(unittest.TestCase):
                 "Prerequisite: root identity preserved through corruptions")
             assert(AL._casing_bg == saved_bg,
                 "Prerequisite: bg identity preserved through corruptions")
-            assert(AL._casing_icon == saved_icon,
-                "Prerequisite: icon identity preserved through corruptions")
             assert(AL._casing_a == saved_a,
                 "Prerequisite: ticker_a identity preserved through corruptions")
             assert(AL._casing_b == saved_b,

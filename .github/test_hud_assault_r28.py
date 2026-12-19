@@ -221,9 +221,9 @@ class CaptainTests(unittest.TestCase):
     def test_entry_buff_exit_and_independent_hunt(self):
         for host in (True, False):
             scene('besiege', host, None).execute('''
-                RT:mount(H);start(2);tick();assert(visible())
-                vip(true,false);tick();assert(visible() and A._title_run_base=='ÉLIMINEZ LE VIP')
-                assert(A._glyph_prim:texture_name()=='guis/textures/pd2/hud_icon_padlockbox')
+                RT:mount(H);start(2);tick(.6);assert(visible())
+                vip(true,false);tick(.6);assert(visible() and A._title_run_base=='ÉLIMINEZ LE VIP')
+                assert(A._glyph_prim==nil, 'R7 V3 removes the owned status glyph')
                 assert(A._bg_rect:color().g==.5 and not B:visible())
                 H:set_buff_enabled('vip',true);tick();assert(visible() and #NV._entries==14)
                 assert(A._root_panel:y()>B:y()+B:h() and B:visible() and shield:visible())
@@ -240,7 +240,7 @@ class CaptainTests(unittest.TestCase):
         for bad in ('V._parent=_na.assault_panel', 'shield._parent=B', 'shield:set_image("other")',
                     'G._hunt_mode=false', 'C._casing=true', 'C._point_of_no_return=true',
                     '_init_fp:panel({name="captain_panel"})', 'B:set_y(100)',
-                    'A._bai_advanced_active=true', 'A._glyph_prim:set_image("wrong")'):
+                    'A._bai_advanced_active=true', 'A._ticker_b:set_text("wrong")'):
             with self.subTest(fault=bad):
                 scene('besiege', True, None).execute('''
                     RT:mount(H);start(1);vip(true,true);tick();assert(visible())
@@ -262,7 +262,7 @@ class CaptainTests(unittest.TestCase):
             assert(C.ids[1]=='hud_assault_vip' and not G._hunt_mode)
             G._hunt_mode=true; G._assault_mode=true; H:set_buff_enabled('vip',true);tick()
             assert(V:child('bg').playing and B:visible() and visible() and A._title_run_base=='ÉLIMINEZ LE VIP')
-            assert(A._glyph_prim:texture_name()==_na.icon_assaultbox.image)
+            assert(A._glyph_prim==nil,'R7 V3 removes the owned status glyph')
         ''')
 
 
@@ -296,8 +296,8 @@ class CaptainTests(unittest.TestCase):
 
     def test_wave_colors_localization_and_mode_changes(self):
         scene('skirmish',False,9).execute("""
-            C._assault_color=Color(1,.8,.42,.9);RT:mount(H);start(2);tick();covered(2)
-            assert(A._bg_rect:color().b==.9);finish(2);tick();covered(2)
+            C._assault_color=Color(1,.8,.42,.9);RT:mount(H);start(2);tick(.6);covered(2)
+            assert(A._bg_rect:color().b==.9);finish(2);tick(.6);covered(2)
             assert(A._bg_rect:color().g==C._assault_survived_color.g)
             local old=managers.localization.to_upper_text
             function managers.localization:to_upper_text(key,m)
@@ -334,7 +334,7 @@ class WorkAndRecoveryTests(unittest.TestCase):
             assert(writes==0,'unchanged wave cell writes: '..writes)
             assert(crops==1 and reads>=4)
             A._wave_icon:set_image('foreign'); A._wave_text:set_text('bad'); A._wave_bg:set_alpha(0)
-            tick();released();tick(.51);covered(2);assert(A._wave_bg:alpha()==.75)
+            tick();released();tick(.51);covered(2);assert(math.abs(A._wave_bg:alpha()-237/255)<1e-6)
             start(3);tick();covered(3);assert(writes>0)
             local p=A._wave_text; p:set_text('bad');p.set_text=function() end
             tick(.51);released()

@@ -15,32 +15,29 @@ local REQUIRED_CONTEXT = "lib/managers/hudmanagerpd2"
 
 local ALERTS_ROOT_NAME = "kyohud_alerts_panel"
 local PNR_TIMER_NAME = "pnr_timer"
-local PNR_STATUS_NAME = "pnr_status"
 local PNR_TITLE_NAME = "pnr_title"
 local PNR_BG_NAME = "pnr_bg"
-local PNR_ICON_NAME = "pnr_icon"
-local PNR_STATUS_BG_NAME = "pnr_status_bg"
+local PNR_TIME_BG_NAME = "pnr_time_bg"
 
-local REF_MARGIN_RIGHT = 40
-local REF_TOP = 36
-local REF_FONT_SIZE = 20
 local MIN_FONT_SIZE = 12
 local POLL_INTERVAL = 0.5
-local REF_PNR_TITLE_X = 12
-local REF_PNR_TIMER_RIGHT = 328
-local REF_PNR_TITLE_GAP = 10
-local REF_PNR_STATUS_FONT = 16
-local REF_PNR_STATUS_PAD = 10
+local REF_PNR_TIMER_FONT = 24
+local PNR_PLATE_RATIO = 215 / 357
+local PNR_GAP_RATIO = 5 / 357
+local PNR_TITLE_PAD_LEFT = 10
+local PNR_TITLE_PAD_RIGHT = 12
+local PNR_TIMER_PAD_LEFT = 9
+local PNR_TIMER_PAD_RIGHT = 7
+local PROBE_MAX_SAMPLES = 240
 
 local CASING_ROOT_NAME = "kyohud_casing_panel"
 local CASING_TICKER_NAME = "kyohud_casing_ticker"
 local CASING_A_NAME = "kyohud_casing_a"
 local CASING_B_NAME = "kyohud_casing_b"
 local CASING_BG_NAME = "kyohud_casing_bg"
-local CASING_ICON_NAME = "kyohud_casing_icon"
-local REF_CASING_TICKER_W = 340
-local REF_CASING_TICKER_SPEED = 60
-local REF_CASING_TICKER_GAP = 40
+local REF_CASING_TICKER_SPEED = 43
+local REF_CASING_TICKER_GAP = 0
+local CASING_TICKER_SUFFIX = "   ///   "
 
 local CALL_OK = "ok"
 local CALL_MISSING = "missing"
@@ -53,7 +50,6 @@ AL._root_panel = AL._root_panel
 AL._parent_panel = AL._parent_panel
 AL._manager = AL._manager
 AL._timer_prim = AL._timer_prim
-AL._status_prim = AL._status_prim
 AL._title_prim = AL._title_prim
 AL._layout_cache = AL._layout_cache
 AL._render_verified = AL._render_verified or false
@@ -61,7 +57,6 @@ AL._render_failed = AL._render_failed or false
 AL._last_poll_time = AL._last_poll_time
 AL._snapshot_taken = AL._snapshot_taken or false
 AL._cached_timer_text = AL._cached_timer_text
-AL._cached_status_text = AL._cached_status_text
 AL._cached_title_text = AL._cached_title_text
 AL._cached_font = AL._cached_font
 AL._cached_font_size = AL._cached_font_size
@@ -122,11 +117,9 @@ AL._casing_native_generation = AL._casing_native_generation or 0
 AL._whisper_mode = AL._whisper_mode
 
 AL._casing_bg = AL._casing_bg
-AL._casing_icon = AL._casing_icon
 AL._pnr_bg = AL._pnr_bg
-AL._pnr_icon = AL._pnr_icon
-AL._pnr_status_bg = AL._pnr_status_bg
-AL._pnr_timer_measured_w = AL._pnr_timer_measured_w or 0
+AL._pnr_time_bg = AL._pnr_time_bg
+AL._probe = AL._probe
 
 AL._casing_closing = AL._casing_closing or false
 AL._casing_close_manager = AL._casing_close_manager
@@ -149,6 +142,48 @@ local function al_is_finite(v)
     if v ~= v then return false end
     if v == math.huge or v == -math.huge then return false end
     return true
+end
+
+local function al_probe_begin()
+    local rt = kyohud.hud.runtime
+    local p = rt and rt._residual_probe
+    if not p or not p.active or p.done then return nil end
+    if type(rt._residual_stamp) ~= "function" then return nil end
+    local meta = AL._probe
+    if meta and meta.source == p and meta.samples >= PROBE_MAX_SAMPLES then return nil end
+    local ok, start = pcall(rt._residual_stamp, rt)
+    if not ok or not al_is_finite(start) then return nil end
+    return start
+end
+
+local function al_probe_end(phase, start)
+    if start == nil then return end
+    local rt = kyohud.hud.runtime
+    local p = rt and rt._residual_probe
+    if not p or not p.active or p.done then return end
+    if type(rt._residual_stamp) ~= "function" then return end
+    local meta = AL._probe
+    if not meta or meta.source ~= p then
+        meta = {source = p, samples = 0, phases = {}}
+        AL._probe = meta
+    end
+    if meta.samples >= PROBE_MAX_SAMPLES then return end
+    local ok, now = pcall(rt._residual_stamp, rt)
+    if not ok or not al_is_finite(now) then return end
+    local delta = now - start
+    if not al_is_finite(delta) or delta < 0 then return end
+    local agg = meta.phases[phase]
+    if not agg then
+        agg = {count = 0, sum = 0, max = 0}
+        meta.phases[phase] = agg
+    end
+    agg.count = agg.count + 1
+    agg.sum = agg.sum + delta
+    if delta > agg.max then agg.max = delta end
+    meta.samples = meta.samples + 1
+    if type(rt._residual_record) == "function" and type(p.phases) == "table" and p.phases[phase] then
+        rt:_residual_record(phase, start)
+    end
 end
 
 local function is_finite_nonneg(v)
@@ -180,26 +215,6 @@ local function al_safe_call(obj, method_name, ...)
     return CALL_OK, result
 end
 
-local function al_create_bitmap(parent, opts)
-    if not parent or not al_panel_alive(parent) then return CALL_MISSING, nil end
-    local texture_path = opts and opts.texture
-    if texture_path and DB~=nil then
-        AL._presentation_textures = AL._presentation_textures or {}
-        local available = AL._presentation_textures[texture_path]
-        if available==nil then
-            local ok, found = pcall(function()
-                local has = DB.has
-                if type(has)~="function" then return false end
-                return has(DB,Idstring("texture"),Idstring(texture_path))
-            end)
-            available = ok and found==true
-            AL._presentation_textures[texture_path] = available
-        end
-        if not available then return CALL_ERROR,nil end
-    end
-    return al_safe_call(parent, "bitmap", opts)
-end
-
 local function al_read_color(prim)
     if not prim or not al_panel_alive(prim) then return nil end
     local ok_c, c = pcall(function() return prim:color() end)
@@ -213,12 +228,6 @@ local function al_read_color(prim)
         or not al_is_finite(r) or not al_is_finite(g) or not al_is_finite(b)
         or not al_is_finite(a) or not al_is_finite(alpha) then return nil end
     return c
-end
-
-local function al_texture_matches(actual, expected)
-    if type(actual) == "string" then return actual == expected end
-    local ok, same = pcall(function() return actual:key() == Idstring(expected):key() end)
-    return ok and same == true
 end
 
 local function al_shape(p, x, y, w, h)
@@ -267,18 +276,19 @@ local function al_text_width(p)
     end
 end
 
-local DARK_R = 0x0B / 255
-local DARK_G = 0x0D / 255
-local DARK_B = 0x11 / 255
-local CYAN_R = 0x7F / 255
-local CYAN_G = 0xCD / 255
-local CYAN_B = 0xE3 / 255
-local AMBER_R = 0.8
-local AMBER_G = 0.6
-local AMBER_B = 0.2
-
-local CASING_TEXTURE_STEALTH = "guis/textures/pd2/hud_icon_stealthbox"
-local PNR_TEXTURE_NORETURN = "guis/textures/pd2/hud_icon_noreturnbox"
+local DARK_R = 0x10 / 255
+local DARK_G = 0x11 / 255
+local DARK_B = 0x14 / 255
+local DARK_A = 0xED / 255
+local PNR_R = 1
+local PNR_G = 0x75 / 255
+local PNR_B = 0x6A / 255
+local CASING_R = 0x9E / 255
+local CASING_G = 0xDB / 255
+local CASING_B = 0xEB / 255
+local INK_R = 0x13 / 255
+local INK_G = 0x14 / 255
+local INK_B = 0x16 / 255
 
 local function al_get_runtime_root()
     local rt = kyohud.hud.runtime
@@ -429,8 +439,12 @@ function AL:snapshot(manager)
                 self._data_dirty = true
             end
         else
-            if self._casing_active and not self._casing_mode then
-                -- native casing closed, clear if we captured it
+            if self._casing_active and not self._casing_closing then
+                -- Native casing ended without a close transition (idle source):
+                -- clear captured mode so owned alerts release and stop masking.
+                self._casing_active = false
+                self._casing_mode = nil
+                self._data_dirty = true
             end
         end
     end
@@ -600,9 +614,15 @@ function AL:_compute_layout(parent_w, parent_h)
         local obj = layout.objectives_region(parent_w, parent_h)
         if obj and geom.root_x < obj.w and geom.root_y < obj.h then return nil end
     end
-    local title_x = REF_PNR_TITLE_X * es
-    local timer_right = REF_PNR_TIMER_RIGHT * es
-    local status_font = math.max(MIN_FONT_SIZE, math.floor(REF_PNR_STATUS_FONT * es))
+    local ticker_h = geom.ticker.h
+    local left_w = geom.root_w * PNR_PLATE_RATIO
+    local gap_w = geom.root_w * PNR_GAP_RATIO
+    local right_x = left_w + gap_w
+    local right_w = geom.root_w - right_x
+    local title_w = left_w - (PNR_TITLE_PAD_LEFT + PNR_TITLE_PAD_RIGHT) * es
+    local timer_w = right_w - (PNR_TIMER_PAD_LEFT + PNR_TIMER_PAD_RIGHT) * es
+    if left_w <= 0 or right_w <= 0 or ticker_h <= 0 or title_w <= 0 or timer_w <= 0 then return nil end
+    local timer_font = math.max(MIN_FONT_SIZE, math.floor(REF_PNR_TIMER_FONT * es))
     return {
         es = es,
         root_x = geom.root_x,
@@ -610,14 +630,12 @@ function AL:_compute_layout(parent_w, parent_h)
         root_w = geom.root_w,
         root_h = geom.root_h,
         font_size = geom.ticker_font,
-        bg = geom.bg,
-        icon = geom.status,
-        title_x = title_x,
-        timer_right = timer_right,
-        title = { x = title_x, y = 0, w = 0, h = geom.ticker.h },
-        timer = { x = 0, y = 0, w = 0, h = geom.ticker.h },
-        status_font = status_font,
-        status = { x = 0, y = geom.counter_y, w = geom.root_w, h = geom.counter_h },
+        timer_font = timer_font,
+        ticker_h = ticker_h,
+        bg = { x = 0, y = 0, w = left_w, h = ticker_h },
+        time_bg = { x = right_x, y = 0, w = right_w, h = ticker_h },
+        title = { x = PNR_TITLE_PAD_LEFT * es, y = 0, w = title_w, h = ticker_h },
+        timer = { x = right_x + PNR_TIMER_PAD_LEFT * es, y = 0, w = timer_w, h = ticker_h },
     }
 end
 
@@ -636,13 +654,6 @@ function AL:_resolve_title_text()
     return resolve_loc_text("ky_hud_pnr_title", "POINT OF NO RETURN")
 end
 
-function AL:_resolve_status_text()
-    if self._state.inside == true then
-        return resolve_loc_text("ky_hud_pnr_inside", "INSIDE")
-    end
-    return resolve_loc_text("ky_hud_pnr_outside", "OUTSIDE")
-end
-
 function AL:_resolve_timer_text()
     return format_pnr_timer(self._state.timer) or "00:00"
 end
@@ -657,7 +668,7 @@ function AL:_ensure_pnr_bg()
     local status, prim = al_safe_call(self._root_panel, "rect", {
         name = PNR_BG_NAME,
         x = bg.x, y = bg.y, w = bg.w, h = bg.h,
-        color = Color(1, CYAN_R, CYAN_G, CYAN_B),
+        color = Color(1, PNR_R, PNR_G, PNR_B),
         visible = true,
         layer = 0,
     })
@@ -666,54 +677,23 @@ function AL:_ensure_pnr_bg()
     end
 end
 
-function AL:_ensure_pnr_icon()
-    if self._pnr_icon and al_panel_alive(self._pnr_icon) then return end
+function AL:_ensure_pnr_time_bg()
+    if self._pnr_time_bg and al_panel_alive(self._pnr_time_bg) then return end
     if not self._root_panel or not al_panel_alive(self._root_panel) then return end
     if not self._layout_cache then return end
     local layout = self._layout_cache
-    local icon = layout.icon
-    if not icon then return end
-    local status, prim = al_create_bitmap(self._root_panel, {
-        name = PNR_ICON_NAME,
-        texture = PNR_TEXTURE_NORETURN,
-        x = icon.x, y = icon.y, w = icon.w, h = icon.h,
+    local bg = layout.time_bg
+    if not bg then return end
+    local status, prim = al_safe_call(self._root_panel, "rect", {
+        name = PNR_TIME_BG_NAME,
+        x = bg.x, y = bg.y, w = bg.w, h = bg.h,
+        color = Color(DARK_A, DARK_R, DARK_G, DARK_B),
         visible = true,
-        layer = 1,
+        layer = 0,
     })
     if status == CALL_OK and prim then
-        self._pnr_icon = prim
+        self._pnr_time_bg = prim
     end
-end
-
-function AL:_measure_and_place_timer()
-    if not self._timer_prim or not al_panel_alive(self._timer_prim) then return end
-    if not self._layout_cache then return end
-    local layout = self._layout_cache
-    local ok_mr, _, _, mw, mh = pcall(function() return self._timer_prim:text_rect() end)
-    if not ok_mr or not al_is_finite(mw) or mw <= 0 then return end
-    local measured_w = math.ceil(mw)
-    local timer_x = layout.timer_right - measured_w
-    if timer_x < 0 then timer_x = 0 end
-    al_safe_call(self._timer_prim, "set_shape", timer_x, 0, measured_w, layout.timer.h)
-    self._pnr_timer_measured_w = measured_w
-end
-
-function AL:_compute_title_available_w()
-    if not self._layout_cache then return 0 end
-    local layout = self._layout_cache
-    local timer_x = 0
-    if self._timer_prim and al_panel_alive(self._timer_prim) then
-        local ok_tx, tx = al_safe_call(self._timer_prim, "x")
-        if ok_tx == CALL_OK and al_is_finite(tx) then
-            timer_x = tx
-        end
-    end
-    if timer_x <= 0 then
-        timer_x = layout.timer_right - (self._pnr_timer_measured_w or 0)
-    end
-    local available = timer_x - REF_PNR_TITLE_GAP * (layout.es or 1) - layout.title_x
-    if available < 0 then available = 0 end
-    return available
 end
 
 function AL:_ensure_title_prim()
@@ -723,17 +703,15 @@ function AL:_ensure_title_prim()
     local font = self:_get_font()
     local layout = self._layout_cache
     local text = self:_resolve_title_text()
-    local available_w = self:_compute_title_available_w()
-    if available_w <= 0 then available_w = layout.root_w end
     local status, prim = al_safe_call(self._root_panel, "text", {
         name = PNR_TITLE_NAME,
         text = text,
         font = font,
         font_size = layout.font_size,
-        color = Color(1, 1, 0, 0),
-        x = layout.title_x, y = 0,
-        w = available_w, h = layout.timer.h,
-        align = "left", vertical = "center",
+        color = Color(1, INK_R, INK_G, INK_B),
+        x = layout.title.x, y = layout.title.y,
+        w = layout.title.w, h = layout.title.h,
+        align = "center", vertical = "center",
         wrap = false, word_wrap = false,
         visible = true,
         layer = 1,
@@ -743,50 +721,6 @@ function AL:_ensure_title_prim()
         self._cached_title_text = text
         self._cached_font = font
         self._cached_font_size = layout.font_size
-    end
-end
-
-function AL:_ensure_status_bg_prim()
-    if self._pnr_status_bg and al_panel_alive(self._pnr_status_bg) then return end
-    if not self._root_panel or not al_panel_alive(self._root_panel) then return end
-    if not self._layout_cache then return end
-    local layout = self._layout_cache
-    local status, prim = al_safe_call(self._root_panel, "rect", {
-        name = PNR_STATUS_BG_NAME,
-        x = 0, y = layout.status.y, w = layout.root_w, h = layout.status.h,
-        color = Color(0.75, DARK_R, DARK_G, DARK_B),
-        visible = true,
-        layer = 0,
-    })
-    if status == CALL_OK and prim then
-        self._pnr_status_bg = prim
-    end
-end
-
-function AL:_ensure_status_prim()
-    if self._status_prim and al_panel_alive(self._status_prim) then return end
-    if not self._root_panel or not al_panel_alive(self._root_panel) then return end
-    if not self._layout_cache then return end
-    local font = self:_get_font()
-    local layout = self._layout_cache
-    local text = self:_resolve_status_text()
-    local status_x = layout.root_w - REF_PNR_STATUS_PAD * (layout.es or 1)
-    local status, prim = al_safe_call(self._root_panel, "text", {
-        name = PNR_STATUS_NAME,
-        text = text,
-        font = font,
-        font_size = layout.status_font,
-        color = Color(1, 1, 1, 1),
-        x = 0, y = layout.status.y,
-        w = status_x, h = layout.status.h,
-        align = "right", vertical = "center",
-        wrap = false, word_wrap = false,
-        visible = true,
-        layer = 1,
-    })
-    if status == CALL_OK and prim then
-        self._status_prim = prim
-        self._cached_status_text = text
     end
 end
 
@@ -801,11 +735,11 @@ function AL:_ensure_timer_prim()
         name = PNR_TIMER_NAME,
         text = text,
         font = font,
-        font_size = layout.font_size,
-        color = Color(1, 1, 0, 0),
-        x = 0, y = 0,
-        w = layout.root_w, h = layout.timer.h,
-        align = "right", vertical = "center",
+        font_size = layout.timer_font,
+        color = Color(1, PNR_R, PNR_G, PNR_B),
+        x = layout.timer.x, y = layout.timer.y,
+        w = layout.timer.w, h = layout.timer.h,
+        align = "center", vertical = "center",
         wrap = false, word_wrap = false,
         visible = true,
         layer = 1,
@@ -813,17 +747,14 @@ function AL:_ensure_timer_prim()
     if status == CALL_OK and prim then
         self._timer_prim = prim
         self._cached_timer_text = text
-        self:_measure_and_place_timer()
     end
 end
 
 function AL:_ensure_primitives()
     self:_ensure_pnr_bg()
-    self:_ensure_pnr_icon()
+    self:_ensure_pnr_time_bg()
     self:_ensure_timer_prim()
     self:_ensure_title_prim()
-    self:_ensure_status_bg_prim()
-    self:_ensure_status_prim()
 end
 
 local function sync_text_prim(prim, new_text, cached_text)
@@ -850,19 +781,14 @@ local function sync_text_prim(prim, new_text, cached_text)
     return cached_text, changed
 end
 
-function AL:_sync_primitives()
+local function al_sync_primitives_body(self)
     local g = self._layout_cache
     if not g then return end
-    al_font_size(self._timer_prim, g.font_size)
+    al_font_size(self._timer_prim, g.timer_font)
     al_font_size(self._title_prim, g.font_size)
-    al_font_size(self._status_prim, g.status_font)
     self._cached_timer_text = sync_text_prim(self._timer_prim, self:_resolve_timer_text(), self._cached_timer_text)
-    self._cached_status_text = sync_text_prim(self._status_prim, self:_resolve_status_text(), self._cached_status_text)
-    local timer_w, status_w = al_text_width(self._timer_prim), al_text_width(self._status_prim)
-    if not timer_w or not status_w then return end
-    local pad, gap = REF_PNR_STATUS_PAD*g.es, REF_PNR_TITLE_GAP*g.es
-    local budget = g.timer_right-timer_w-gap-g.title_x
-    if budget<=0 or status_w+2*pad>g.root_w then return end
+    local budget = g.title and g.title.w or 0
+    if budget <= 0 then return end
     local source = self:_resolve_title_text()
     local _, actual_title = al_safe_call(self._title_prim,"text")
     local actual_width = al_text_width(self._title_prim)
@@ -886,21 +812,24 @@ function AL:_sync_primitives()
         self._pnr_title_source, self._pnr_title_budget, self._pnr_title_font = source, budget, g.font_size
     end
     sync_text_prim(self._title_prim, self._cached_title_text, self._cached_title_text)
-    self._pnr_timer_region = {x=g.timer_right-timer_w,y=0,w=timer_w,h=g.timer.h}
-    self._pnr_title_region = {x=g.title_x,y=0,w=budget,h=g.timer.h}
-    self._pnr_status_region = {x=g.root_w-status_w-pad,y=g.status.y,w=status_w,h=g.status.h}
-    self._pnr_status_bg_region = {x=g.root_w-status_w-2*pad,y=g.status.y,w=status_w+2*pad,h=g.status.h}
-    local t, title, s, bg = self._pnr_timer_region, self._pnr_title_region, self._pnr_status_region, self._pnr_status_bg_region
+    self._pnr_time_bg_region = {x=g.time_bg.x, y=g.time_bg.y, w=g.time_bg.w, h=g.time_bg.h}
+    self._pnr_timer_region = {x=g.timer.x, y=g.timer.y, w=g.timer.w, h=g.timer.h}
+    self._pnr_title_region = {x=g.title.x, y=g.title.y, w=g.title.w, h=g.title.h}
+    local t, title, bg, time_bg = self._pnr_timer_region, self._pnr_title_region, g.bg, self._pnr_time_bg_region
+    al_shape(self._pnr_bg, bg.x, bg.y, bg.w, bg.h)
+    al_shape(self._pnr_time_bg, time_bg.x, time_bg.y, time_bg.w, time_bg.h)
     al_shape(self._timer_prim, t.x,t.y,t.w,t.h)
     al_shape(self._title_prim, title.x,title.y,title.w,title.h)
-    al_shape(self._status_prim, s.x,s.y,s.w,s.h)
-    al_shape(self._pnr_status_bg, bg.x,bg.y,bg.w,bg.h)
-    al_style(self._pnr_bg, CYAN_R,CYAN_G,CYAN_B,1,0)
-    al_style(self._pnr_status_bg, DARK_R,DARK_G,DARK_B,.75,0)
-    al_style(self._title_prim, 17/255,17/255,17/255,1,1)
-    al_style(self._timer_prim, 17/255,17/255,17/255,1,1)
-    al_style(self._status_prim, 201/255,209/255,216/255,1,1)
-    al_style(self._pnr_icon, 1,1,1,1,1)
+    al_style(self._pnr_bg, PNR_R,PNR_G,PNR_B,1,0)
+    al_style(self._pnr_time_bg, DARK_R,DARK_G,DARK_B,DARK_A,0)
+    al_style(self._title_prim, INK_R,INK_G,INK_B,1,1)
+    al_style(self._timer_prim, PNR_R,PNR_G,PNR_B,1,1)
+end
+
+function AL:_sync_primitives()
+    local started = al_probe_begin()
+    al_sync_primitives_body(self)
+    if started then al_probe_end("alerts_pnr_sync", started) end
 end
 
 function AL:_update_layout()
@@ -922,11 +851,13 @@ function AL:_update_layout()
         or self._layout_cache.root_w ~= new_layout.root_w
         or self._layout_cache.root_h ~= new_layout.root_h
         or self._layout_cache.font_size ~= new_layout.font_size
+        or self._layout_cache.timer_font ~= new_layout.timer_font
+        or self._layout_cache.ticker_h ~= new_layout.ticker_h
     self._layout_cache = new_layout
     if not changed then
         al_shape(self._root_panel, new_layout.root_x,new_layout.root_y,new_layout.root_w,new_layout.root_h)
         al_shape(self._pnr_bg, new_layout.bg.x,new_layout.bg.y,new_layout.bg.w,new_layout.bg.h)
-        al_shape(self._pnr_icon, new_layout.icon.x,new_layout.icon.y,new_layout.icon.w,new_layout.icon.h)
+        al_shape(self._pnr_time_bg, new_layout.time_bg.x,new_layout.time_bg.y,new_layout.time_bg.w,new_layout.time_bg.h)
         return
     end
     local rs = al_safe_call(self._root_panel, "set_shape", new_layout.root_x, new_layout.root_y, new_layout.root_w, new_layout.root_h)
@@ -937,28 +868,16 @@ function AL:_update_layout()
     if self._pnr_bg and al_panel_alive(self._pnr_bg) and new_layout.bg then
         al_safe_call(self._pnr_bg, "set_shape", new_layout.bg.x, new_layout.bg.y, new_layout.bg.w, new_layout.bg.h)
     end
-    if self._pnr_icon and al_panel_alive(self._pnr_icon) and new_layout.icon then
-        al_safe_call(self._pnr_icon, "set_shape", new_layout.icon.x, new_layout.icon.y, new_layout.icon.w, new_layout.icon.h)
-    end
-    if self._pnr_status_bg and al_panel_alive(self._pnr_status_bg) then
-        al_safe_call(self._pnr_status_bg, "set_shape", 0, new_layout.status.y, new_layout.root_w, new_layout.status.h)
+    if self._pnr_time_bg and al_panel_alive(self._pnr_time_bg) and new_layout.time_bg then
+        al_safe_call(self._pnr_time_bg, "set_shape", new_layout.time_bg.x, new_layout.time_bg.y, new_layout.time_bg.w, new_layout.time_bg.h)
     end
     if self._title_prim and al_panel_alive(self._title_prim) then
         al_safe_call(self._title_prim, "set_font_size", new_layout.font_size)
+        al_safe_call(self._title_prim, "set_shape", new_layout.title.x, new_layout.title.y, new_layout.title.w, new_layout.title.h)
     end
     if self._timer_prim and al_panel_alive(self._timer_prim) then
-        al_safe_call(self._timer_prim, "set_font_size", new_layout.font_size)
-        self:_measure_and_place_timer()
-    end
-    if self._status_prim and al_panel_alive(self._status_prim) then
-        al_safe_call(self._status_prim, "set_shape", 0, new_layout.status.y, new_layout.root_w - REF_PNR_STATUS_PAD * (new_layout.es or 1), new_layout.status.h)
-        al_safe_call(self._status_prim, "set_font_size", new_layout.status_font)
-    end
-    if self._timer_prim and al_panel_alive(self._timer_prim) then
-        local available_w = self:_compute_title_available_w()
-        if self._title_prim and al_panel_alive(self._title_prim) and available_w > 0 then
-            al_safe_call(self._title_prim, "set_shape", new_layout.title_x, 0, available_w, new_layout.timer.h)
-        end
+        al_safe_call(self._timer_prim, "set_font_size", new_layout.timer_font)
+        al_safe_call(self._timer_prim, "set_shape", new_layout.timer.x, new_layout.timer.y, new_layout.timer.w, new_layout.timer.h)
     end
     self._cached_font_size = new_layout.font_size
     self._layout_cache = new_layout
@@ -976,17 +895,18 @@ function AL:_verify_render()
     return false
 end
 
-function AL:_verify_pnr_render()
+local function al_verify_pnr_body(self)
     if not self._layout_cache then
         self._render_verified = false
         return false
     end
     local geom = self._layout_cache
-    if not al_is_finite(geom.root_w) or not al_is_finite(geom.root_h) or not al_is_finite(geom.font_size) then
+    if not al_is_finite(geom.root_w) or not al_is_finite(geom.root_h)
+        or not al_is_finite(geom.font_size) or not al_is_finite(geom.timer_font) then
         self._render_verified = false
         return false
     end
-    if geom.root_w <= 0 or geom.root_h <= 0 or geom.font_size <= 0 then
+    if geom.root_w <= 0 or geom.root_h <= 0 or geom.font_size <= 0 or geom.timer_font <= 0 then
         self._render_verified = false
         return false
     end
@@ -1025,18 +945,14 @@ function AL:_verify_pnr_render()
         return false
     end
 
-    if not self:_verify_decoration(self._pnr_bg, PNR_BG_NAME, geom.bg, CYAN_R, CYAN_G, CYAN_B, 1)
-        or not al_style_matches(self._pnr_bg,CYAN_R,CYAN_G,CYAN_B,1,0) then
+    if not self:_verify_decoration(self._pnr_bg, PNR_BG_NAME, geom.bg, PNR_R, PNR_G, PNR_B, 1)
+        or not al_style_matches(self._pnr_bg,PNR_R,PNR_G,PNR_B,1,0) then
         self._render_verified = false
         return false
     end
-    if not self:_verify_icon(self._pnr_icon, PNR_ICON_NAME, geom.icon, PNR_TEXTURE_NORETURN)
-        or not al_style_matches(self._pnr_icon,1,1,1,1,1) then
-        self._render_verified = false
-        return false
-    end
-    if not self._pnr_status_bg_region or not self:_verify_decoration(self._pnr_status_bg, PNR_STATUS_BG_NAME, self._pnr_status_bg_region, DARK_R, DARK_G, DARK_B, 0.75)
-        or not al_style_matches(self._pnr_status_bg,DARK_R,DARK_G,DARK_B,.75,0) then
+    if not self._pnr_time_bg_region
+        or not self:_verify_decoration(self._pnr_time_bg, PNR_TIME_BG_NAME, self._pnr_time_bg_region, DARK_R, DARK_G, DARK_B, DARK_A)
+        or not al_style_matches(self._pnr_time_bg,DARK_R,DARK_G,DARK_B,DARK_A,0) then
         self._render_verified = false
         return false
     end
@@ -1080,13 +996,8 @@ function AL:_verify_pnr_render()
         return true
     end
 
-    if not check_leaf(self._title_prim, PNR_TITLE_NAME, self._cached_title_text, self._pnr_title_region)
-        or not al_style_matches(self._title_prim,17/255,17/255,17/255,1,1) then
-        self._render_verified = false
-        return false
-    end
-    if not check_leaf(self._status_prim, PNR_STATUS_NAME, self._cached_status_text, self._pnr_status_region, geom.status_font)
-        or not al_style_matches(self._status_prim,201/255,209/255,216/255,1,1) then
+    if not check_leaf(self._title_prim, PNR_TITLE_NAME, self._cached_title_text, self._pnr_title_region, geom.font_size)
+        or not al_style_matches(self._title_prim,INK_R,INK_G,INK_B,1,1) then
         self._render_verified = false
         return false
     end
@@ -1099,28 +1010,21 @@ function AL:_verify_pnr_render()
         self._render_verified = false
         return false
     end
-    if not check_leaf(self._timer_prim, PNR_TIMER_NAME, self._cached_timer_text, self._pnr_timer_region)
-        or not al_style_matches(self._timer_prim,17/255,17/255,17/255,1,1) then
-        self._render_verified = false
-        return false
-    end
-    local ok_trx, trx = al_safe_call(self._timer_prim, "x")
-    local ok_trw, trw = al_safe_call(self._timer_prim, "w")
-    if ok_trx ~= CALL_OK or ok_trw ~= CALL_OK then
-        self._render_verified = false
-        return false
-    end
-    if not al_is_finite(trx) or not al_is_finite(trw) then
-        self._render_verified = false
-        return false
-    end
-    if math.abs((trx + trw) - geom.timer_right) > tol then
+    if not check_leaf(self._timer_prim, PNR_TIMER_NAME, self._cached_timer_text, self._pnr_timer_region, geom.timer_font)
+        or not al_style_matches(self._timer_prim,PNR_R,PNR_G,PNR_B,1,1) then
         self._render_verified = false
         return false
     end
 
     self._render_verified = true
     return true
+end
+
+function AL:_verify_pnr_render()
+    local started = al_probe_begin()
+    local ok = al_verify_pnr_body(self)
+    if started then al_probe_end("alerts_verify_pnr", started) end
+    return ok
 end
 
 function AL:_verify_decoration(prim, child_name, region, er, eg, eb, ea)
@@ -1155,38 +1059,6 @@ function AL:_verify_decoration(prim, child_name, region, er, eg, eb, ea)
             return false
         end
         if ea ~= nil and math.abs(c.a - ea) > 0.05 then
-            return false
-        end
-    end
-    return true
-end
-
-function AL:_verify_icon(prim, child_name, region, expected_texture)
-    if not prim or not al_panel_alive(prim) then return false end
-    local ok_ch, ch = pcall(function() return self._root_panel:child(child_name) end)
-    if not ok_ch or ch ~= prim then return false end
-    local ok_pr, pr = pcall(function() return prim:parent() end)
-    if not ok_pr or pr ~= self._root_panel then return false end
-    local ok_v, v = pcall(function() return prim:visible() end)
-    if not ok_v or v ~= true then return false end
-    local ok_tex, tex = pcall(function() return prim:texture_name() end)
-    if not ok_tex or not al_texture_matches(tex, expected_texture) then
-        return false
-    end
-    local tol = 0.5
-    local s_px, px = al_safe_call(prim, "x")
-    local s_py, py = al_safe_call(prim, "y")
-    local s_pw, pw = al_safe_call(prim, "w")
-    local s_ph, ph = al_safe_call(prim, "h")
-    if s_px ~= CALL_OK or s_py ~= CALL_OK or s_pw ~= CALL_OK or s_ph ~= CALL_OK then
-        return false
-    end
-    if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then
-        return false
-    end
-    if region then
-        if math.abs(px - region.x) > tol or math.abs(py - region.y) > tol
-            or math.abs(pw - region.w) > tol or math.abs(ph - region.h) > tol then
             return false
         end
     end
@@ -1248,15 +1120,7 @@ function AL:_resolve_casing_ticker_text()
     if not label then
         label = (self._casing_mode == "civilian") and "CIVILIAN MODE" or "CASING MODE"
     end
-    local sep
-    if ok_loc and loc then
-        local ok_s, s = pcall(function() return loc:text("hud_assault_end_line") end)
-        if ok_s and type(s) == "string" and s ~= "" and not s:find("^LOC:") then
-            sep = s
-        end
-    end
-    if not sep then sep = "------------------------" end
-    return label .. "  " .. sep
+    return label .. CASING_TICKER_SUFFIX
 end
 
 function AL:_resolve_native_targets()
@@ -1753,9 +1617,10 @@ function AL:_compute_casing_layout(parent_w, parent_h)
         local obj = layout.objectives_region(parent_w, parent_h)
         if obj and geom.root_x < obj.w and geom.root_y < obj.h then return nil end
     end
-    local ticker_w = REF_CASING_TICKER_W * es
+    local ticker_w = geom.ticker.w
     local ticker_h = geom.ticker.h
     local font_size = geom.ticker_font
+    if ticker_w <= 0 or ticker_h <= 0 then return nil end
     return {
         es = es,
         root_x = geom.root_x, root_y = geom.root_y,
@@ -1763,7 +1628,6 @@ function AL:_compute_casing_layout(parent_w, parent_h)
         font_size = font_size,
         ticker = { x = 0, y = 0, w = ticker_w, h = ticker_h },
         bg = geom.bg,
-        icon = geom.status,
     }
 end
 
@@ -1793,9 +1657,6 @@ function AL:_update_casing_layout()
     end
     if self._casing_bg and al_panel_alive(self._casing_bg) and new_layout.bg then
         al_safe_call(self._casing_bg, "set_shape", new_layout.bg.x, new_layout.bg.y, new_layout.bg.w, new_layout.bg.h)
-    end
-    if self._casing_icon and al_panel_alive(self._casing_icon) and new_layout.icon then
-        al_safe_call(self._casing_icon, "set_shape", new_layout.icon.x, new_layout.icon.y, new_layout.icon.w, new_layout.icon.h)
     end
     if self._casing_a and al_panel_alive(self._casing_a) then
         al_safe_call(self._casing_a, "set_font_size", new_layout.font_size)
@@ -1842,7 +1703,7 @@ function AL:_ensure_casing_ticker_texts()
     if not self._casing_layout_cache then return end
     local font = self:_get_font()
     local layout = self._casing_layout_cache
-    local text_color = Color(1, AMBER_R, AMBER_G, AMBER_B)
+    local text_color = Color(1, CASING_R, CASING_G, CASING_B)
     local ticker_text = self:_resolve_casing_ticker_text()
     local sa, pa = al_safe_call(self._casing_ticker_panel, "text", {
         name = CASING_A_NAME,
@@ -1901,7 +1762,7 @@ function AL:_ensure_casing_bg()
     local status, prim = al_safe_call(self._casing_root_panel, "rect", {
         name = CASING_BG_NAME,
         x = bg.x, y = bg.y, w = bg.w, h = bg.h,
-        color = Color(0.80, DARK_R, DARK_G, DARK_B),
+        color = Color(DARK_A, DARK_R, DARK_G, DARK_B),
         visible = true,
         layer = 0,
     })
@@ -1910,28 +1771,8 @@ function AL:_ensure_casing_bg()
     end
 end
 
-function AL:_ensure_casing_icon()
-    if self._casing_icon and al_panel_alive(self._casing_icon) then return end
-    if not self._casing_root_panel or not al_panel_alive(self._casing_root_panel) then return end
-    if not self._casing_layout_cache then return end
-    local layout = self._casing_layout_cache
-    local icon = layout.icon
-    if not icon then return end
-    local status, prim = al_create_bitmap(self._casing_root_panel, {
-        name = CASING_ICON_NAME,
-        texture = CASING_TEXTURE_STEALTH,
-        x = icon.x, y = icon.y, w = icon.w, h = icon.h,
-        visible = true,
-        layer = 1,
-    })
-    if status == CALL_OK and prim then
-        self._casing_icon = prim
-    end
-end
-
 function AL:_ensure_casing_primitives()
     self:_ensure_casing_bg()
-    self:_ensure_casing_icon()
     self:_ensure_casing_ticker_panel()
     self:_ensure_casing_ticker_texts()
 end
@@ -1960,14 +1801,13 @@ function AL:_sync_casing_ticker_text()
     end
 end
 
-function AL:_sync_casing_primitives()
+local function al_sync_casing_primitives_body(self)
     local g = self._casing_layout_cache
     if not g then return end
     self:_sync_casing_ticker_text()
     al_shape(self._casing_root_panel,g.root_x,g.root_y,g.root_w,g.root_h)
     al_shape(self._casing_ticker_panel,g.ticker.x,g.ticker.y,g.ticker.w,g.ticker.h)
     al_shape(self._casing_bg,g.bg.x,g.bg.y,g.bg.w,g.bg.h)
-    al_shape(self._casing_icon,g.icon.x,g.icon.y,g.icon.w,g.icon.h)
     al_font_size(self._casing_a,g.font_size)
     al_font_size(self._casing_b,g.font_size)
     local ok, _, _, w = pcall(function() return self._casing_a:text_rect() end)
@@ -1980,13 +1820,18 @@ function AL:_sync_casing_primitives()
         al_shape(self._casing_a,self._casing_x_a,0,w,g.ticker.h)
         al_shape(self._casing_b,self._casing_x_b,0,w,g.ticker.h)
     end
-    al_style(self._casing_bg,DARK_R,DARK_G,DARK_B,.8,0)
-    al_style(self._casing_icon,1,1,1,1,1)
-    al_style(self._casing_a,AMBER_R,AMBER_G,AMBER_B,1,1)
-    al_style(self._casing_b,AMBER_R,AMBER_G,AMBER_B,1,1)
+    al_style(self._casing_bg,DARK_R,DARK_G,DARK_B,DARK_A,0)
+    al_style(self._casing_a,CASING_R,CASING_G,CASING_B,1,1)
+    al_style(self._casing_b,CASING_R,CASING_G,CASING_B,1,1)
 end
 
-function AL:_update_casing_ticker(dt)
+function AL:_sync_casing_primitives()
+    local started = al_probe_begin()
+    al_sync_casing_primitives_body(self)
+    if started then al_probe_end("alerts_casing_sync", started) end
+end
+
+local function al_update_casing_ticker_body(self, dt)
     if not self._casing_a or not al_panel_alive(self._casing_a) then return end
     if not self._casing_b or not al_panel_alive(self._casing_b) then return end
     if not self._casing_ticker_panel or not al_panel_alive(self._casing_ticker_panel) then return end
@@ -2006,7 +1851,13 @@ function AL:_update_casing_ticker(dt)
     self._casing_x_b = bx
 end
 
-function AL:_verify_casing_render()
+function AL:_update_casing_ticker(dt)
+    local started = al_probe_begin()
+    al_update_casing_ticker_body(self, dt)
+    if started then al_probe_end("alerts_casing_tick", started) end
+end
+
+local function al_verify_casing_body(self)
     if not self._casing_layout_cache then
         self._casing_render_verified = false
         return false
@@ -2078,11 +1929,9 @@ function AL:_verify_casing_render()
         closing_root_alpha = self._casing_close_exit_alpha
     end
     local bg_eff_color_alpha = nil
-    local icon_eff_color_alpha = nil
     local ticker_eff_color_alpha = nil
     if closing_root_alpha ~= nil then
-        bg_eff_color_alpha = 0.80 * closing_root_alpha
-        icon_eff_color_alpha = closing_root_alpha
+        bg_eff_color_alpha = DARK_A * closing_root_alpha
         ticker_eff_color_alpha = closing_root_alpha
     end
     local ok_pr, pr = pcall(function() return self._casing_root_panel:parent() end)
@@ -2111,13 +1960,8 @@ function AL:_verify_casing_render()
         self._casing_render_verified = false
         return false
     end
-    if not self:_verify_casing_decoration(self._casing_bg, CASING_BG_NAME, geom.bg, DARK_R, DARK_G, DARK_B, 0.80, "_casing_bg", bg_eff_color_alpha)
-        or not al_style_matches(self._casing_bg,DARK_R,DARK_G,DARK_B,.8,0,bg_eff_color_alpha) then
-        self._casing_render_verified = false
-        return false
-    end
-    if not self:_verify_casing_icon(self._casing_icon, CASING_ICON_NAME, geom.icon, CASING_TEXTURE_STEALTH)
-        or not al_style_matches(self._casing_icon,1,1,1,1,1,icon_eff_color_alpha) then
+    if not self:_verify_casing_decoration(self._casing_bg, CASING_BG_NAME, geom.bg, DARK_R, DARK_G, DARK_B, DARK_A, "_casing_bg", bg_eff_color_alpha)
+        or not al_style_matches(self._casing_bg,DARK_R,DARK_G,DARK_B,DARK_A,0,bg_eff_color_alpha) then
         self._casing_render_verified = false
         return false
     end
@@ -2150,7 +1994,7 @@ function AL:_verify_casing_render()
         local expected_w = width_override or region.w
         if math.abs(pw - expected_w) > tol then return false end
         if math.abs(ph - region.h) > tol then return false end
-        if not al_style_matches(prim,AMBER_R,AMBER_G,AMBER_B,1,1,ticker_eff_color_alpha) then return false end
+        if not al_style_matches(prim,CASING_R,CASING_G,CASING_B,1,1,ticker_eff_color_alpha) then return false end
         local ok_parent, parent = pcall(function() return prim:parent() end)
         if not ok_parent or parent~=self._casing_ticker_panel then return false end
         local expected_x = prim==self._casing_a and self._casing_x_a or self._casing_x_b
@@ -2170,6 +2014,13 @@ function AL:_verify_casing_render()
     end
     self._casing_render_verified = true
     return true
+end
+
+function AL:_verify_casing_render()
+    local started = al_probe_begin()
+    local ok = al_verify_casing_body(self)
+    if started then al_probe_end("alerts_verify_casing", started) end
+    return ok
 end
 
 function AL:_verify_casing_decoration(prim, child_name, region, er, eg, eb, ea, _, expected_color_alpha)
@@ -2206,38 +2057,6 @@ function AL:_verify_casing_decoration(prim, child_name, region, er, eg, eb, ea, 
         local color_a_desired = expected_color_alpha
         if color_a_desired == nil then color_a_desired = ea end
         if color_a_desired ~= nil and math.abs(c.a - color_a_desired) > 0.05 then
-            return false
-        end
-    end
-    return true
-end
-
-function AL:_verify_casing_icon(prim, child_name, region, expected_texture)
-    if not prim or not al_panel_alive(prim) then return false end
-    local ok_ch, ch = pcall(function() return self._casing_root_panel:child(child_name) end)
-    if not ok_ch or ch ~= prim then return false end
-    local ok_pr, pr = pcall(function() return prim:parent() end)
-    if not ok_pr or pr ~= self._casing_root_panel then return false end
-    local ok_v, v = pcall(function() return prim:visible() end)
-    if not ok_v or v ~= true then return false end
-    local ok_tex, tex = pcall(function() return prim:texture_name() end)
-    if not ok_tex or not al_texture_matches(tex, expected_texture) then
-        return false
-    end
-    local tol = 0.5
-    local s_px, px = al_safe_call(prim, "x")
-    local s_py, py = al_safe_call(prim, "y")
-    local s_pw, pw = al_safe_call(prim, "w")
-    local s_ph, ph = al_safe_call(prim, "h")
-    if s_px ~= CALL_OK or s_py ~= CALL_OK or s_pw ~= CALL_OK or s_ph ~= CALL_OK then
-        return false
-    end
-    if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then
-        return false
-    end
-    if region then
-        if math.abs(px - region.x) > tol or math.abs(py - region.y) > tol
-            or math.abs(pw - region.w) > tol or math.abs(ph - region.h) > tol then
             return false
         end
     end
@@ -2490,7 +2309,6 @@ function AL:_destroy_casing_root()
     self._casing_a = nil
     self._casing_b = nil
     self._casing_bg = nil
-    self._casing_icon = nil
     self._casing_layout_cache = nil
     self._casing_render_verified = false
     self._casing_render_failed = false
@@ -2543,12 +2361,9 @@ function AL:mount(manager)
     if self._root_panel and not al_panel_alive(self._root_panel) then
         self._root_panel = nil
         self._title_prim = nil
-        self._status_prim = nil
         self._timer_prim = nil
         self._pnr_bg = nil
-        self._pnr_icon = nil
-        self._pnr_status_bg = nil
-        self._pnr_timer_measured_w = 0
+        self._pnr_time_bg = nil
     end
 
     local status, existing = al_safe_call(parent, "child", ALERTS_ROOT_NAME)
@@ -2626,19 +2441,16 @@ function AL:unmount()
         end
     end
     self._title_prim = nil
-    self._status_prim = nil
     self._timer_prim = nil
     self._pnr_bg = nil
-    self._pnr_icon = nil
-    self._pnr_status_bg = nil
-    self._pnr_timer_measured_w = 0
+    self._pnr_time_bg = nil
+    self._probe = nil
     self._parent_panel = nil
     self._mounted = false
     self._layout_cache = nil
     self._render_verified = false
     self._render_failed = false
     self._cached_timer_text = nil
-    self._cached_status_text = nil
     self._cached_title_text = nil
     self._cached_font = nil
     self._cached_font_size = nil
@@ -2696,12 +2508,9 @@ function AL:update(manager, t, dt)
         self._root_panel = nil
         self._parent_panel = nil
         self._title_prim = nil
-        self._status_prim = nil
         self._timer_prim = nil
         self._pnr_bg = nil
-        self._pnr_icon = nil
-        self._pnr_status_bg = nil
-        self._pnr_timer_measured_w = 0
+        self._pnr_time_bg = nil
         self._mounted = false
         self._layout_cache = nil
         self._render_verified = false
@@ -2713,7 +2522,6 @@ function AL:update(manager, t, dt)
         self._casing_a = nil
         self._casing_b = nil
         self._casing_bg = nil
-        self._casing_icon = nil
         self._casing_layout_cache = nil
         self._casing_render_verified = false
         if self._casing_closing then

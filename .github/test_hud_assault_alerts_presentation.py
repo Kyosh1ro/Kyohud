@@ -1,20 +1,17 @@
-"""LOT3a -- hud/assault.lua: Assault E composition presentation (RED state).
+"""R7 V3 -- hud/assault.lua: Assault banner presentation regression tests.
 
-E composition spec at 1920x1080 scale=1 (e=1):
-  - Ticker 340e x 40e, gap 3e, status bitmap 40e, upper row 383e
-  - Right margin 40e, top 36e
-  - Background ONLY behind ticker (not full root)
-  - Two dark intrinsic counter cells below, top gap 4e, height 26e
-  - Root height 70e (40+4+26)
-  - Counter ink #C9D1D8, cell bg #0B0D11 alpha 0.75
-  - Ticker ink #111111, ticker bg #F2E31B
-  - Status bitmap texture: guis/textures/pd2/hud_icon_assaultbox
-  - Counter icons: hostages=guis/textures/pd2/hud_icon_hostage; converted=nonempty native texture (chosen later)
-  - Numeric values "4" and "2" exact
-  - Cell width = text_rect_w + 20e padding + 16e icon + 6e gap
-  - Cells right-aligned in root with 3e gap
-
-RED: production uses old 380x76 layout with glyph text, not E composition.
+R7 V3 reference at 1920x1080 scale=1 (e=1):
+  - Root 383e x 78e at right margin 40e / top 36e.
+  - Upper row: 383e x 40e split into slanted title plate and status plate.
+    Title plate starts at x=0, width 241e before the 5e plate gap; status
+    plate x=246e, width 137e. Short oblique cuts extend plate bounds by
+    0.13*h (5.2e). No owned police-badge bitmap (native leaves remain leased).
+    Main title scrolls as a repeated ribbon in a distinct clipped panel;
+    the fixed status lane owns the difficulty/phase text.
+  - Counters: two dark intrinsic cells 66e wide, 34e high, 5e apart at y=44e.
+    Cell ink #101114 @ 237/255; counter text #FAFAFA, 22e, icons 24e.
+    Hostages icon native hud_icon_hostage; converted icon native atlas crop
+    (384,512,64,64). Cell geometry includes 0.13*h oblique cuts.
 """
 from pathlib import Path
 import unittest
@@ -185,8 +182,8 @@ def _lua_with_presentation_state(difficulty_stars=3, hostages=4,
     return lua, ok
 
 
-class AssaultECompositionRegressionTests(unittest.TestCase):
-    """Assault E composition: ticker+bitmap upper row, dark counter cells (RED)."""
+class AssaultR7V3PresentationTests(unittest.TestCase):
+    """R7 V3 Assault composition: slanted plates, dark status lane, counters."""
 
     def test_presentation_primitives_certified_state(self):
         """Each required primitive must pass negative corruption then restore positive."""
@@ -204,12 +201,14 @@ class AssaultECompositionRegressionTests(unittest.TestCase):
             A:update(managers.hud, 1.0, 0.05)
 
             assert(A:_verify_render(), "initial render must verify")
+            assert(A._glyph_prim == nil, "R7 V3 must not own a police-badge glyph")
 
             local function snap(p)
                 return {
                     x=p:x(), y=p:y(), w=p:w(), h=p:h(),
                     c=p._color and {r=p._color.r, g=p._color.g, b=p._color.b, a=p._color.a},
-                    v=p._visible, t=p._texture
+                    v=p._visible, t=p._texture, layer=p._layer,
+                    text=p._text and p._text or nil,
                 }
             end
 
@@ -217,6 +216,8 @@ class AssaultECompositionRegressionTests(unittest.TestCase):
                 p:set_shape(s.x, s.y, s.w, s.h)
                 if s.c then p:set_color(Color(s.c.a, s.c.r, s.c.g, s.c.b)) end
                 if s.v ~= nil then p:set_visible(s.v) end
+                if s.layer ~= nil then p:set_layer(s.layer) end
+                if s.text ~= nil and p.set_text then p:set_text(s.text) end
             end
 
             local function test_geom(f, p)
@@ -240,6 +241,7 @@ class AssaultECompositionRegressionTests(unittest.TestCase):
                 assert(not A:_verify_render(), f.."_h rejected")
                 p:set_shape(s.x, s.y, s.w, s.h)
                 assert(A:_verify_render(), f.."_h restore")
+                return s
             end
 
             local function test_vis(f, p)
@@ -266,6 +268,14 @@ class AssaultECompositionRegressionTests(unittest.TestCase):
                 assert(A:_verify_render(), f.."_alpha restore")
             end
 
+            local function test_layer(f, p)
+                local s = snap(p)
+                p:set_layer((s.layer or 0) + 7)
+                assert(not A:_verify_render(), f.."_layer rejected")
+                p:set_layer(s.layer)
+                assert(A:_verify_render(), f.."_layer restore")
+            end
+
             local function test_tex(f, p)
                 local s = snap(p)
                 local orig_method = p.texture_name
@@ -280,15 +290,71 @@ class AssaultECompositionRegressionTests(unittest.TestCase):
                 assert(A:_verify_render(), f.."_tex_path restore")
             end
 
+            local function test_text(f, p)
+                local s = snap(p)
+                p:set_text("CORRUPT")
+                assert(not A:_verify_render(), f.."_text rejected")
+                p:set_text(s.text)
+                assert(A:_verify_render(), f.."_text restore")
+            end
+
+            test_geom("bg_rect", A._bg_rect)
+            test_vis("bg_rect", A._bg_rect)
+            test_col("bg_rect", A._bg_rect)
+            test_alpha("bg_rect", A._bg_rect)
+            test_layer("bg_rect", A._bg_rect)
+
+            test_geom("status_bg", A._status_bg)
+            test_vis("status_bg", A._status_bg)
+            test_col("status_bg", A._status_bg)
+            test_alpha("status_bg", A._status_bg)
+            test_layer("status_bg", A._status_bg)
+
+            test_geom("ticker_panel", A._ticker_panel)
+            test_vis("ticker_panel", A._ticker_panel)
+            test_layer("ticker_panel", A._ticker_panel)
+
+            test_geom("ticker_a", A._ticker_a)
+            test_vis("ticker_a", A._ticker_a)
+            test_col("ticker_a", A._ticker_a)
+            test_alpha("ticker_a", A._ticker_a)
+            test_layer("ticker_a", A._ticker_a)
+            test_text("ticker_a", A._ticker_a)
+
+            test_geom("ticker_b", A._ticker_b)
+            test_vis("ticker_b", A._ticker_b)
+            test_col("ticker_b", A._ticker_b)
+            test_alpha("ticker_b", A._ticker_b)
+            test_layer("ticker_b", A._ticker_b)
+
+            test_geom("title_panel", A._title_panel)
+            test_vis("title_panel", A._title_panel)
+            test_layer("title_panel", A._title_panel)
+
+            test_geom("title_a", A._title_a)
+            test_vis("title_a", A._title_a)
+            test_col("title_a", A._title_a)
+            test_alpha("title_a", A._title_a)
+            test_layer("title_a", A._title_a)
+            test_text("title_a", A._title_a)
+
+            test_geom("title_b", A._title_b)
+            test_vis("title_b", A._title_b)
+            test_col("title_b", A._title_b)
+            test_alpha("title_b", A._title_b)
+            test_layer("title_b", A._title_b)
+
             test_geom("hostages_bg", A._hostages_bg)
             test_vis("hostages_bg", A._hostages_bg)
             test_col("hostages_bg", A._hostages_bg)
             test_alpha("hostages_bg", A._hostages_bg)
+            test_layer("hostages_bg", A._hostages_bg)
 
             test_geom("converted_bg", A._converted_bg)
             test_vis("converted_bg", A._converted_bg)
             test_col("converted_bg", A._converted_bg)
             test_alpha("converted_bg", A._converted_bg)
+            test_layer("converted_bg", A._converted_bg)
 
             test_geom("hostages_icon", A._hostages_icon)
             test_vis("hostages_icon", A._hostages_icon)
@@ -298,341 +364,237 @@ class AssaultECompositionRegressionTests(unittest.TestCase):
             test_vis("converted_icon", A._converted_icon)
             test_tex("converted_icon", A._converted_icon)
 
-            test_geom("glyph_prim", A._glyph_prim)
-            test_vis("glyph_prim", A._glyph_prim)
-            test_tex("glyph_prim", A._glyph_prim)
+            test_geom("hostages_prim", A._hostages_prim)
+            test_vis("hostages_prim", A._hostages_prim)
+            test_col("hostages_prim", A._hostages_prim)
+            test_alpha("hostages_prim", A._hostages_prim)
+            test_layer("hostages_prim", A._hostages_prim)
+            test_text("hostages_prim", A._hostages_prim)
 
-            test_geom("ticker_a", A._ticker_a)
-            test_vis("ticker_a", A._ticker_a)
-            test_col("ticker_a", A._ticker_a)
-            test_alpha("ticker_a", A._ticker_a)
-
-            if A._ticker_b then
-                local s = snap(A._ticker_b)
-                A._ticker_b:set_shape(s.x+30, s.y, s.w, s.h)
-                assert(not A:_verify_render(), "ticker_b_x rejected")
-                A._ticker_b:set_shape(s.x, s.y, s.w, s.h)
-                assert(A:_verify_render(), "ticker_b_x restore")
-            end
+            test_geom("converted_prim", A._converted_prim)
+            test_vis("converted_prim", A._converted_prim)
+            test_col("converted_prim", A._converted_prim)
+            test_alpha("converted_prim", A._converted_prim)
+            test_layer("converted_prim", A._converted_prim)
+            test_text("converted_prim", A._converted_prim)
 
             assert(A:_verify_render(), "final render must verify")
         ''')
 
-    def test_e_composition_geometry_and_colors(self):
-        """E composition layout with dark cells, bitmap status, exact numerics.
-
-        RED: production uses old 380x76 root with glyph text, not E composition.
-        """
+    def test_r7_v3_geometry_and_colors(self):
+        """R7 V3 layout, plate skew bounds, palettes, counters and icons."""
         lua, ok = _lua_with_presentation_state(
             difficulty_stars=3, hostages=4, converted_alive=2,
             assault_mode=True, hunt_mode=False, assault_number=3,
         )
-        self.assertTrue(ok, "RED: assault.lua must exist")
+        self.assertTrue(ok, "assault.lua must exist")
 
         lua.execute(r'''
             local RT = kyohud.hud.runtime
             RT:mount(managers.hud)
 
             local A = kyohud.hud.assault
-            assert(A, "A must exist")
-            assert(type(A.mount) == "function",
-                "RED: A:mount must be a function")
-
+            assert(A and type(A.mount) == "function", "assault table must exist")
             A:mount(managers.hud)
-            assert(A._root_panel,
-                "RED: A._root_panel must exist after mount")
-
             A:update(managers.hud, 1.0, 0.05)
 
-            local parent_w = RT._root_panel:w()
-            local parent_h = RT._root_panel:h()
+            local parent_w, parent_h = RT._root_panel:w(), RT._root_panel:h()
             assert(parent_w == 1920 and parent_h == 1080,
                 "test parent must be 1920x1080")
 
             local scale = kyohud.settings.hud_scale or 1
             local e = math.min(parent_w / 1920, parent_h / 1080) * scale
-            assert(math.abs(e - 1) < 0.001,
-                "e must be 1 at 1920x1080 scale=1, got " .. tostring(e))
+            assert(math.abs(e - 1) < 0.001, "e must be 1 at 1920x1080 scale=1")
 
-            local expected_ticker_w = 340 * e
-            local expected_ticker_h = 40 * e
-            local expected_gap = 3 * e
-            local expected_icon_w = 40 * e
-            local expected_icon_h = 40 * e
-            local expected_upper_row_w = 383 * e
-            local expected_right_margin = 40 * e
-            local expected_top = 36 * e
-            local expected_counter_gap = 4 * e
-            local expected_cell_h = 26 * e
-            local expected_root_h = 70 * e
-            local expected_ticker_font = 20 * e
-            local expected_counter_font = 16 * e
+            local tol = 0.5
+            local expected = {
+                ticker_w = 383 * e, ticker_h = 40 * e,
+                right_margin = 40 * e, top = 36 * e,
+                gap = 5 * e, plate_status_w = 137 * e,
+                title_plate_w = (383 - 137 - 5) * e,
+                status_x = (383 - 137) * e,
+                title_box_x = 10 * e,
+                title_box_w = (383 - 137 - 5 - 22) * e,
+                ticker_x = ((383 - 137) + 9) * e,
+                ticker_w_inner = (137 - 9 - 7) * e,
+                counter_w = 66 * e, counter_gap = 5 * e,
+                counter_y = 44 * e, counter_h = 34 * e,
+                counter_font = 22 * e, ticker_font = 20 * e,
+                icon_size = 24 * e, icon_gap = 6 * e, cell_pad = 10 * e,
+                root_w = 383 * e, root_h = 78 * e,
+            }
+            expected.root_x = parent_w - expected.right_margin - expected.root_w
+            expected.root_y = expected.top
+            local skew = expected.ticker_h * 0.13
+            local cell_skew = expected.counter_h * 0.13
 
-            assert(type(A._ticker_panel) == "table",
-                "RED: A._ticker_panel must exist")
-            local ticker_w = A._ticker_panel:w()
-            local ticker_h = A._ticker_panel:h()
-            local sx,sy,state_ink,sh=A._ticker_a:text_rect()
-            assert(ticker_w >= state_ink and ticker_w-state_ink <= 3*e+.001,
-                "state panel must fit measured ink with minimal padding")
-            assert(math.abs(A._ticker_panel:x()+ticker_w - 332*e) < 0.5)
-            assert(math.abs(A._title_panel:w()+ticker_w - 316*e) < 0.5)
-            assert(A._title_panel:x()+A._title_panel:w() < A._ticker_panel:x())
-            assert(math.abs(ticker_h - expected_ticker_h) < 0.5,
-                "RED: ticker_panel h must be 40e=" .. expected_ticker_h
-                .. " got " .. ticker_h)
+            local root = A._root_panel
+            assert(math.abs(root:x() - expected.root_x) < tol)
+            assert(math.abs(root:y() - expected.root_y) < tol)
+            assert(math.abs(root:w() - expected.root_w) < tol)
+            assert(math.abs(root:h() - expected.root_h) < tol)
+            assert(root:visible() == true)
 
-            local root_w = A._root_panel:w()
-            local root_h = A._root_panel:h()
-            assert(math.abs(root_w - expected_upper_row_w) < 0.5,
-                "RED: root w must be 383e (upper row) got " .. root_w
-                .. " expected " .. expected_upper_row_w)
-            assert(math.abs(root_h - expected_root_h) < 0.5,
-                "RED: root h must be 70e (40+4+26) got " .. root_h
-                .. " expected " .. expected_root_h)
-            local root_x = A._root_panel:x()
-            local root_y = A._root_panel:y()
-            local expected_root_x = parent_w - expected_right_margin - expected_upper_row_w
-            assert(math.abs(root_x - expected_root_x) < 0.5,
-                "RED: root x must be parent_w-margin-upper_row=" .. expected_root_x
-                .. " got " .. root_x)
-            assert(math.abs(root_y - expected_top) < 0.5,
-                "RED: root y must be 36e=" .. expected_top
-                .. " got " .. root_y)
+            local function rect(p)
+                return p:x(), p:y(), p:w(), p:h()
+            end
 
-            assert(type(A._glyph_prim) == "table",
-                "RED: A._glyph_prim (status bitmap) must exist")
-            assert(type(A._glyph_prim.texture_name) == "function",
-                "RED: glyph_prim must be a bitmap with texture_name() getter")
-            local glyph_tex = A._glyph_prim:texture_name()
-            assert(glyph_tex == "guis/textures/pd2/hud_icon_assaultbox",
-                "RED: glyph texture must be guis/textures/pd2/hud_icon_assaultbox"
-                .. " got " .. tostring(glyph_tex))
-            local glyph_x = A._glyph_prim:x()
-            local glyph_w = A._glyph_prim:w()
-            local glyph_h = A._glyph_prim:h()
-            assert(math.abs(glyph_w - expected_icon_w) < 0.5,
-                "RED: glyph w must be 40e=" .. expected_icon_w
-                .. " got " .. glyph_w)
-            assert(math.abs(glyph_h - expected_icon_h) < 0.5,
-                "RED: glyph h must be 40e=" .. expected_icon_h
-                .. " got " .. glyph_h)
-            local expected_glyph_x = expected_ticker_w + expected_gap
-            assert(math.abs(glyph_x - expected_glyph_x) < 0.5,
-                "RED: glyph x must be ticker_w+gap=" .. expected_glyph_x
-                .. " got " .. glyph_x)
+            -- Slanted upper plates (rect fallback bounds include oblique cuts).
+            local bx, by, bw, bh = rect(A._bg_rect)
+            assert(math.abs(bx - 0) < tol and math.abs(by - 0) < tol)
+            assert(math.abs(bw - (expected.title_plate_w + skew)) < tol,
+                "title plate width must include right skew, got " .. bw)
+            assert(math.abs(bh - expected.ticker_h) < tol)
 
-            assert(type(A._bg_rect) == "table",
-                "RED: A._bg_rect must exist")
-            local bg_w = A._bg_rect:w()
-            local bg_h = A._bg_rect:h()
-            assert(math.abs(bg_w - expected_ticker_w) < 0.5,
-                "RED: bg_rect w must match ticker w=340e=" .. expected_ticker_w
-                .. " got " .. bg_w)
-            assert(math.abs(bg_h - expected_ticker_h) < 0.5,
-                "RED: bg_rect h must match ticker h=40e=" .. expected_ticker_h
-                .. " got " .. bg_h)
+            bx, by, bw, bh = rect(A._status_bg)
+            assert(math.abs(bx - (expected.status_x - skew)) < tol,
+                "status plate left bound must include left skew, got " .. bx)
+            assert(math.abs(by - 0) < tol)
+            assert(math.abs(bw - (expected.plate_status_w + skew)) < tol,
+                "status plate width must include left skew, got " .. bw)
+            assert(math.abs(bh - expected.ticker_h) < tol)
 
-            assert(type(A._hostages_bg) == "table",
-                "RED: A._hostages_bg (dark cell rect) must exist")
-            assert(type(A._converted_bg) == "table",
-                "RED: A._converted_bg (dark cell rect) must exist")
+            assert(math.abs(A._ticker_panel:x() - expected.ticker_x) < tol)
+            assert(math.abs(A._ticker_panel:y() - 0) < tol)
+            assert(math.abs(A._ticker_panel:w() - expected.ticker_w_inner) < tol)
+            assert(math.abs(A._ticker_panel:h() - expected.ticker_h) < tol)
+            assert(math.abs(A._ticker_panel:alpha() - 1) < 0.001)
+            assert(A._ticker_panel:layer() == 1)
+            assert(A._ticker_panel._clipping == true,
+                "status ticker panel must clip")
 
-            local hostages_bg_y = A._hostages_bg:y()
-            local converted_bg_y = A._converted_bg:y()
-            local expected_counter_y = expected_ticker_h + expected_counter_gap
-            assert(math.abs(hostages_bg_y - expected_counter_y) < 0.5,
-                "RED: hostages_bg y must be ticker_h+gap=" .. expected_counter_y
-                .. " got " .. hostages_bg_y)
-            assert(math.abs(converted_bg_y - expected_counter_y) < 0.5,
-                "RED: converted_bg y must be ticker_h+gap=" .. expected_counter_y
-                .. " got " .. converted_bg_y)
+            assert(math.abs(A._title_panel:x() - expected.title_box_x) < tol)
+            assert(math.abs(A._title_panel:y() - 0) < tol)
+            assert(math.abs(A._title_panel:w() - expected.title_box_w) < tol)
+            assert(math.abs(A._title_panel:h() - expected.ticker_h) < tol)
+            assert(A._title_panel._clipping == true,
+                "main title panel must clip")
+            assert(math.abs(A._title_panel:alpha() - 1) < 0.001)
+            assert(A._title_panel:layer() == 1)
 
-            local hostages_bg_h = A._hostages_bg:h()
-            local converted_bg_h = A._converted_bg:h()
-            assert(math.abs(hostages_bg_h - expected_cell_h) < 0.5,
-                "RED: hostages_bg h must be 26e=" .. expected_cell_h
-                .. " got " .. hostages_bg_h)
-            assert(math.abs(converted_bg_h - expected_cell_h) < 0.5,
-                "RED: converted_bg h must be 26e=" .. expected_cell_h
-                .. " got " .. converted_bg_h)
+            local status_text = A._ticker_a:text()
+            assert(type(status_text) == "string" and status_text ~= "",
+                "status lane text must be present")
+            assert(A._ticker_b:text() == status_text,
+                "fixed status pair must match")
+            assert(math.abs(A._ticker_a:font_size() - expected.ticker_font) < tol)
+            assert(math.abs(A._ticker_b:font_size() - expected.ticker_font) < tol)
+            local sx, sy, sw, sh = rect(A._ticker_a)
+            assert(math.abs(sx) < tol and math.abs(sy) < tol)
+            assert(math.abs(sw - expected.ticker_w_inner) < tol)
+            assert(math.abs(sh - expected.ticker_h) < tol)
 
-            local hbg_color = A._hostages_bg._color
-            assert(hbg_color ~= nil,
-                "RED: hostages_bg must have color")
-            local expected_dark_r = 0.043
-            local expected_dark_g = 0.051
-            local expected_dark_b = 0.067
-            assert(math.abs(hbg_color.a - 0.75) < 0.02,
-                "RED: hostages_bg color alpha must be 0.75, got " .. tostring(hbg_color.a))
-            assert(math.abs(hbg_color.r - expected_dark_r) < 0.01,
-                "RED: hostages_bg r must be #0B0D11 r=" .. expected_dark_r
-                .. " got " .. tostring(hbg_color.r))
-            assert(math.abs(hbg_color.g - expected_dark_g) < 0.01,
-                "RED: hostages_bg g must be #0B0D11 g=" .. expected_dark_g
-                .. " got " .. tostring(hbg_color.g))
-            assert(math.abs(hbg_color.b - expected_dark_b) < 0.01,
-                "RED: hostages_bg b must be #0B0D11 b=" .. expected_dark_b
-                .. " got " .. tostring(hbg_color.b))
+            local title_text = A._title_a:text()
+            assert(type(title_text) == "string" and title_text ~= "",
+                "main title text must be present")
+            assert(title_text:find("POLICE ASSAULT IN PROGRESS", 1, true) ~= nil,
+                "main title must use the R7 V3 assault title, got " .. title_text)
+            assert(title_text:find("///", 1, true) ~= nil,
+                "main title ribbon must include the /// separator")
+            assert(A._title_b:text() == title_text,
+                "title ribbon pair must match")
+            assert(A._title_w >= expected.title_box_w,
+                "title ribbon run must cover the clipped title box")
+            assert(math.abs(A._title_a:w() - A._title_w) < tol)
+            assert(math.abs(A._title_a:y()) < tol)
+            assert(math.abs(A._title_a:h() - expected.ticker_h) < tol)
+            assert(math.abs(A._title_a:x() - A._title_x) < tol)
+            assert(math.abs(A._title_b:x() - (A._title_x + A._title_w)) < tol)
+            assert(math.abs(A._title_a:font_size() - expected.ticker_font) < tol)
 
-            local cbg_color = A._converted_bg._color
-            assert(cbg_color ~= nil,
-                "RED: converted_bg must have color")
-            assert(math.abs(cbg_color.a - 0.75) < 0.02,
-                "RED: converted_bg color alpha must be 0.75, got " .. tostring(cbg_color.a))
-            assert(math.abs(cbg_color.r - expected_dark_r) < 0.01,
-                "RED: converted_bg r must be #0B0D11 r=" .. expected_dark_r
-                .. " got " .. tostring(cbg_color.r))
+            -- Counter cells and their oblique bounds.
+            local hx, hy, hw, hh = rect(A._hostages_bg)
+            assert(math.abs(hx - expected.status_x) < tol)
+            assert(math.abs(hy - expected.counter_y) < tol)
+            assert(math.abs(hh - expected.counter_h) < tol)
+            assert(math.abs(hw - (expected.counter_w + cell_skew)) < tol,
+                "hostages cell must include right skew, got " .. hw)
 
-            assert(type(A._hostages_prim) == "table",
-                "RED: A._hostages_prim must exist")
-            assert(type(A._converted_prim) == "table",
-                "RED: A._converted_prim must exist")
+            local cx, cy, cw, ch = rect(A._converted_bg)
+            local converted_x = expected.root_w - expected.counter_w
+            assert(math.abs(cx - (converted_x - cell_skew)) < tol,
+                "converted cell must include left skew, got " .. cx)
+            assert(math.abs(cy - expected.counter_y) < tol)
+            assert(math.abs(cw - (expected.counter_w + cell_skew)) < tol)
+            assert(math.abs(ch - expected.counter_h) < tol)
 
-            local hostages_text = A._hostages_prim:text()
-            local converted_text = A._converted_prim:text()
-            assert(hostages_text == "4",
-                "RED: hostages text must be exactly '4', got " .. tostring(hostages_text))
-            assert(converted_text == "2",
-                "RED: converted text must be exactly '2', got " .. tostring(converted_text))
+            assert(A._hostages_prim:text() == "4",
+                "hostages text must be exact 4")
+            assert(A._converted_prim:text() == "2",
+                "converted text must be exact 2")
+            assert(math.abs(A._hostages_prim:font_size() - expected.counter_font) < tol)
+            assert(math.abs(A._converted_prim:font_size() - expected.counter_font) < tol)
 
-            local hfont = A._hostages_prim:font_size()
-            local cfont = A._converted_prim:font_size()
-            assert(math.abs(hfont - expected_counter_font) < 0.5,
-                "RED: hostages font must be 16e=" .. expected_counter_font
-                .. " got " .. hfont)
-            assert(math.abs(cfont - expected_counter_font) < 0.5,
-                "RED: converted font must be 16e=" .. expected_counter_font
-                .. " got " .. cfont)
+            local _,_,htw,hth = A._hostages_prim:text_rect()
+            local _,_,ctw,cth = A._converted_prim:text_rect()
+            local inset = expected.cell_pad + expected.icon_size + expected.icon_gap
+            local hpx, hpy, hpw, hph = rect(A._hostages_prim)
+            local cpx, cpy, cpw, cph = rect(A._converted_prim)
+            assert(math.abs(hpx - (expected.status_x + inset)) < tol)
+            assert(math.abs(cpx - (converted_x + inset)) < tol)
+            assert(math.abs(hpy - expected.counter_y) < tol
+                and math.abs(cpy - expected.counter_y) < tol)
+            assert(math.abs(hpw - htw) < tol and math.abs(cpw - ctw) < tol)
+            assert(math.abs(hph - expected.counter_h) < tol
+                and math.abs(cph - expected.counter_h) < tol)
+            assert(hth <= expected.counter_h + tol and cth <= expected.counter_h + tol)
 
-            local tfont = A._ticker_a:font_size()
-            assert(math.abs(tfont - expected_ticker_font) < 0.5,
-                "RED: ticker font must be 20e=" .. expected_ticker_font
-                .. " got " .. tfont)
+            local icon_y = expected.counter_y
+                + math.floor((expected.counter_h - expected.icon_size) / 2)
+            local ix, iy, iw, ih = rect(A._hostages_icon)
+            assert(math.abs(ix - (expected.status_x + expected.cell_pad)) < tol)
+            assert(math.abs(iy - icon_y) < tol)
+            assert(math.abs(iw - expected.icon_size) < tol
+                and math.abs(ih - expected.icon_size) < tol)
+            ix, iy, iw, ih = rect(A._converted_icon)
+            assert(math.abs(ix - (converted_x + expected.cell_pad)) < tol)
+            assert(math.abs(iy - icon_y) < tol)
+            assert(math.abs(iw - expected.icon_size) < tol
+                and math.abs(ih - expected.icon_size) < tol)
 
-            local counter_ink_r = 0.788
-            local counter_ink_g = 0.820
-            local counter_ink_b = 0.847
-            local htext_color = A._hostages_prim._color
-            assert(htext_color ~= nil,
-                "RED: hostages_prim must have color")
-            assert(math.abs(htext_color.a - 1) < 0.01,
-                "RED: counter text alpha must be 1, got " .. tostring(htext_color.a))
-            assert(math.abs(htext_color.r - counter_ink_r) < 0.01,
-                "RED: counter text r must be #C9D1D8 r=" .. counter_ink_r
-                .. " got " .. tostring(htext_color.r))
-            assert(math.abs(htext_color.g - counter_ink_g) < 0.01,
-                "RED: counter text g must be #C9D1D8 g=" .. counter_ink_g
-                .. " got " .. tostring(htext_color.g))
-            assert(math.abs(htext_color.b - counter_ink_b) < 0.01,
-                "RED: counter text b must be #C9D1D8 b=" .. counter_ink_b
-                .. " got " .. tostring(htext_color.b))
+            local function check_color(label, prim, r, g, b, a)
+                local c = prim:color()
+                assert(c ~= nil, label .. " must have color")
+                assert(math.abs(c.r - r) < 0.01, label .. " r mismatch " .. tostring(c.r))
+                assert(math.abs(c.g - g) < 0.01, label .. " g mismatch " .. tostring(c.g))
+                assert(math.abs(c.b - b) < 0.01, label .. " b mismatch " .. tostring(c.b))
+                assert(math.abs(c.a - a) < 0.02, label .. " a mismatch " .. tostring(c.a))
+            end
 
-            local ctext_color = A._converted_prim._color
-            assert(ctext_color ~= nil,
-                "RED: converted_prim must have color")
-            assert(math.abs(ctext_color.a - 1) < 0.01,
-                "RED: converted text alpha must be 1")
-            assert(math.abs(ctext_color.r - counter_ink_r) < 0.01,
-                "RED: converted text r must be #C9D1D8 r=" .. counter_ink_r
-                .. " got " .. tostring(ctext_color.r))
+            local PAL_R, PAL_G, PAL_B = 1, 220 / 255, 69 / 255
+            local CELL_R, CELL_G, CELL_B, CELL_A = 16 / 255, 17 / 255, 20 / 255, 237 / 255
+            local INK_R, INK_G, INK_B = 19 / 255, 20 / 255, 22 / 255
+            local COUNTER = 250 / 255
 
-            local htext_y = A._hostages_prim:y()
-            local htext_h = A._hostages_prim:h()
-            assert(htext_y >= hostages_bg_y - 0.5,
-                "RED: hostages text y must be >= cell y, got text_y="
-                .. htext_y .. " cell_y=" .. hostages_bg_y)
-            assert(htext_y + htext_h <= hostages_bg_y + hostages_bg_h + 0.5,
-                "RED: hostages text must fit inside cell, got text_bottom="
-                .. (htext_y + htext_h) .. " cell_bottom=" .. (hostages_bg_y + hostages_bg_h))
+            check_color("bg_rect", A._bg_rect, PAL_R, PAL_G, PAL_B, 1)
+            assert(A._bg_rect:layer() == 0)
+            check_color("status_bg", A._status_bg, CELL_R, CELL_G, CELL_B, CELL_A)
+            assert(A._status_bg:layer() == 0)
 
-            local ctext_y = A._converted_prim:y()
-            local ctext_h = A._converted_prim:h()
-            assert(ctext_y >= converted_bg_y - 0.5,
-                "RED: converted text y must be >= cell y")
-            assert(ctext_y + ctext_h <= converted_bg_y + converted_bg_h + 0.5,
-                "RED: converted text must fit inside cell")
+            check_color("ticker_a", A._ticker_a, PAL_R, PAL_G, PAL_B, 1)
+            check_color("ticker_b", A._ticker_b, PAL_R, PAL_G, PAL_B, 1)
+            assert(A._ticker_a:layer() == 1 and A._ticker_b:layer() == 1)
 
-            local _, _, htext_natural_w, _ = A._hostages_prim:text_rect()
-            local _, _, ctext_natural_w, _ = A._converted_prim:text_rect()
-            local pad_h = 20 * e
-            local icon_w = 16 * e
-            local ig_gap = 6 * e
-            local expected_h_cell_w = htext_natural_w + pad_h + icon_w + ig_gap
-            local expected_c_cell_w = ctext_natural_w + pad_h + icon_w + ig_gap
-            local hbg_w = A._hostages_bg:w()
-            local cbg_w = A._converted_bg:w()
-            assert(math.abs(hbg_w - expected_h_cell_w) < 1.5,
-                "RED: hostages_bg w must be text_w+pad+icon+gap="
-                .. expected_h_cell_w .. " got " .. hbg_w)
-            assert(math.abs(cbg_w - expected_c_cell_w) < 1.5,
-                "RED: converted_bg w must be text_w+pad+icon+gap="
-                .. expected_c_cell_w .. " got " .. cbg_w)
+            check_color("title_a", A._title_a, INK_R, INK_G, INK_B, 1)
+            check_color("title_b", A._title_b, INK_R, INK_G, INK_B, 1)
+            assert(A._title_a:layer() == 1 and A._title_b:layer() == 1)
 
-            local converted_bg_x = A._converted_bg:x()
-            local converted_bg_right = converted_bg_x + cbg_w
-            assert(math.abs(converted_bg_right - root_w) < 1.5,
-                "RED: converted cell right must align at root_w="
-                .. root_w .. " got " .. converted_bg_right)
-            local hostages_bg_x = A._hostages_bg:x()
-            local hostages_bg_right = hostages_bg_x + hbg_w
-            assert(math.abs(hostages_bg_right - (converted_bg_x - expected_gap)) < 1.5,
-                "RED: hostages cell right must be converted_x-gap="
-                .. (converted_bg_x - expected_gap) .. " got " .. hostages_bg_right)
+            check_color("hostages_bg", A._hostages_bg, CELL_R, CELL_G, CELL_B, CELL_A)
+            check_color("converted_bg", A._converted_bg, CELL_R, CELL_G, CELL_B, CELL_A)
+            assert(A._hostages_bg:layer() == 1 and A._converted_bg:layer() == 1)
 
-            assert(type(A._hostages_icon) == "table",
-                "RED: A._hostages_icon (bitmap) must exist")
-            assert(type(A._converted_icon) == "table",
-                "RED: A._converted_icon (bitmap) must exist")
-            assert(type(A._hostages_icon.texture_name) == "function",
-                "RED: hostages_icon must be bitmap with texture_name()")
-            assert(type(A._converted_icon.texture_name) == "function",
-                "RED: converted_icon must be bitmap with texture_name()")
-            local hi_tex = A._hostages_icon:texture_name()
-            local ci_tex = A._converted_icon:texture_name()
-            assert(hi_tex == "guis/textures/pd2/hud_icon_hostage",
-                "RED: hostages_icon texture must be hud_icon_hostage got "
-                .. tostring(hi_tex))
-            assert(type(ci_tex) == "string" and #ci_tex > 0,
-                "RED: converted_icon texture must be a nonempty native texture path got "
-                .. tostring(ci_tex))
+            check_color("hostages_prim", A._hostages_prim, COUNTER, COUNTER, COUNTER, 1)
+            check_color("converted_prim", A._converted_prim, COUNTER, COUNTER, COUNTER, 1)
+            assert(A._hostages_prim:layer() == 2 and A._converted_prim:layer() == 2)
 
-            local bg_color = A._bg_rect._color
-            assert(bg_color ~= nil, "RED: bg_rect must have color")
-            assert(math.abs(bg_color.a - 1) < 0.01,
-                "RED: bg_rect color alpha must be 1")
-            local expected_yellow_r = 0.949
-            local expected_yellow_g = 0.890
-            local expected_yellow_b = 0.106
-            assert(math.abs(bg_color.r - expected_yellow_r) < 0.01,
-                "RED: bg_rect r must be #F2E31B r=" .. expected_yellow_r
-                .. " got " .. tostring(bg_color.r))
-            assert(math.abs(bg_color.g - expected_yellow_g) < 0.01,
-                "RED: bg_rect g must be #F2E31B g=" .. expected_yellow_g
-                .. " got " .. tostring(bg_color.g))
-            assert(math.abs(bg_color.b - expected_yellow_b) < 0.01,
-                "RED: bg_rect b must be #F2E31B b=" .. expected_yellow_b
-                .. " got " .. tostring(bg_color.b))
+            assert(A._hostages_icon:texture_name() == "guis/textures/pd2/hud_icon_hostage")
+            assert(A._converted_icon:texture_name() == "guis/textures/pd2/skilltree/icons_atlas")
+            assert(A._hostages_icon:layer() == 2 and A._converted_icon:layer() == 2)
+            check_color("hostages_icon", A._hostages_icon, 1, 1, 1, 1)
+            check_color("converted_icon", A._converted_icon, 1, 1, 1, 1)
 
-            local text_color = A._ticker_a._color
-            assert(text_color ~= nil, "RED: ticker_a must have color")
-            assert(math.abs(text_color.a - 1) < 0.01,
-                "RED: ticker text alpha must be 1")
-            local expected_ink_r = 0.067
-            local expected_ink_g = 0.067
-            local expected_ink_b = 0.067
-            assert(math.abs(text_color.r - expected_ink_r) < 0.01,
-                "RED: ticker text r must be #111111 r=" .. expected_ink_r
-                .. " got " .. tostring(text_color.r))
-            assert(math.abs(text_color.g - expected_ink_g) < 0.01,
-                "RED: ticker text g must be #111111 g=" .. expected_ink_g
-                .. " got " .. tostring(text_color.g))
-            assert(math.abs(text_color.b - expected_ink_b) < 0.01,
-                "RED: ticker text b must be #111111 b=" .. expected_ink_b
-                .. " got " .. tostring(text_color.b))
-
-            assert(A:_verify_render(),
-                "RED: render must be verified for E composition")
+            assert(A._glyph_prim == nil, "R7 V3 has no owned police badge")
+            assert(A:_verify_render(), "R7 V3 render must certify")
         ''')
 
 

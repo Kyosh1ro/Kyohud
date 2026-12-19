@@ -49,6 +49,10 @@ RUNTIME_PATH = ROOT / "lua" / "hud" / "runtime.lua"
 NATIVE_VIS_PATH = ROOT / "lua" / "hud" / "native_visibility.lua"
 
 DIESEL = DIESEL_BASE + '''
+_polygon_mode = "ok"
+_polygon_calls = 0
+_polygon_removed = 0
+Vector3 = Vector3 or function(x, y, z) return {x = x, y = y, z = z} end
 function _make_panel_extended(name)
     _panel_id = _panel_id + 1
     local p = {
@@ -90,6 +94,7 @@ function _make_panel_extended(name)
     function p:parent() return self._parent end
     function p:remove(c)
         if c then
+            if c._polygon_attempt then _polygon_removed = _polygon_removed + 1 end
             for k, v in pairs(self._children) do
                 if v == c then self._children[k] = nil; c._alive = false; return end
             end
@@ -107,6 +112,53 @@ function _make_panel_extended(name)
             if opts.visible ~= nil then ch._visible = opts.visible end
             if opts.alpha ~= nil then ch._alpha = opts.alpha end
             if opts.layer ~= nil then ch._layer = opts.layer; ch._layer_explicit = true end
+        end
+        self._children[ch._name] = ch
+        return ch
+    end
+    function p:polygon(opts)
+        _polygon_calls = _polygon_calls + 1
+        if _polygon_mode == "missing" then return nil end
+        if _polygon_mode == "throw" then error("polygon unavailable") end
+        local ch = _make_panel_extended(opts and opts.name)
+        ch._parent = self
+        ch._is_polygon = true
+        ch._polygon_attempt = true
+        ch._tri_clear = 0
+        ch._tri_add = 0
+        if opts then
+            if opts.x then ch._x = opts.x end
+            if opts.y then ch._y = opts.y end
+            if opts.w then ch._w = opts.w end
+            if opts.h then ch._h = opts.h end
+            if opts.visible ~= nil then ch._visible = opts.visible end
+            if opts.color then
+                local c = opts.color
+                local a = c.a ~= nil and c.a or 1
+                ch._color = {r=c.r, g=c.g, b=c.b, a=a, [1]=c.r, [2]=c.g, [3]=c.b, [4]=a}
+                ch._alpha = a
+            end
+            if opts.layer ~= nil then ch._layer = opts.layer; ch._layer_explicit = true end
+        end
+        if _polygon_mode == "invalid" then
+            ch._is_polygon = false
+            self._children[ch._name] = ch
+            return ch
+        end
+        ch._triangles = opts and opts.triangles or {}
+        function ch:clear()
+            self._tri_clear = (self._tri_clear or 0) + 1
+            self._triangles = {}
+        end
+        function ch:add_triangles(triangles)
+            self._tri_add = (self._tri_add or 0) + 1
+            local copy = {}
+            for i, v in ipairs(triangles or {}) do
+                copy[i] = {x = v.x, y = v.y, z = v.z}
+            end
+            for i, v in ipairs(copy) do
+                self._triangles[#self._triangles + 1] = v
+            end
         end
         self._children[ch._name] = ch
         return ch
@@ -451,7 +503,11 @@ class AssaultRenderEnabledTransitionTests(unittest.TestCase):
             assert(reads == 2, 'transition color reads: ' .. reads)
             for _, leaf in ipairs({A._ticker_a, A._ticker_b}) do
                 local c = leaf:color()
-                assert(c.r == desired.ir and c.g == desired.ig and c.b == desired.ib)
+                -- R7 V3: status-ticker ink uses the palette colour on the dark
+                -- status plate; transition mode preserves the leaf alpha.
+                assert(math.abs(c.r - desired.r) < 1e-6
+                    and math.abs(c.g - desired.g) < 1e-6
+                    and math.abs(c.b - desired.b) < 1e-6)
                 assert(leaf:alpha() == .37)
             end
             assert(pr == marker and pg == false and pb == 0 and pa == 'foreign')
@@ -649,16 +705,22 @@ class AssaultVisualCorrectnessTests(unittest.TestCase):
             kyohud.hud.runtime:mount(managers.hud)
             local A = kyohud.hud.assault; A:mount(managers.hud); A:update(managers.hud, 10.0, 0.05)
             local _,_,tw,_ = A._ticker_a:text_rect()
-            assert(tw == A._ticker_a:w(), "ticker natural w must equal _ticker_a:w(), got "..tw.." vs "..A._ticker_a:w())
+            assert(tw <= A._ticker_a:w() + .01, "ticker natural width must fit _ticker_a:w(), got "..tw.." vs "..A._ticker_a:w())
             local tc = A._ticker_a._color
             assert(tc and tc.a == 1, "text color alpha must be 1")
-            assert(tc.r < 0.5 and tc.g < 0.5 and tc.b < 0.5, "text color must be dark RGB")
+            local pal = A:_banner_palette()
+            assert(math.abs(tc.r - pal.r) < 1e-6 and math.abs(tc.g - pal.g) < 1e-6
+                and math.abs(tc.b - pal.b) < 1e-6, "normal ticker ink must use palette colour")
             managers.groupai:state()._hunt_mode = true; managers.hud:sync_set_assault_mode("phalanx")
             A:update(managers.hud, 10.1, 0.05)
-            -- phase settle: let animated normal->endless fade finish (150ms)
-            A:update(managers.hud, 10.3, 0.2)
+            -- phase settle: let animated normal->endless 550ms palette fade finish
+            A:update(managers.hud, 10.7, 0.6)
             local tc2 = A._ticker_a._color
-            assert(tc2 and tc2.a==1 and tc2.r==1 and tc2.g==1 and tc2.b==1, "phalanx text must be white RGB1 alpha1")
+            local pal2 = A:_banner_palette()
+            assert(tc2 and tc2.a==1 and math.abs(tc2.r-pal2.r)<1e-6
+                and math.abs(tc2.g-pal2.g)<1e-6 and math.abs(tc2.b-pal2.b)<1e-6,
+                "endless ticker ink must use endless palette colour")
+            assert(A._glyph_prim == nil, "R7 V3 removes the owned status glyph")
             assert(A._ticker_a:text():find("SANS FIN") ~= nil, "endless label must be present")
             local pid = _panel_id; local cx = A._ticker_panel:x()
             A:update(managers.hud, 1000, 1000)
@@ -681,14 +743,10 @@ class AssaultVisualCorrectnessTests(unittest.TestCase):
 
 class AssaultLayerContractRegressionTests(unittest.TestCase):
     """SOL regression: foreground siblings must have strictly higher layer than
-    bg rect. When bg rect and sibling ticker panel/glyph/hostages/converted use
-    equal layers, ordering is left unspecified by the engine and the actual
-    Diesel cause of any observed occlusion is unproven. This test asserts the
-    layer contract without simulating GPU occlusion. Through actual RT mount +
-    A:update: foreground siblings strictly above bg, ticker text layers
-    explicit, stable ordering over repeated normal updates, primitive
-    identities preserved, render verified, native ownership stable.
-    """
+    bg plate. R7 V3 removes the owned status glyph and splits the top row into
+    two plates: title bg and status plate (both layer 0), ticker panel layer 1,
+    counter cells layer 1, counter text/icons layer 2. This test asserts the
+    layer contract without simulating GPU occlusion."""
 
     def test_foreground_siblings_strictly_above_bg_layer(self):
         lua, ok = _lua_with_assault_state(
@@ -726,16 +784,11 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
                 "ticker_panel layer must be strictly above bg, got tp="
                 .. tostring(tp_layer) .. " bg=" .. tostring(bg_layer))
 
-            local glyph = A._glyph_prim
-            assert(glyph, "glyph_prim must exist")
-            assert(type(glyph.layer) == "function",
-                "glyph must expose native layer()")
-            local glyph_layer = glyph:layer()
-            assert(type(glyph_layer) == "number",
-                "glyph layer must be number, got " .. type(glyph_layer))
-            assert(glyph_layer > bg_layer,
-                "glyph layer must be strictly above bg, got glyph="
-                .. tostring(glyph_layer) .. " bg=" .. tostring(bg_layer))
+            assert(A._glyph_prim == nil, "R7 V3 removes the owned status glyph")
+            local status_bg = A._status_bg
+            assert(status_bg, "status_bg must exist")
+            assert(status_bg:layer() == 0,
+                "status plate must share the bg plate layer, got " .. tostring(status_bg:layer()))
 
             local hostages = A._hostages_prim
             assert(hostages, "hostages_prim must exist")
@@ -776,14 +829,12 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
 
             local bg_id = bg
             local tp_id = tp
-            local glyph_id = glyph
             local hostages_id = hostages
             local converted_id = converted
             local ta_id = ta
             local tb_id = tb
             local bg_l0 = bg_layer
             local tp_l0 = tp_layer
-            local gl_l0 = glyph_layer
             local ho_l0 = hostages_layer
             local co_l0 = converted_layer
             local ta_l0 = ta_layer
@@ -806,8 +857,7 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
                 "bg identity must be preserved after repeated updates")
             assert(rawequal(A._ticker_panel, tp_id),
                 "ticker_panel identity must be preserved")
-            assert(rawequal(A._glyph_prim, glyph_id),
-                "glyph identity must be preserved")
+            assert(A._glyph_prim == nil, "status glyph must stay absent")
             assert(rawequal(A._hostages_prim, hostages_id),
                 "hostages identity must be preserved")
             assert(rawequal(A._converted_prim, converted_id),
@@ -821,8 +871,6 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
                 "bg layer must be stable after repeated updates")
             assert(A._ticker_panel:layer() == tp_l0,
                 "ticker_panel layer must be stable")
-            assert(A._glyph_prim:layer() == gl_l0,
-                "glyph layer must be stable")
             assert(A._hostages_prim:layer() == ho_l0,
                 "hostages layer must be stable")
             assert(A._converted_prim:layer() == co_l0,
@@ -834,8 +882,6 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
 
             assert(A._ticker_panel:layer() > A._bg_rect:layer(),
                 "ticker_panel ordering must remain strictly above bg")
-            assert(A._glyph_prim:layer() > A._bg_rect:layer(),
-                "glyph ordering must remain strictly above bg")
             assert(A._hostages_prim:layer() > A._bg_rect:layer(),
                 "hostages ordering must remain strictly above bg")
             assert(A._converted_prim:layer() > A._bg_rect:layer(),
@@ -849,3 +895,106 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
             assert(A:_verify_render(),
                 "render must be verified after repeated updates")
         ''')
+
+
+class AssaultPlatePolygonPathTests(unittest.TestCase):
+    """R7 V3 plates use real polygon primitives with a guarded rect fallback."""
+
+    def test_real_polygon_plates_apply_triangles_and_keep_cache(self):
+        lua, ok = _lua_with_assault_state()
+        self.assertTrue(ok, "assault.lua must exist")
+        lua.execute('''
+            local RT = kyohud.hud.runtime
+            RT:mount(managers.hud)
+            local A = kyohud.hud.assault
+            A:mount(managers.hud)
+            A:update(managers.hud, 10.0, 0.05)
+            assert(A._render_verified and A._native_acquired)
+            assert(_polygon_mode == "ok" and _polygon_calls >= 4 and _polygon_removed == 0)
+
+            local g = A._layout_cache
+            local function check_plate(prim, poly, pg, name)
+                assert(poly == true, name .. " must flag polygon path")
+                assert(prim._is_polygon == true, name .. " must be a polygon primitive")
+                assert(#prim._triangles == 6, name .. " must receive 6 triangle vertices")
+                assert(prim._tri_clear >= 1 and prim._tri_add >= 1,
+                    name .. " must clear/add its triangle mesh")
+                local t1, t2, t3 = prim._triangles[1], prim._triangles[2], prim._triangles[3]
+                assert(math.abs(t1.x - (pg.x0t - pg.bx)) < 1e-6 and t1.y == 0)
+                assert(math.abs(t2.x - (pg.x1t - pg.bx)) < 1e-6 and t2.y == 0)
+                assert(math.abs(t3.x - (pg.x1b - pg.bx)) < 1e-6
+                    and math.abs(t3.y - pg.bh) < 1e-6)
+                assert(math.abs(pg.skew - pg.h * 0.13) < 1e-6)
+                assert(math.abs(prim:x() - pg.bx) < 1e-6
+                    and math.abs(prim:y() - pg.by) < 1e-6
+                    and math.abs(prim:w() - pg.bw) < 1e-6
+                    and math.abs(prim:h() - pg.bh) < 1e-6)
+            end
+            check_plate(A._bg_rect, A._bg_poly, g.title_plate, "bg")
+            check_plate(A._status_bg, A._status_bg_poly, g.status_plate, "status")
+            check_plate(A._hostages_bg, A._hostages_bg_poly, g.counter_hostages, "hostages")
+            check_plate(A._converted_bg, A._converted_bg_poly, g.counter_converted, "converted")
+
+            _bg_id, _status_id = A._bg_rect, A._status_bg
+            _hostages_id, _converted_id = A._hostages_bg, A._converted_bg
+            _tri_snapshot = {
+                A._bg_rect._tri_add, A._status_bg._tri_add,
+                A._hostages_bg._tri_add, A._converted_bg._tri_add,
+            }
+            for i = 1, 4 do
+                A:update(managers.hud, 10.0 + i * 0.05, 0.05)
+            end
+            assert(A._render_verified and A._native_acquired)
+            assert(A._bg_rect == _bg_id and A._status_bg == _status_id
+                and A._hostages_bg == _hostages_id and A._converted_bg == _converted_id,
+                "stable polygon plates must keep primitive identities")
+            assert(A._bg_rect._tri_add == _tri_snapshot[1]
+                and A._status_bg._tri_add == _tri_snapshot[2]
+                and A._hostages_bg._tri_add == _tri_snapshot[3]
+                and A._converted_bg._tri_add == _tri_snapshot[4],
+                "stable polygon geometry must reuse cached triangle meshes")
+        ''')
+
+    def test_rect_fallback_when_polygon_or_vector_unavailable(self):
+        cases = (
+            ('missing', "_polygon_mode = 'missing'"),
+            ('throw', "_polygon_mode = 'throw'"),
+            ('invalid', "_polygon_mode = 'invalid'"),
+            ('no_vector', "Vector3 = nil"),
+        )
+        for name, setup in cases:
+            with self.subTest(case=name):
+                lua, ok = _lua_with_assault_state()
+                self.assertTrue(ok, "assault.lua must exist")
+                lua.execute(setup + '''
+                    local RT = kyohud.hud.runtime
+                    RT:mount(managers.hud)
+                    local A = kyohud.hud.assault
+                    A:mount(managers.hud)
+                    A:update(managers.hud, 10.0, 0.05)
+                    assert(A._render_verified and A._native_acquired,
+                        "rect fallback must still certify and acquire")
+                    assert(A._bg_poly == false and A._status_bg_poly == false
+                        and A._hostages_bg_poly == false and A._converted_bg_poly == false,
+                        "all plate flags must report rect fallback")
+                    for _, prim in ipairs({A._bg_rect, A._status_bg,
+                        A._hostages_bg, A._converted_bg}) do
+                        assert(prim._is_rect == true and prim._is_polygon ~= true,
+                            "fallback plate must be a rect primitive")
+                        assert(prim._triangles == nil)
+                    end
+                    for _, child in pairs(A._root_panel._children) do
+                        assert(not child._is_polygon, "rejected polygon must not remain")
+                    end
+                ''')
+                calls = lua.eval('_polygon_calls')
+                removed = lua.eval('_polygon_removed')
+                if name == 'no_vector':
+                    self.assertEqual(calls, 0, "nil Vector3 must skip polygon creation")
+                else:
+                    self.assertGreaterEqual(calls, 4, "polygon attempt must be guarded")
+                if name == 'invalid':
+                    self.assertGreaterEqual(removed, 4,
+                        "invalid polygon primitives must be removed before rect fallback")
+                else:
+                    self.assertEqual(removed, 0)

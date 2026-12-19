@@ -1269,8 +1269,8 @@ class ObjectivesBehavioralTests(unittest.TestCase):
             local panel_h = O._panel:h()
             assert(type(panel_y) == "number", "panel y must be number")
             assert(type(panel_h) == "number", "panel h must be number")
-            assert(panel_y == 36 and panel_h == 123,
-                "E objective-only panel must have y36/h123, got bottom " .. tostring(panel_y + panel_h))
+            assert(panel_y == 36 and panel_h == 108,
+                "E objective-only panel must have y36/h108, got bottom " .. tostring(panel_y + panel_h))
 
             assert(O._panel._parent == RT._root_panel,
                 "O._panel parent must be RT._root_panel")
@@ -1866,12 +1866,12 @@ class ObjectivesBehavioralTests(unittest.TestCase):
         """RED: set_font_size no-op -> retry via RT:update.
 
         Enable foundation/objectives, mount RT/O, seed active objective amount=1,
-        at 1920x1080 scale=1.0. Assert _verify_render true and amount font_size 28.
-        Replace amount primitive set_font_size with no-op. Change hud_scale to 1.05,
-        RT:refresh_settings triggers _update_layout which attempts set_font_size(29)
-        but no-op keeps it at 28. Assert amount font_size still 28, _verify_render
+        at 1920x1080 scale=1.0. Assert _verify_render true and title font_size 26.
+        Replace title primitive set_font_size with no-op. Change hud_scale to 1.05,
+        RT:refresh_settings triggers _update_layout which attempts set_font_size(27)
+        but no-op keeps it at 26. Assert title font_size still 26, _verify_render
         false. Restore original setter, RT:update(managers.hud, 1.0, 0.05) with no
-        O manual repair. Assert same primitive/root, amount font_size 29 and
+        O manual repair. Assert same primitive/root, title font_size 27 and
         _verify_render true.
         """
         lua, ok = _lua()
@@ -1904,31 +1904,31 @@ class ObjectivesBehavioralTests(unittest.TestCase):
             assert(baseline == true,
                 "baseline _verify_render must be true, got " .. tostring(baseline))
 
-            local amount_prim = O._panel:child("objective_content"):child("objective_1_amount")
-            assert(amount_prim, "objective_1_amount primitive must exist")
-            local initial_fs = amount_prim:font_size()
-            assert(initial_fs == 28,
-                "initial amount font_size must be 28, got " .. tostring(initial_fs))
+            local title_prim = O._panel:child("objective_content"):child("objective_1_text")
+            assert(title_prim, "objective_1_text primitive must exist")
+            local initial_fs = title_prim:font_size()
+            assert(initial_fs == 26,
+                "initial title font_size must be 26, got " .. tostring(initial_fs))
 
             local root_before = RT._root_panel
             local panel_before = O._panel
-            local prim_before = amount_prim
+            local prim_before = title_prim
 
-            local original_set_font_size = amount_prim.set_font_size
-            function amount_prim:set_font_size(s) end
+            local original_set_font_size = title_prim.set_font_size
+            function title_prim:set_font_size(s) end
 
             kyohud.settings.hud_scale = 1.05
             RT:refresh_settings(managers.hud)
 
-            local stale_fs = amount_prim:font_size()
-            assert(stale_fs == 28,
-                "amount font_size must still be 28 after no-op setter, got " .. tostring(stale_fs))
+            local stale_fs = title_prim:font_size()
+            assert(stale_fs == 26,
+                "title font_size must still be 26 after no-op setter, got " .. tostring(stale_fs))
 
             local after_stale = O:_verify_render()
             assert(after_stale == false,
                 "_verify_render must be false after no-op set_font_size, got " .. tostring(after_stale))
 
-            amount_prim.set_font_size = original_set_font_size
+            title_prim.set_font_size = original_set_font_size
 
             RT:update(managers.hud, 1.0, 0.05)
 
@@ -1937,13 +1937,13 @@ class ObjectivesBehavioralTests(unittest.TestCase):
             assert(O._panel == panel_before,
                 "objective panel must remain same instance after RT:update")
 
-            local prim_after = O._panel:child("objective_content"):child("objective_1_amount")
+            local prim_after = O._panel:child("objective_content"):child("objective_1_text")
             assert(prim_after == prim_before,
-                "amount primitive must remain same instance after RT:update")
+                "title primitive must remain same instance after RT:update")
 
-            local recovered_fs = amount_prim:font_size()
-            assert(recovered_fs == 29,
-                "recovered amount font_size must be 29, got " .. tostring(recovered_fs))
+            local recovered_fs = title_prim:font_size()
+            assert(recovered_fs == 27,
+                "recovered title font_size must be 27, got " .. tostring(recovered_fs))
 
             local after_recovery = O:_verify_render()
             assert(after_recovery == true,
@@ -1957,10 +1957,10 @@ class ObjectivesBehavioralTests(unittest.TestCase):
         Enable foundation/objectives, mount RT and O, activate objective with
         amount=1, current=0. For each invalid font_size case (NaN, +infinity,
         missing getter, throwing getter): fresh _lua fixture, verify baseline
-        _verify_render true and amount font_size 28. Override amount primitive
+        _verify_render true and amount font_size 23. Override amount primitive
         font_size getter to return invalid value. Assert _verify_render false.
         Restore original getter. Invoke RT:update at t=1.0. Assert same panel
-        and primitive identity, amount font_size 28, _verify_render true.
+        and primitive identity, amount font_size 23, _verify_render true.
         NaN case: baseline code permits NaN through type/fs<=0 check (RED).
         """
         for invalid_case in ["nan", "inf", "missing", "throwing"]:
@@ -1998,8 +1998,8 @@ class ObjectivesBehavioralTests(unittest.TestCase):
                     local amount_prim = O._panel:child("objective_content"):child("objective_1_amount")
                     assert(amount_prim, "objective_1_amount primitive must exist")
                     local initial_fs = amount_prim:font_size()
-                    assert(initial_fs == 28,
-                        "initial amount font_size must be 28, got " .. tostring(initial_fs))
+                    assert(initial_fs == 23,
+                        "initial amount font_size must be 23, got " .. tostring(initial_fs))
 
                     local panel_before = O._panel
                     local prim_before = amount_prim
@@ -2038,8 +2038,8 @@ class ObjectivesBehavioralTests(unittest.TestCase):
                         "amount primitive must remain same instance after RT:update")
 
                     local recovered_fs = amount_prim:font_size()
-                    assert(recovered_fs == 28,
-                        "recovered amount font_size must be 28, got " .. tostring(recovered_fs))
+                    assert(recovered_fs == 23,
+                        "recovered amount font_size must be 23, got " .. tostring(recovered_fs))
 
                     local after_recovery = O:_verify_render()
                     assert(after_recovery == true,
@@ -2410,10 +2410,10 @@ class ObjectivesBehavioralTests(unittest.TestCase):
 
         Enable foundation/objectives, mount RT and O, activate objective with
         amount=3, current=0. For each primitive (title, amount): fresh fixture,
-        verify baseline _verify_render true and font_size (title 28, amount 28). Mutate font size
+        verify baseline _verify_render true and font_size (title 26, amount 23). Mutate font size
         to 99 (parent dimensions, settings, texts and layout unchanged). Assert
         _verify_render false. Call RT:update at t=1.0. Assert same panel and
-        primitive identities, font_size (title 28, amount 28), _verify_render true.
+        primitive identities, font_size (title 26, amount 23), _verify_render true.
         """
         for prim_name in ["title", "amount"]:
             with self.subTest(prim_name=prim_name):
@@ -2459,8 +2459,8 @@ class ObjectivesBehavioralTests(unittest.TestCase):
                     assert(prim, "objective_1_{prim_name} primitive must exist")
 
                     local initial_fs = prim:font_size()
-                    assert(initial_fs == ("{prim_name}" == "title" and 28 or 28),
-                        "initial {prim_name} font_size must be " .. ("{prim_name}" == "title" and 28 or 28) .. ", got " .. tostring(initial_fs))
+                    assert(initial_fs == ("{prim_name}" == "title" and 26 or 23),
+                        "initial {prim_name} font_size must be " .. ("{prim_name}" == "title" and 26 or 23) .. ", got " .. tostring(initial_fs))
 
                     prim:set_font_size(99)
 
@@ -2489,8 +2489,8 @@ class ObjectivesBehavioralTests(unittest.TestCase):
                         "{prim_name} primitive must remain same instance after RT:update")
 
                     local recovered_fs = prim:font_size()
-                    assert(recovered_fs == ("{prim_name}" == "title" and 28 or 28),
-                        "recovered {prim_name} font_size must be " .. ("{prim_name}" == "title" and 28 or 28) .. ", got " .. tostring(recovered_fs))
+                    assert(recovered_fs == ("{prim_name}" == "title" and 26 or 23),
+                        "recovered {prim_name} font_size must be " .. ("{prim_name}" == "title" and 26 or 23) .. ", got " .. tostring(recovered_fs))
 
                     local after_recovery = O:_verify_render()
                     assert(after_recovery == true,
@@ -3712,8 +3712,8 @@ class ObjectivesBehavioralTests(unittest.TestCase):
             "Objective-only E anchor y must be 36")
         self.assertEqual(o_root_w, 640,
             "Empty objective layout must preserve its 640 reference budget")
-        self.assertEqual(o_root_h, 123,
-            "Three persistent row slots must reserve 123 reference units")
+        self.assertEqual(o_root_h, 108,
+            "Three persistent row slots must reserve 108 reference units")
 
         m_root_y = lua.eval("_m_root_y")
         expected_m_root_y = lua.eval("_expected_m_root_y")

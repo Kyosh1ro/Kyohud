@@ -409,6 +409,7 @@ A._ticker_panel = A._ticker_panel
 A._ticker_a = A._ticker_a
 A._ticker_b = A._ticker_b
 A._glyph_prim = A._glyph_prim
+A._status_bg = A._status_bg
 A._hostages_prim = A._hostages_prim
 A._converted_prim = A._converted_prim
 A._hostages_bg = A._hostages_bg
@@ -422,6 +423,27 @@ A._ticker_x_a = A._ticker_x_a or 0
 A._ticker_x_b = A._ticker_x_b or 0
 A._ticker_measured_w = A._ticker_measured_w or 0
 A._ticker_gap = A._ticker_gap
+A._status_font_size = A._status_font_size
+A._hostages_measured_w = A._hostages_measured_w or 0
+A._converted_measured_w = A._converted_measured_w or 0
+A._bg_poly = A._bg_poly or false
+A._status_bg_poly = A._status_bg_poly or false
+A._hostages_bg_poly = A._hostages_bg_poly or false
+A._converted_bg_poly = A._converted_bg_poly or false
+A._wave_bg_poly = A._wave_bg_poly or false
+A._plate_cache = A._plate_cache or {}
+A._color_current = A._color_current
+A._color_target = A._color_target
+A._color_fade_active = A._color_fade_active or false
+A._color_fade_elapsed = A._color_fade_elapsed or 0
+A._color_fade_from_r = A._color_fade_from_r
+A._color_fade_from_g = A._color_fade_from_g
+A._color_fade_from_b = A._color_fade_from_b
+A._color_fade_to_r = A._color_fade_to_r
+A._color_fade_to_g = A._color_fade_to_g
+A._color_fade_to_b = A._color_fade_to_b
+A._render_palette = A._render_palette
+A._transition_old_font_size = A._transition_old_font_size
 A._last_counter_time = A._last_counter_time
 A._snapshot_taken = A._snapshot_taken or false
 A._cached_ticker_text = A._cached_ticker_text
@@ -496,6 +518,7 @@ A._after_assault_pending = A._after_assault_pending or false
 
 local ASSAULT_ROOT_NAME = "kyohud_assault_panel"
 local BG_RECT_NAME = "kyohud_assault_bg"
+local STATUS_BG_NAME = "kyohud_assault_status_bg"
 local TICKER_PANEL_NAME = "kyohud_assault_ticker"
 local TICKER_A_NAME = "kyohud_assault_ticker_a"
 local TICKER_B_NAME = "kyohud_assault_ticker_b"
@@ -516,24 +539,30 @@ local TEX_CONVERTED_RECT = { 384, 512, 64, 64 }
 local REF_MARGIN_RIGHT = 40
 local REF_TOP = 36
 local REF_WIDTH = 383
-local REF_HEIGHT = 70
-local REF_TICKER_W = 340
+local REF_HEIGHT = 78
+local REF_TICKER_W = 383
 local REF_TICKER_H = 40
 local REF_STATUS_W = 40
 local REF_STATUS_H = 40
 local REF_GAP = 3
 local REF_COUNTER_VGAP = 4
-local REF_COUNTER_H = 26
+local REF_COUNTER_H = 34
 local REF_FONT_SIZE = 20
-local REF_COUNTER_FONT = 16
+local REF_COUNTER_FONT = 22
 local MIN_FONT_SIZE = 12
 local MIN_COUNTER_FONT = 10
 local REF_TICKER_SPEED = 60
 local REF_TICKER_GAP = 40
 local REF_CELL_PAD = 10
-local REF_ICON_SIZE = 16
+local REF_ICON_SIZE = 24
 local REF_ICON_GAP = 6
 local REF_CELL_GAP = 3
+local REF_PLATE_GAP = 5
+local REF_COUNTER_W = 66
+local REF_COUNTER_GAP = 5
+local REF_PLATE_STATUS_W = REF_COUNTER_W * 2 + REF_COUNTER_GAP
+local PLATE_SKEW_RATIO = 0.13
+local COLOR_FADE_DURATION = 0.55
 local TEX_WAVE = "guis/textures/pd2/specialization/icons_atlas"
 local COUNTER_INTERVAL = 0.5
 local TRANSITION_DURATION = 0.15
@@ -699,6 +728,100 @@ local function a_resolve_status_texture(endless)
     end
 end
 
+-- R7 V3: plates use short parallel oblique cuts. Rectangles remain a guarded
+-- fallback when the engine polygon factory or Vector3 is unavailable.
+local function a_plate_geometry(x, y, w, h, slant_l, slant_r)
+    if not (a_is_finite(x) and a_is_finite(y) and a_is_finite(w) and a_is_finite(h)) then return nil end
+    if w <= 0 or h <= 0 then return nil end
+    local skew = h * PLATE_SKEW_RATIO
+    local l = slant_l and skew or 0
+    local r = slant_r and skew or 0
+    local x0t, x0b = x + l, x - l
+    local x1t, x1b = x + w + r, x + w - r
+    local bx = math.min(x0t, x0b)
+    local right = math.max(x1t, x1b)
+    if not (a_is_finite(bx) and a_is_finite(right) and right > bx) then return nil end
+    return {
+        x = x, y = y, w = w, h = h, skew = skew,
+        bx = bx, by = y, bw = right - bx, bh = h,
+        x0t = x0t, x0b = x0b, x1t = x1t, x1b = x1b,
+        slant_l = slant_l == true, slant_r = slant_r == true,
+    }
+end
+
+local function a_plate_vectors(pg)
+    if Vector3 == nil then return nil end
+    local ok, vecs = pcall(function()
+        local bx, bh = pg.bx, pg.bh
+        local x0t, x1t, x1b, x0b = pg.x0t - bx, pg.x1t - bx, pg.x1b - bx, pg.x0b - bx
+        local v1 = Vector3(x0t, 0, 0)
+        local v2 = Vector3(x1t, 0, 0)
+        local v3 = Vector3(x1b, bh, 0)
+        local v4 = Vector3(x0b, bh, 0)
+        return { v1, v2, v3, v1, v3, v4 }
+    end)
+    if not ok or type(vecs) ~= "table" then return nil end
+    return vecs
+end
+
+local function a_is_polygon(p)
+    local ok, result = pcall(function()
+        return type(p.clear) == "function" and type(p.add_triangles) == "function"
+    end)
+    return ok and result == true
+end
+
+local function a_new_plate(root, name, layer, pg, color)
+    if not root or not pg then return nil end
+    local vecs = a_plate_vectors(pg)
+    if vecs then
+        local status, prim = a_safe_call(root, "polygon", {
+            name = name, layer = layer, x = pg.bx, y = pg.by, w = pg.bw, h = pg.bh,
+            color = color, alpha = color.a, triangles = vecs, visible = false,
+        })
+        if status == a_call_ok and prim and a_is_polygon(prim) then
+            return prim, true
+        end
+        if status == a_call_ok and prim then a_safe_call(root, "remove", prim) end
+    end
+    local status, rect = a_safe_call(root, "rect", {
+        name = name, layer = layer, x = pg.bx, y = pg.by, w = pg.bw, h = pg.bh,
+        color = color, alpha = color.a, visible = false,
+    })
+    if status == a_call_ok and rect then return rect, false end
+    return nil
+end
+
+local function a_apply_plate(self, key, p, is_poly, pg)
+    if not p or not a_panel_alive(p) or not pg then return false end
+    local ox, oy, ow, oh = a_read_shape(p)
+    if ox == nil or math.abs(ox - pg.bx) > 0.001 or math.abs(oy - pg.by) > 0.001
+        or math.abs(ow - pg.bw) > 0.001 or math.abs(oh - pg.bh) > 0.001 then
+        a_safe_call(p, "set_shape", pg.bx, pg.by, pg.bw, pg.bh)
+    end
+    if is_poly then
+        local cache = self._plate_cache
+        if not cache then cache = {}; self._plate_cache = cache end
+        local c = cache[key]
+        if not c or c.x0t ~= pg.x0t or c.x1t ~= pg.x1t or c.x1b ~= pg.x1b
+            or c.x0b ~= pg.x0b or c.bx ~= pg.bx or c.bh ~= pg.bh then
+            -- A cleared polygon with a rejected write still has a valid shape.
+            -- Do not certify it or reuse the previous mesh receipt.
+            cache[key] = nil
+            local vecs = a_plate_vectors(pg)
+            if not vecs then return false end
+            local ok, written = pcall(function()
+                if p:clear() == false then return false end
+                return p:add_triangles(vecs)
+            end)
+            if not ok or written == false then return false end
+            cache[key] = { x0t = pg.x0t, x1t = pg.x1t, x1b = pg.x1b,
+                x0b = pg.x0b, bx = pg.bx, bh = pg.bh }
+        end
+    end
+    return true
+end
+
 local function a_color(r, g, b, a)
     if a ~= nil then
         return Color(a, r, g, b)
@@ -713,30 +836,35 @@ local COLOR_TICKER_INK_ENDLESS = nil
 local COLOR_CELL_BG = nil
 local COLOR_COUNTER_INK = nil
 local COLOR_STAGE_PALETTES = nil
+local INK_DARK_R = 19 / 255
+local INK_DARK_G = 20 / 255
+local INK_DARK_B = 22 / 255
+local CELL_R, CELL_G, CELL_B, CELL_A = 16 / 255, 17 / 255, 20 / 255, 237 / 255
+local COUNTER_R, COUNTER_G, COUNTER_B = 250 / 255, 250 / 255, 250 / 255
 
 local function a_init_colors()
     if COLOR_TICKER_BG_NORMAL then return end
-    COLOR_TICKER_BG_NORMAL  = a_color(0.949, 0.890, 0.106)
-    COLOR_TICKER_BG_ENDLESS = a_color(1.0, 0.165, 0.333)
-    COLOR_TICKER_INK_NORMAL = a_color(0.067, 0.067, 0.067)
+    COLOR_TICKER_BG_NORMAL  = a_color(1, 220 / 255, 69 / 255)
+    COLOR_TICKER_BG_ENDLESS = a_color(1, 117 / 255, 106 / 255)
+    COLOR_TICKER_INK_NORMAL = a_color(INK_DARK_R, INK_DARK_G, INK_DARK_B)
     COLOR_TICKER_INK_ENDLESS = a_color(1, 1, 1, 1)
-    COLOR_CELL_BG           = a_color(0.043, 0.051, 0.067, 0.75)
-    COLOR_COUNTER_INK       = a_color(0.788, 0.820, 0.847)
+    COLOR_CELL_BG           = a_color(CELL_R, CELL_G, CELL_B, CELL_A)
+    COLOR_COUNTER_INK       = a_color(COUNTER_R, COUNTER_G, COUNTER_B)
     COLOR_STAGE_PALETTES = {}
     local function palette(key,r,g,b,white)
         COLOR_STAGE_PALETTES[key] = {
             bg=a_color(r,g,b), r=r,g=g,b=b,
             ink=white and COLOR_TICKER_INK_ENDLESS or COLOR_TICKER_INK_NORMAL,
-            ir=white and 1 or .067, ig=white and 1 or .067, ib=white and 1 or .067,
+            ir=white and 1 or INK_DARK_R, ig=white and 1 or INK_DARK_G, ib=white and 1 or INK_DARK_B,
         }
     end
-    palette("normal",.949,.890,.106,false)
-    palette("preparation",1,.68,.12,false)
-    palette("sustain",1,.48,.12,false)
-    palette("fade",.93,.87,.56,false)
+    palette("normal",1,220 / 255,69 / 255,false)
+    palette("preparation",1,188 / 255,88 / 255,false)
+    palette("sustain",1,159 / 255,78 / 255,false)
+    palette("fade",1,235 / 255,150 / 255,false)
     palette("survived",.125,.902,.125,false)
-    palette("ended",.30,.40,.49,true)
-    palette("endless",1,.165,.333,true)
+    palette("ended",188 / 255,203 / 255,219 / 255,false)
+    palette("endless",1,117 / 255,106 / 255,false)
 end
 
 -- Only the two stock finite-wave modes. The HUD relay precedes Skirmish
@@ -782,8 +910,10 @@ local function native_palette(color)
     local r, g, b = color.r, color.g, color.b
     if not a_is_finite(r) or not a_is_finite(g) or not a_is_finite(b) then return end
     local dark = .299*r + .587*g + .114*b < .50
-    local v = dark and 1 or .067
-    return {bg=a_color(r,g,b), r=r, g=g, b=b, ir=v, ig=v, ib=v,
+    local v = dark and 1 or INK_DARK_R
+    local vg = dark and 1 or INK_DARK_G
+    local vb = dark and 1 or INK_DARK_B
+    return {bg=a_color(r,g,b), r=r, g=g, b=b, ir=v, ig=vg, ib=vb,
         ink=dark and COLOR_TICKER_INK_ENDLESS or COLOR_TICKER_INK_NORMAL}
 end
 
@@ -876,7 +1006,7 @@ function A:_refresh_variants()
     return moved, vip and previous ~= vip.text
 end
 
-function A:_banner_palette()
+function A:_target_palette()
     a_init_colors()
     local key = self:_resolve_label_key()
     if self._vip and self._vip.palette then return self._vip.palette end
@@ -890,6 +1020,107 @@ function A:_banner_palette()
     elseif key == "ky_hud_assault_sustain" then return COLOR_STAGE_PALETTES.sustain
     elseif key == "ky_hud_assault_fade" then return COLOR_STAGE_PALETTES.fade end
     return self._wave and self._wave.palette or COLOR_STAGE_PALETTES.normal
+end
+
+function A:_refresh_render_palette(target)
+    local cur = self._color_current
+    if not cur then
+        cur = { r = target.r, g = target.g, b = target.b }
+        self._color_current = cur
+        self._color_target = target
+        self._color_fade_active = false
+        self._color_fade_elapsed = 0
+    end
+    local rp = self._render_palette
+    if not rp then rp = {}; self._render_palette = rp end
+    local r, g, b = cur.r, cur.g, cur.b
+    rp.r, rp.g, rp.b = r, g, b
+    rp.ir, rp.ig, rp.ib = target.ir, target.ig, target.ib
+    rp.ink = target.ink
+    if rp._cr == nil or math.abs(rp._cr - r) > 1e-6 or math.abs(rp._cg - g) > 1e-6
+        or math.abs(rp._cb - b) > 1e-6 then
+        rp.bg = a_color(r, g, b)
+        rp._cr, rp._cg, rp._cb = r, g, b
+    end
+    return rp
+end
+
+function A:_banner_palette()
+    local target = self:_target_palette()
+    if not self._render_palette then
+        return self:_refresh_render_palette(target)
+    end
+    return self._render_palette
+end
+
+function A:_update_color_fade_residual_body(dt)
+    local target = self:_target_palette()
+    local cur = self._color_current
+    if not cur then
+        self._color_current = { r = target.r, g = target.g, b = target.b }
+        self._color_target = target
+        self._color_fade_to_r, self._color_fade_to_g, self._color_fade_to_b = target.r, target.g, target.b
+        self._color_fade_active = false
+        self._color_fade_elapsed = 0
+        self:_refresh_render_palette(target)
+        return true
+    end
+    local changed = false
+    local tr, tg, tb = target.r, target.g, target.b
+    local retarget = self._color_target ~= target
+        or self._color_fade_to_r ~= tr or self._color_fade_to_g ~= tg
+        or self._color_fade_to_b ~= tb
+    if retarget then
+        self._color_target = target
+        self._color_fade_from_r, self._color_fade_from_g, self._color_fade_from_b = cur.r, cur.g, cur.b
+        self._color_fade_to_r, self._color_fade_to_g, self._color_fade_to_b = tr, tg, tb
+        self._color_fade_elapsed = 0
+        self._color_fade_active = (math.abs(cur.r - tr) > 1e-6
+            or math.abs(cur.g - tg) > 1e-6 or math.abs(cur.b - tb) > 1e-6)
+        if self._color_fade_active then self._data_dirty = true end
+        changed = true
+    end
+    if self._color_fade_active then
+        if a_is_finite(dt) and dt > 0 then
+            local elapsed = (self._color_fade_elapsed or 0) + dt
+            local t = elapsed / COLOR_FADE_DURATION
+            if t >= 1 then
+                t = 1
+                self._color_fade_active = false
+                self._color_fade_elapsed = COLOR_FADE_DURATION
+                cur.r, cur.g, cur.b = tr, tg, tb
+            else
+                self._color_fade_elapsed = elapsed
+                local k = t * t * (3 - 2 * t)
+                cur.r = self._color_fade_from_r + (tr - self._color_fade_from_r) * k
+                cur.g = self._color_fade_from_g + (tg - self._color_fade_from_g) * k
+                cur.b = self._color_fade_from_b + (tb - self._color_fade_from_b) * k
+            end
+            changed = true
+        end
+    elseif retarget and (math.abs(cur.r - tr) > 1e-6 or math.abs(cur.g - tg) > 1e-6
+        or math.abs(cur.b - tb) > 1e-6) then
+        cur.r, cur.g, cur.b = tr, tg, tb
+        changed = true
+    end
+    self:_refresh_render_palette(target)
+    return changed
+end
+
+function A:_update_color_fade(dt)
+    local rt = kyohud.hud.runtime
+    if not rt or type(rt._residual_stamp) ~= "function"
+        or type(rt._residual_record) ~= "function" then
+        return self:_update_color_fade_residual_body(dt)
+    end
+    local probe = rt._residual_probe
+    if not probe or probe.done or not probe.active then
+        return self:_update_color_fade_residual_body(dt)
+    end
+    local start = rt:_residual_stamp()
+    local result = self:_update_color_fade_residual_body(dt)
+    rt:_residual_record("assault_animation", start)
+    return result
 end
 
 local function a_get_runtime_root()
@@ -921,15 +1152,52 @@ function A:_compute_layout(parent_w, parent_h)
     local scale = kyohud.settings.hud_scale or 1
     local geom = layout.assault_alerts(parent_w, parent_h, scale)
     if not geom or not geom.valid then return nil end
-    -- Keep Alerts' reservation unchanged. Assault owns two distinct regions:
-    -- scrolling main title on the left, stationary state next to the logo.
     local es = geom.es
     if self._vip then
         geom.root_y = math.max(geom.root_y, 38 + REF_GAP * es)
         if geom.root_y + geom.root_h > parent_h then return nil end
     end
-    geom.title = { x = 8 * es, y = 0, w = 174 * es, h = geom.ticker.h }
-    geom.ticker = { x = 190 * es, y = 0, w = 142 * es, h = geom.ticker.h }
+    local bar_h = geom.ticker and geom.ticker.h or REF_TICKER_H * es
+    local root_w = geom.root_w
+    local counter_w = REF_COUNTER_W * es
+    local counter_gap = REF_COUNTER_GAP * es
+    local status_w = REF_PLATE_STATUS_W * es
+    local plate_gap = REF_PLATE_GAP * es
+    if status_w + plate_gap >= root_w then return nil end
+    local title_w = root_w - status_w - plate_gap
+    local title_plate = a_plate_geometry(0, 0, title_w, bar_h, false, true)
+    local status_x = title_w + plate_gap
+    local status_plate = a_plate_geometry(status_x, 0, status_w, bar_h, true, false)
+    if not title_plate or not status_plate then return nil end
+    local status_pad_l = 9 * es
+    local status_pad_r = 7 * es
+    geom.title_plate = title_plate
+    geom.status_plate = status_plate
+    geom.title = { x = 10 * es, y = 0, w = title_w - 22 * es, h = bar_h }
+    geom.ticker = {
+        x = status_x + status_pad_l,
+        y = 0,
+        w = status_w - status_pad_l - status_pad_r,
+        h = bar_h,
+    }
+    geom.bg = { x = title_plate.bx, y = title_plate.by, w = title_plate.bw, h = title_plate.bh }
+    geom.status_bg = { x = status_plate.bx, y = status_plate.by, w = status_plate.bw, h = status_plate.bh }
+    geom.counter_w = counter_w
+    geom.counter_gap = counter_gap
+    local cy = geom.counter_y or (bar_h + REF_COUNTER_VGAP * es)
+    local ch = geom.counter_h or REF_COUNTER_H * es
+    local c_x = root_w - counter_w
+    local h_x = c_x - counter_gap - counter_w
+    local hostages_cell = a_plate_geometry(h_x, cy, counter_w, ch, false, true)
+    local converted_cell = a_plate_geometry(c_x, cy, counter_w, ch, true, false)
+    if not hostages_cell or not converted_cell then return nil end
+    geom.counter_hostages = hostages_cell
+    geom.counter_converted = converted_cell
+    geom.counter_font = geom.counter_font or REF_COUNTER_FONT * es
+    geom.icon_size = geom.icon_size or REF_ICON_SIZE * es
+    geom.cell_pad = geom.cell_pad or REF_CELL_PAD * es
+    geom.icon_gap = geom.icon_gap or REF_ICON_GAP * es
+    geom.cell_gap = geom.cell_gap or REF_CELL_GAP * es
     return geom
 end
 
@@ -1121,18 +1389,33 @@ function A:_ensure_bg_rect()
     a_init_colors()
     local layout = self._layout_cache
     local endless = self._state.endless == true
-    local color = self:_banner_palette().bg
-    local bg = layout.bg or layout.ticker
-    local status, rect = a_safe_call(self._root_panel, "rect", {
-        name = BG_RECT_NAME,
-        x = bg.x, y = bg.y,
-        w = bg.w, h = bg.h,
-        color = color,
-        layer = 0,
-    })
-    if status == a_call_ok and rect then
-        self._bg_rect = rect
+    local pg = layout.title_plate
+    if not pg then return end
+    local prim, is_poly = a_new_plate(self._root_panel, BG_RECT_NAME, 0, pg, self:_banner_palette().bg)
+    if prim then
+        self._bg_rect = prim
+        self._bg_poly = is_poly == true
+        self._plate_cache = self._plate_cache or {}
+        self._plate_cache[BG_RECT_NAME] = nil
+        a_apply_plate(self, BG_RECT_NAME, prim, self._bg_poly, pg)
         self._cached_bg_key = endless and "endless" or "normal"
+    end
+end
+
+function A:_ensure_status_bg()
+    if self._status_bg and a_panel_alive(self._status_bg) then return end
+    if not self._root_panel or not a_panel_alive(self._root_panel) then return end
+    if not self._layout_cache then return end
+    a_init_colors()
+    local pg = self._layout_cache.status_plate
+    if not pg then return end
+    local prim, is_poly = a_new_plate(self._root_panel, STATUS_BG_NAME, 0, pg, COLOR_CELL_BG)
+    if prim then
+        self._status_bg = prim
+        self._status_bg_poly = is_poly == true
+        self._plate_cache = self._plate_cache or {}
+        self._plate_cache[STATUS_BG_NAME] = nil
+        a_apply_plate(self, STATUS_BG_NAME, prim, self._status_bg_poly, pg)
     end
 end
 
@@ -1153,6 +1436,35 @@ function A:_ensure_ticker_panel()
     end
 end
 
+function A:_apply_status_font(text)
+    if not self._ticker_a or not a_panel_alive(self._ticker_a) then return end
+    local g = self._layout_cache
+    if not g then return end
+    local maxw = g.ticker and g.ticker.w or 1
+    local base = g.ticker_font or REF_FONT_SIZE
+    local fs = base
+    -- Measure at the requested size, not the previous (possibly fitted) label.
+    a_safe_call(self._ticker_a, "set_font_size", base)
+    a_safe_call(self._ticker_a, "set_text", text)
+    local ok, _, _, w = a_read_text_rect(self._ticker_a)
+    local minimum = math.max(7, math.floor(10 * g.es))
+    if ok and a_is_finite(w) and w > maxw + 0.01 then
+        fs = math.max(minimum, math.floor(base * maxw / w))
+        for _ = 1, 3 do
+            a_safe_call(self._ticker_a, "set_font_size", fs)
+            local ok2, _, _, w2 = a_read_text_rect(self._ticker_a)
+            if not ok2 or not a_is_finite(w2) then break end
+            if w2 <= maxw + 0.01 or fs <= minimum then break end
+            fs = math.max(minimum, fs - 1)
+        end
+    end
+    self._status_font_size = fs
+    a_safe_call(self._ticker_a, "set_font_size", fs)
+    if self._ticker_b and a_panel_alive(self._ticker_b) then
+        a_safe_call(self._ticker_b, "set_font_size", fs)
+    end
+end
+
 function A:_ensure_ticker_texts()
     if self._ticker_a and a_panel_alive(self._ticker_a)
         and self._ticker_b and a_panel_alive(self._ticker_b) then return end
@@ -1161,8 +1473,8 @@ function A:_ensure_ticker_texts()
     a_init_colors()
     local font = self:_get_font()
     local layout = self._layout_cache
-    local endless = self._state.endless == true
-    local text_color = self:_banner_palette().ink
+    local palette = self:_banner_palette()
+    local text_color = a_color(palette.r, palette.g, palette.b)
     local ticker_text = self:_resolve_ticker_text()
     local sa, pa = a_safe_call(self._ticker_panel, "text", {
         name = TICKER_A_NAME,
@@ -1172,7 +1484,7 @@ function A:_ensure_ticker_texts()
         color = text_color,
         x = 0, y = 0,
         w = layout.ticker.w, h = layout.ticker.h,
-        align = "left", vertical = "center",
+        align = "center", vertical = "center",
         wrap = false, word_wrap = false,
         layer = 1,
     })
@@ -1182,56 +1494,33 @@ function A:_ensure_ticker_texts()
         self._cached_font = font
         self._cached_font_size = layout.ticker_font
         self._ticker_x_a = 0
-        self._ticker_gap = math.max(REF_TICKER_GAP * (layout.es or 1), layout.ticker.w + 8 * (layout.es or 1))
-        local ok_mr, mx, my, mw, mh = pcall(function() return pa:text_rect() end)
-        if ok_mr and a_is_finite(mw) and mw > 0 then
-            self._ticker_measured_w = mw
-            a_safe_call(pa, "set_shape", 0, 0, mw, layout.ticker.h)
-        end
+        self._ticker_measured_w = 0
+        self._ticker_gap = 0
     end
-    local mw = self._ticker_measured_w or 0
-    local gap = self._ticker_gap or (REF_TICKER_GAP * ((self._layout_cache and self._layout_cache.es) or 1))
-    local bx = mw + gap
-    local ticker_w = mw > 0 and mw or layout.ticker.w
     local sb, pb = a_safe_call(self._ticker_panel, "text", {
         name = TICKER_B_NAME,
         text = ticker_text,
         font = font,
         font_size = layout.ticker_font,
         color = text_color,
-        x = bx, y = 0,
-        w = ticker_w, h = layout.ticker.h,
-        align = "left", vertical = "center",
+        x = 0, y = 0,
+        w = layout.ticker.w, h = layout.ticker.h,
+        align = "center", vertical = "center",
         wrap = false, word_wrap = false,
         layer = 1,
     })
     if sb == a_call_ok and pb then
         self._ticker_b = pb
-        self._ticker_x_b = bx
+        self._ticker_x_b = 0
+    end
+    if self._ticker_a and self._ticker_b then
+        self:_apply_status_font(ticker_text)
     end
 end
 
 function A:_ensure_glyph_prim()
-    if self._glyph_prim and a_panel_alive(self._glyph_prim) then return end
-    if not self._root_panel or not a_panel_alive(self._root_panel) then return end
-    if not self._layout_cache then return end
-    local layout = self._layout_cache
-    local endless = self._state.endless == true
-    local tex = a_resolve_status_texture(endless)
-    if not tex then return end
-    local st = layout.status
-    if not st then return end
-    local status, prim = a_safe_call(self._root_panel, "bitmap", {
-        name = GLYPH_NAME,
-        texture = tex,
-        x = st.x, y = st.y,
-        w = st.w, h = st.h,
-        layer = 1,
-    })
-    if status == a_call_ok and prim then
-        self._glyph_prim = prim
-        self._cached_status_texture = tex
-    end
+    -- R7 V3 removes the owned police badge. Native leaves are still leased by
+    -- native_visibility during an eligible assault.
 end
 
 function A:_ensure_hostages_prim()
@@ -1257,6 +1546,7 @@ function A:_ensure_hostages_prim()
     if status == a_call_ok and prim then
         self._hostages_prim = prim
         self._cached_hostages_text = text
+        self._hostages_measured_w = self:_measure_text_w(prim)
     end
 end
 
@@ -1283,6 +1573,7 @@ function A:_ensure_converted_prim()
     if status == a_call_ok and prim then
         self._converted_prim = prim
         self._cached_converted_text = text
+        self._converted_measured_w = self:_measure_text_w(prim)
     end
 end
 
@@ -1325,52 +1616,65 @@ local function wave_cell(self, right)
             align="left", vertical="center", wrap=false, word_wrap=false})
     end
     if not a_panel_alive(self._wave_bg) then
-        self._wave_bg = root:rect({name="kyohud_wave_bg", layer=1, color=COLOR_CELL_BG})
+        local init_pg = a_plate_geometry(0, g.counter_y, g.counter_w or REF_COUNTER_W,
+            g.counter_h, false, true)
+        if not init_pg then return end
+        local bgp, poly = a_new_plate(root, "kyohud_wave_bg", 1, init_pg, COLOR_CELL_BG)
+        if bgp then
+            self._wave_bg = bgp
+            self._wave_bg_poly = poly == true
+            self._plate_cache = self._plate_cache or {}
+            self._plate_cache.wave_bg = nil
+        end
     end
     if not a_panel_alive(self._wave_icon) then
         self._wave_icon = root:bitmap({name="kyohud_wave_icon", layer=2, texture=TEX_WAVE,
             texture_rect={192,64,64,64}, color=COLOR_TICKER_INK_ENDLESS})
     end
     local text, icon, bg = self._wave_text, self._wave_icon, self._wave_bg
+    if not a_panel_alive(text) or not a_panel_alive(icon) or not a_panel_alive(bg) then return end
     if text:text() ~= wave.text then text:set_text(wave.text) end
     if text:font_size() ~= g.counter_font then text:set_font_size(g.counter_font) end
     if not a_texture_matches(icon:texture_name(), TEX_WAVE) then icon:set_image(TEX_WAVE,192,64,64,64) end
     local tw = self:_measure_text_w(text)
     local w = self:_cell_width(tw)
-    local x, y, h = right - g.cell_gap - w, g.counter_y, g.counter_h
-    fit_cell(bg,x,y,w,h)
-    fit_cell(icon,x+g.cell_pad,y+math.floor((h-g.icon_size)/2),g.icon_size,g.icon_size)
-    fit_cell(text,x+g.cell_pad+g.icon_size+g.icon_gap,y,tw,h)
+    local x, y, h = right - (g.counter_gap or REF_COUNTER_GAP) - w, g.counter_y, g.counter_h
+    local pg = a_plate_geometry(x, y, w, h, false, true)
+    if not pg then return end
+    a_apply_plate(self, "wave_bg", bg, self._wave_bg_poly == true, pg)
+    local pad = g.cell_pad or REF_CELL_PAD
+    local isz = g.icon_size or REF_ICON_SIZE
+    local igap = g.icon_gap or REF_ICON_GAP
+    fit_cell(icon, x + pad, y + math.floor((h - isz) / 2), isz, isz)
+    fit_cell(text, x + pad + isz + igap, y, tw, h)
     return true
 end
 
 function A:_position_counters()
     if not self._layout_cache then return end
     local layout = self._layout_cache
-    local h_tw = self:_measure_text_w(self._hostages_prim)
-    local c_tw = self:_measure_text_w(self._converted_prim)
-    local h_cw = self:_cell_width(h_tw)
-    local c_cw = self:_cell_width(c_tw)
-    local cg = layout.cell_gap or REF_CELL_GAP
+    local h_tw = self._hostages_measured_w or 0
+    local c_tw = self._converted_measured_w or 0
     local cy = layout.counter_y
     local ch = layout.counter_h
-    local rw = layout.root_w
     local pad = layout.cell_pad or REF_CELL_PAD
     local isz = layout.icon_size or REF_ICON_SIZE
     local igap = layout.icon_gap or REF_ICON_GAP
+    local hp = layout.counter_hostages
+    local cp = layout.counter_converted
+    if not hp or not cp then return end
+    local c_x, h_x = cp.x, hp.x
 
-    local c_x = rw - c_cw
-    local h_x = c_x - cg - h_cw
     if self._wave or self._wave_text or self._wave_icon or self._wave_bg then
         local ok, ready = pcall(wave_cell, self, h_x)
         self._wave_ready = ok and ready == true
     end
 
     if self._converted_bg and a_panel_alive(self._converted_bg) then
-        fit_cell(self._converted_bg, c_x, cy, c_cw, ch)
+        a_apply_plate(self, "converted_bg", self._converted_bg, self._converted_bg_poly == true, cp)
     end
     if self._hostages_bg and a_panel_alive(self._hostages_bg) then
-        fit_cell(self._hostages_bg, h_x, cy, h_cw, ch)
+        a_apply_plate(self, "hostages_bg", self._hostages_bg, self._hostages_bg_poly == true, hp)
     end
 
     local text_y = cy
@@ -1401,18 +1705,15 @@ function A:_ensure_hostages_bg()
     if not self._root_panel or not a_panel_alive(self._root_panel) then return end
     if not self._layout_cache then return end
     a_init_colors()
-    local layout = self._layout_cache
-    local h_tw = self:_measure_text_w(self._hostages_prim)
-    local cw = self:_cell_width(h_tw)
-    local status, rect = a_safe_call(self._root_panel, "rect", {
-        name = HOSTAGES_BG_NAME,
-        x = 0, y = layout.counter_y,
-        w = cw, h = layout.counter_h,
-        color = COLOR_CELL_BG,
-        layer = 1,
-    })
-    if status == a_call_ok and rect then
-        self._hostages_bg = rect
+    local pg = self._layout_cache.counter_hostages
+    if not pg then return end
+    local prim, is_poly = a_new_plate(self._root_panel, HOSTAGES_BG_NAME, 1, pg, COLOR_CELL_BG)
+    if prim then
+        self._hostages_bg = prim
+        self._hostages_bg_poly = is_poly == true
+        self._plate_cache = self._plate_cache or {}
+        self._plate_cache.hostages_bg = nil
+        a_apply_plate(self, "hostages_bg", prim, self._hostages_bg_poly, pg)
     end
 end
 
@@ -1421,18 +1722,15 @@ function A:_ensure_converted_bg()
     if not self._root_panel or not a_panel_alive(self._root_panel) then return end
     if not self._layout_cache then return end
     a_init_colors()
-    local layout = self._layout_cache
-    local c_tw = self:_measure_text_w(self._converted_prim)
-    local cw = self:_cell_width(c_tw)
-    local status, rect = a_safe_call(self._root_panel, "rect", {
-        name = CONVERTED_BG_NAME,
-        x = layout.root_w - cw, y = layout.counter_y,
-        w = cw, h = layout.counter_h,
-        color = COLOR_CELL_BG,
-        layer = 1,
-    })
-    if status == a_call_ok and rect then
-        self._converted_bg = rect
+    local pg = self._layout_cache.counter_converted
+    if not pg then return end
+    local prim, is_poly = a_new_plate(self._root_panel, CONVERTED_BG_NAME, 1, pg, COLOR_CELL_BG)
+    if prim then
+        self._converted_bg = prim
+        self._converted_bg_poly = is_poly == true
+        self._plate_cache = self._plate_cache or {}
+        self._plate_cache.converted_bg = nil
+        a_apply_plate(self, "converted_bg", prim, self._converted_bg_poly, pg)
     end
 end
 
@@ -1478,9 +1776,9 @@ end
 function A:_ensure_primitives(sync_pending)
     self:_quality_mark_full()
     self:_ensure_bg_rect()
+    self:_ensure_status_bg()
     self:_ensure_ticker_panel()
     self:_ensure_ticker_texts()
-    self:_ensure_glyph_prim()
     self:_ensure_hostages_prim()
     self:_ensure_converted_prim()
     self:_ensure_hostages_bg()
@@ -1490,40 +1788,38 @@ function A:_ensure_primitives(sync_pending)
     -- Poll/settings immediately sync the data. Publish both regions once,
     -- after the new text is known; mount still needs the initial layout.
     if not sync_pending then
-        self:_position_counters()
-        self:_sync_title()
+        self:_sync_primitives()
     end
 end
 
 function A:_sync_bg_rect()
-    if not self._bg_rect or not a_panel_alive(self._bg_rect) then return end
     if not self._layout_cache then return end
     a_init_colors()
     local endless = self._state.endless == true
     local key = endless and "endless" or "normal"
-    local bg = self._layout_cache.bg or self._layout_cache.ticker
-    local s_x, ax = a_safe_call(self._bg_rect, "x")
-    local s_y, ay = a_safe_call(self._bg_rect, "y")
-    local s_w, aw = a_safe_call(self._bg_rect, "w")
-    local s_h, ah = a_safe_call(self._bg_rect, "h")
-    if s_x == a_call_ok and s_y == a_call_ok and s_w == a_call_ok and s_h == a_call_ok
-        and a_is_finite(ax) and a_is_finite(ay) and a_is_finite(aw) and a_is_finite(ah) then
-        if math.abs(ax - bg.x) > 0.5 or math.abs(ay - bg.y) > 0.5
-            or math.abs(aw - bg.w) > 0.5 or math.abs(ah - bg.h) > 0.5 then
-            a_safe_call(self._bg_rect, "set_shape", bg.x, bg.y, bg.w, bg.h)
-        end
-    end
     local palette = self:_banner_palette()
-    local color = palette.bg
-    local r, g, b, alpha = a_read_color(self._bg_rect)
-    local exp_r, exp_g, exp_b = palette.r, palette.g, palette.b
-    if r and (math.abs(r - exp_r) > 0.01 or math.abs(g - exp_g) > 0.01
-        or math.abs(b - exp_b) > 0.01 or math.abs(alpha - 1) > 0.02) then
-        a_safe_call(self._bg_rect, "set_color", color)
+    local layout = self._layout_cache
+    if self._bg_rect and a_panel_alive(self._bg_rect) and layout.title_plate then
+        a_apply_plate(self, BG_RECT_NAME, self._bg_rect, self._bg_poly == true, layout.title_plate)
+        local r, g, b, alpha = a_read_color(self._bg_rect)
+        local exp_r, exp_g, exp_b = palette.r, palette.g, palette.b
+        if r and (math.abs(r - exp_r) > 0.01 or math.abs(g - exp_g) > 0.01
+            or math.abs(b - exp_b) > 0.01 or math.abs(alpha - 1) > 0.02) then
+            a_safe_call(self._bg_rect, "set_color", palette.bg)
+        end
+        local ok_v, vis = pcall(function() return self._bg_rect:visible() end)
+        if ok_v and vis ~= true then a_safe_call(self._bg_rect, "set_visible", true) end
     end
-    local ok_v, vis = pcall(function() return self._bg_rect:visible() end)
-    if ok_v and vis ~= true then
-        a_safe_call(self._bg_rect, "set_visible", true)
+    if self._status_bg and a_panel_alive(self._status_bg) and layout.status_plate then
+        a_apply_plate(self, STATUS_BG_NAME, self._status_bg, self._status_bg_poly == true, layout.status_plate)
+        local r, g, b, alpha = a_read_color(self._status_bg)
+        if r and (math.abs(r - CELL_R) > 0.01 or math.abs(g - CELL_G) > 0.01
+            or math.abs(b - CELL_B) > 0.01 or math.abs(alpha - CELL_A) > 0.02) then
+            a_safe_call(self._status_bg, "set_color", COLOR_CELL_BG)
+            a_safe_call(self._status_bg, "set_alpha", CELL_A)
+        end
+        local ok_v, vis = pcall(function() return self._status_bg:visible() end)
+        if ok_v and vis ~= true then a_safe_call(self._status_bg, "set_visible", true) end
     end
     self._cached_bg_key = key
 end
@@ -1531,11 +1827,15 @@ end
 function A:_sync_ticker_text()
     if not self._ticker_a or not a_panel_alive(self._ticker_a) then return end
     if not self._ticker_b or not a_panel_alive(self._ticker_b) then return end
+    if not self._layout_cache then return end
+    local g = self._layout_cache
     local new_text, new_key = self:_resolve_ticker_text()
     self._ticker_x_a = 0
+    -- Keep the second copy outside the clipped lane, also during crossfades.
+    self._ticker_x_b = g.ticker.w + 1
     local old_key = self._cached_label_key
     local label_key_changed = PHASE_LABEL_KEYS[new_key] and PHASE_LABEL_KEYS[old_key] and new_key ~= old_key
-    local snap_text, snap_x_a, snap_x_b, snap_w, snap_r, snap_g, snap_b
+    local snap_text, snap_x_a, snap_x_b, snap_w, snap_r, snap_g, snap_b, snap_fs
     if label_key_changed then
         if self._transition_active then
             if self._ticker_a and a_panel_alive(self._ticker_a) then
@@ -1556,24 +1856,20 @@ function A:_sync_ticker_text()
             self._transition_old_color_r = nil
             self._transition_old_color_g = nil
             self._transition_old_color_b = nil
+            self._transition_old_font_size = nil
         end
         snap_text = self._cached_ticker_text
-        snap_x_a = self._ticker_x_a
+        snap_x_a = 0
         snap_x_b = self._ticker_x_b
-        snap_w = self._ticker_measured_w
-        local r, g, b = 1, 1, 1
-        a_init_colors()
-        local endless = self._state.endless == true
-        if endless then
-            r, g, b = 1, 1, 1
-        else
-            r, g, b = 0.067, 0.067, 0.067
-        end
+        snap_w = g.ticker.w
+        snap_fs = self._status_font_size or g.ticker_font
+        local palette = self:_banner_palette()
+        local r, gr, b = palette.r, palette.g, palette.b
         local pr, pg, pb = a_read_color(self._ticker_a)
-        if pr then r, g, b = pr, pg, pb end
-        snap_r, snap_g, snap_b = r, g, b
+        if pr then r, gr, b = pr, pg, pb end
+        snap_r, snap_g, snap_b = r, gr, b
     end
-    local needs_measure = false
+    local needs_fit = false
     if new_text ~= self._cached_ticker_text then
         a_safe_call(self._ticker_a, "set_text", new_text)
         a_safe_call(self._ticker_b, "set_text", new_text)
@@ -1582,70 +1878,29 @@ function A:_sync_ticker_text()
         if ok_ra and ra == new_text and ok_rb and rb == new_text then
             self._cached_ticker_text = new_text
         end
-        needs_measure = true
+        needs_fit = true
     else
         local ok_a, actual_a = pcall(function() return self._ticker_a:text() end)
         if ok_a and type(actual_a) == "string" and actual_a ~= new_text then
             a_safe_call(self._ticker_a, "set_text", new_text)
-            needs_measure = true
+            needs_fit = true
         end
         local ok_b, actual_b = pcall(function() return self._ticker_b:text() end)
         if ok_b and type(actual_b) == "string" and actual_b ~= new_text then
             a_safe_call(self._ticker_b, "set_text", new_text)
-            needs_measure = true
+            needs_fit = true
         end
     end
-    local es = (self._layout_cache and self._layout_cache.es) or 1
-    local desired_gap = math.max(REF_TICKER_GAP * es, self._layout_cache.ticker.w + 8 * es)
-    if not self._ticker_gap or math.abs(self._ticker_gap - desired_gap) > 0.5 then
-        self._ticker_gap = desired_gap
-        needs_measure = true
+    if needs_fit then
+        self:_apply_status_font(new_text)
     end
-    if needs_measure then
-        local ok_mr, mx, my, mw, mh = pcall(function() return self._ticker_a:text_rect() end)
-        if ok_mr and a_is_finite(mw) and mw > 0 then
-            self._ticker_measured_w = mw
-            local ticker_h = (self._layout_cache and self._layout_cache.ticker and self._layout_cache.ticker.h) or REF_TICKER_H
-            local ax = self._ticker_x_a or 0
-            local gap = self._ticker_gap or desired_gap
-            -- A shorter label must be in its new cycle before certification;
-            -- the outgoing pair retains the old position captured above.
-            ax = -((-ax) % (mw + gap))
-            self._ticker_x_a = ax
-            a_safe_call(self._ticker_a, "set_shape", ax, 0, mw, ticker_h)
-            local bx = ax + mw + gap
-            self._ticker_x_b = bx
-            a_safe_call(self._ticker_b, "set_shape", bx, 0, mw, ticker_h)
-        end
-    end
-    local ticker_h = (self._layout_cache and self._layout_cache.ticker and self._layout_cache.ticker.h) or REF_TICKER_H
-    local mw = self._ticker_measured_w or 0
-    local s_ax, rax = a_safe_call(self._ticker_a, "x")
-    local s_ay, ray = a_safe_call(self._ticker_a, "y")
-    local s_aw, raw = a_safe_call(self._ticker_a, "w")
-    local s_ah, rah = a_safe_call(self._ticker_a, "h")
-    if s_ax == a_call_ok and s_ay == a_call_ok and s_aw == a_call_ok and s_ah == a_call_ok
-        and a_is_finite(rax) and a_is_finite(ray) and a_is_finite(raw) and a_is_finite(rah) then
-        if math.abs(ray - 0) > 0.5 or math.abs(rah - ticker_h) > 0.5
-            or (mw > 0 and math.abs(raw - mw) > 0.5) then
-            a_safe_call(self._ticker_a, "set_shape", rax, 0, mw > 0 and mw or raw, ticker_h)
-        end
-    end
-    local s_bx, rbx = a_safe_call(self._ticker_b, "x")
-    local s_by, rby = a_safe_call(self._ticker_b, "y")
-    local s_bw, rbw = a_safe_call(self._ticker_b, "w")
-    local s_bh, rbh = a_safe_call(self._ticker_b, "h")
-    if s_bx == a_call_ok and s_by == a_call_ok and s_bw == a_call_ok and s_bh == a_call_ok
-        and a_is_finite(rbx) and a_is_finite(rby) and a_is_finite(rbw) and a_is_finite(rbh) then
-        if math.abs(rby - 0) > 0.5 or math.abs(rbh - ticker_h) > 0.5
-            or (mw > 0 and math.abs(rbw - mw) > 0.5) then
-            local desired_bx = self._ticker_x_b or ((rax or 0) + mw + (self._ticker_gap or REF_TICKER_GAP))
-            a_safe_call(self._ticker_b, "set_shape", desired_bx, 0, mw > 0 and mw or rbw, ticker_h)
-        end
-    end
-    a_safe_call(self._ticker_a, "set_x", 0)
-    self._ticker_x_b = (self._ticker_measured_w or 0) + (self._ticker_gap or desired_gap)
-    a_safe_call(self._ticker_b, "set_x", self._ticker_x_b)
+    local fs = self._status_font_size or g.ticker_font
+    local ok_fa, fa = pcall(function() return self._ticker_a:font_size() end)
+    if ok_fa and fa ~= fs then a_safe_call(self._ticker_a, "set_font_size", fs) end
+    local ok_fb, fb = pcall(function() return self._ticker_b:font_size() end)
+    if ok_fb and fb ~= fs then a_safe_call(self._ticker_b, "set_font_size", fs) end
+    fit_cell(self._ticker_a, 0, 0, g.ticker.w, g.ticker.h)
+    fit_cell(self._ticker_b, self._ticker_x_b, 0, g.ticker.w, g.ticker.h)
     if new_key == "ky_hud_assault_preparation" then
         -- Preparation is a persistent announcement, not a periodic reminder.
         -- Do not leave its sole on-screen label transparent at entry.
@@ -1653,7 +1908,8 @@ function A:_sync_ticker_text()
         a_safe_call(self._ticker_a, "set_alpha", 1.0)
         a_safe_call(self._ticker_b, "set_alpha", 1.0)
     elseif label_key_changed and snap_text and snap_text ~= new_text then
-        self:_start_label_transition(snap_text, snap_x_a, snap_x_b, snap_w, snap_r, snap_g, snap_b)
+        self:_start_label_transition(snap_text, snap_x_a, snap_x_b, snap_w,
+            snap_r, snap_g, snap_b, snap_fs)
     end
     self._cached_label_key = new_key
 end
@@ -1720,7 +1976,7 @@ function A:_settle_transition()
     self:_sync_title()
 end
 
-function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old_g, old_b)
+function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old_g, old_b, old_fs)
     if not self._ticker_panel or not a_panel_alive(self._ticker_panel) then return end
     if not self._layout_cache then return end
     if not old_text or old_text == "" then return end
@@ -1730,13 +1986,15 @@ function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old
     local ticker_h = layout.ticker.h
     local old_color = Color(1, old_r or 1, old_g or 1, old_b or 1)
     local ow = old_w and old_w > 0 and old_w or layout.ticker.w
-    local old_x_b_val = old_x_b or ((old_x_a or 0) + ow + (self._ticker_gap or REF_TICKER_GAP))
+    local old_x_a_val = old_x_a or 0
+    local old_x_b_val = old_x_b or old_x_a_val
+    local old_font_size = old_fs or self._status_font_size or layout.ticker_font
     if self._outgoing_ticker_a and a_panel_alive(self._outgoing_ticker_a) then
         a_safe_call(self._outgoing_ticker_a, "set_text", old_text)
-        a_safe_call(self._outgoing_ticker_a, "set_font_size", layout.ticker_font)
+        a_safe_call(self._outgoing_ticker_a, "set_font_size", old_font_size)
         a_safe_call(self._outgoing_ticker_a, "set_color", old_color)
         a_safe_call(self._outgoing_ticker_a, "set_alpha", 1.0)
-        a_safe_call(self._outgoing_ticker_a, "set_shape", old_x_a or 0, 0, ow, ticker_h)
+        a_safe_call(self._outgoing_ticker_a, "set_shape", old_x_a_val, 0, ow, ticker_h)
         a_safe_call(self._outgoing_ticker_a, "set_layer", 1)
         a_safe_call(self._outgoing_ticker_a, "set_visible", true)
     else
@@ -1744,11 +2002,11 @@ function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old
             name = "kyohud_assault_outgoing_a",
             text = old_text,
             font = font,
-            font_size = layout.ticker_font,
+            font_size = old_font_size,
             color = old_color,
-            x = old_x_a or 0, y = 0,
+            x = old_x_a_val, y = 0,
             w = ow, h = ticker_h,
-            align = "left", vertical = "center",
+            align = "center", vertical = "center",
             wrap = false, word_wrap = false,
             layer = 1,
         })
@@ -1758,7 +2016,7 @@ function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old
     end
     if self._outgoing_ticker_b and a_panel_alive(self._outgoing_ticker_b) then
         a_safe_call(self._outgoing_ticker_b, "set_text", old_text)
-        a_safe_call(self._outgoing_ticker_b, "set_font_size", layout.ticker_font)
+        a_safe_call(self._outgoing_ticker_b, "set_font_size", old_font_size)
         a_safe_call(self._outgoing_ticker_b, "set_color", old_color)
         a_safe_call(self._outgoing_ticker_b, "set_alpha", 1.0)
         a_safe_call(self._outgoing_ticker_b, "set_shape", old_x_b_val, 0, ow, ticker_h)
@@ -1769,11 +2027,11 @@ function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old
             name = "kyohud_assault_outgoing_b",
             text = old_text,
             font = font,
-            font_size = layout.ticker_font,
+            font_size = old_font_size,
             color = old_color,
             x = old_x_b_val, y = 0,
             w = ow, h = ticker_h,
-            align = "left", vertical = "center",
+            align = "center", vertical = "center",
             wrap = false, word_wrap = false,
             layer = 1,
         })
@@ -1782,12 +2040,13 @@ function A:_start_label_transition(old_text, old_x_a, old_x_b, old_w, old_r, old
         end
     end
     self._transition_old_text = old_text
-    self._transition_old_x_a = old_x_a or 0
+    self._transition_old_x_a = old_x_a_val
     self._transition_old_x_b = old_x_b_val
-    self._transition_old_w = old_w or 0
+    self._transition_old_w = ow
     self._transition_old_color_r = old_r or 1
     self._transition_old_color_g = old_g or 1
     self._transition_old_color_b = old_b or 1
+    self._transition_old_font_size = old_font_size
     self._transition_active = true
     self._transition_elapsed = 0
     if self._ticker_a and a_panel_alive(self._ticker_a) then
@@ -1839,63 +2098,52 @@ function A:_update_transition(dt)
 end
 
 function A:_sync_glyph_texture()
-    if not self._glyph_prim or not a_panel_alive(self._glyph_prim) then return end
-    local endless = self._state.endless == true
-    local tex = a_resolve_status_texture(endless)
-    if not tex then return end
-    local needs_set = (tex ~= self._cached_status_texture)
-    if not needs_set then
-        local ok_gt, gt = pcall(function() return self._glyph_prim:texture_name() end)
-        if ok_gt and not a_texture_matches(gt, tex) then
-            needs_set = true
-        end
-    end
-    if needs_set then
-        local ok_set = pcall(function() self._glyph_prim:set_image(tex) end)
-        if ok_set then
-            local ok_r, actual = pcall(function() return self._glyph_prim:texture_name() end)
-            if ok_r and a_texture_matches(actual, tex) then
-                self._cached_status_texture = tex
-            end
-        end
-    end
-    local ok_v, vis = pcall(function() return self._glyph_prim:visible() end)
-    if ok_v and vis ~= true then
-        a_safe_call(self._glyph_prim, "set_visible", true)
-    end
+    -- No owned status glyph in R7 V3.
 end
 
 function A:_sync_hostages_text()
     if not self._hostages_prim or not a_panel_alive(self._hostages_prim) then return end
     local new_text = self:_resolve_hostages_text()
+    local changed = false
     if new_text ~= self._cached_hostages_text then
         a_safe_call(self._hostages_prim, "set_text", new_text)
         local ok_r, r = pcall(function() return self._hostages_prim:text() end)
         if ok_r and r == new_text then
             self._cached_hostages_text = new_text
         end
+        changed = true
     else
         local ok_a, actual = pcall(function() return self._hostages_prim:text() end)
         if ok_a and type(actual) == "string" and actual ~= new_text then
             a_safe_call(self._hostages_prim, "set_text", new_text)
+            changed = true
         end
+    end
+    if changed then
+        self._hostages_measured_w = self:_measure_text_w(self._hostages_prim)
     end
 end
 
 function A:_sync_converted_text()
     if not self._converted_prim or not a_panel_alive(self._converted_prim) then return end
     local new_text = self:_resolve_converted_text()
+    local changed = false
     if new_text ~= self._cached_converted_text then
         a_safe_call(self._converted_prim, "set_text", new_text)
         local ok_r, r = pcall(function() return self._converted_prim:text() end)
         if ok_r and r == new_text then
             self._cached_converted_text = new_text
         end
+        changed = true
     else
         local ok_a, actual = pcall(function() return self._converted_prim:text() end)
         if ok_a and type(actual) == "string" and actual ~= new_text then
             a_safe_call(self._converted_prim, "set_text", new_text)
+            changed = true
         end
+    end
+    if changed then
+        self._converted_measured_w = self:_measure_text_w(self._converted_prim)
     end
 end
 
@@ -1904,8 +2152,8 @@ function A:_sync_text_colors()
     local endless = self._state.endless == true
     local key = endless and "endless" or "normal"
     local palette = self:_banner_palette()
-    local ticker_color = palette.ink
-    local exp_tr, exp_tg, exp_tb = palette.ir, palette.ig, palette.ib
+    local exp_tr, exp_tg, exp_tb = palette.r, palette.g, palette.b
+    local ticker_color = a_color(exp_tr, exp_tg, exp_tb)
     local exp_ta = 1
     local in_transition = self._transition_active == true
     local pr, pg, pb, pa = a_read_color(self._ticker_a)
@@ -1930,7 +2178,7 @@ function A:_sync_text_colors()
             a_safe_call(self._ticker_b, "set_color", ticker_color)
         end
     end
-    local exp_cr, exp_cg, exp_cb = 0.788, 0.820, 0.847
+    local exp_cr, exp_cg, exp_cb = COUNTER_R, COUNTER_G, COUNTER_B
     pr, pg, pb, pa = a_read_color(self._converted_prim)
     if pr and (math.abs(pr - exp_cr) > 0.01 or math.abs(pg - exp_cg) > 0.01
         or math.abs(pb - exp_cb) > 0.01 or math.abs(pa - 1) > 0.02) then
@@ -1944,12 +2192,25 @@ function A:_sync_text_colors()
     self._cached_text_color_key = key
 end
 
+function A:_sync_palette_surface()
+    if not self._layout_cache then return end
+    a_init_colors()
+    local palette = self:_banner_palette()
+    if self._bg_rect and a_panel_alive(self._bg_rect) then
+        local r, g, b, alpha = a_read_color(self._bg_rect)
+        if not r or math.abs(r - palette.r) > 0.01 or math.abs(g - palette.g) > 0.01
+            or math.abs(b - palette.b) > 0.01 or math.abs(alpha - 1) > 0.02 then
+            a_safe_call(self._bg_rect, "set_color", palette.bg)
+        end
+    end
+    self:_sync_text_colors()
+end
+
 function A:_sync_primitives()
     self:_quality_mark_full()
     self:_sync_bg_rect()
     self:_sync_ticker_text()
     self:_sync_title()
-    self:_sync_glyph_texture()
     self:_sync_hostages_text()
     self:_sync_converted_text()
     self:_sync_text_colors()
@@ -1988,7 +2249,6 @@ function A:_sync_icon_states()
         restore_style(self._wave_bg,COLOR_CELL_BG,1)
         restore_style(self._wave_icon,COLOR_TICKER_INK_ENDLESS,2)
     end
-    restore_style(self._glyph_prim,COLOR_TICKER_INK_ENDLESS,1)
     if self._hostages_icon and a_panel_alive(self._hostages_icon) then
         local ok_v, v = a_read_method(self._hostages_icon, "visible")
         if ok_v and v ~= true then
@@ -2146,52 +2406,46 @@ function A:_update_layout()
         old.root_w ~= new_layout.root_w or
         old.root_h ~= new_layout.root_h or
         old.ticker_font ~= new_layout.ticker_font or
-        old.counter_font ~= new_layout.counter_font
+        old.counter_font ~= new_layout.counter_font or
+        old.ticker.w ~= new_layout.ticker.w or
+        old.counter_w ~= new_layout.counter_w or
+        old.icon_size ~= new_layout.icon_size
     if not changed then
-        -- Preserve the measured state/title split when the outer geometry is unchanged.
         self:_repair_layout_shapes(old)
         return
     end
+    -- Outgoing label geometry is a snapshot of the previous scale. The phase
+    -- clock and the independent color interpolation continue across a resize.
+    if self._transition_active then self:_settle_transition() end
+    self._layout_cache = new_layout
     a_safe_call(self._root_panel, "set_shape", new_layout.root_x, new_layout.root_y, new_layout.root_w, new_layout.root_h)
-    local bg = new_layout.bg or new_layout.ticker
     if self._bg_rect and a_panel_alive(self._bg_rect) then
-        a_safe_call(self._bg_rect, "set_shape", bg.x, bg.y, bg.w, bg.h)
+        a_apply_plate(self, BG_RECT_NAME, self._bg_rect, self._bg_poly == true, new_layout.title_plate)
+    end
+    if self._status_bg and a_panel_alive(self._status_bg) then
+        a_apply_plate(self, STATUS_BG_NAME, self._status_bg, self._status_bg_poly == true, new_layout.status_plate)
     end
     if self._ticker_panel and a_panel_alive(self._ticker_panel) then
         a_safe_call(self._ticker_panel, "set_shape", new_layout.ticker.x, new_layout.ticker.y, new_layout.ticker.w, new_layout.ticker.h)
     end
-    if self._glyph_prim and a_panel_alive(self._glyph_prim) and new_layout.status then
-        a_safe_call(self._glyph_prim, "set_shape", new_layout.status.x, new_layout.status.y, new_layout.status.w, new_layout.status.h)
-    end
-    if self._ticker_a and a_panel_alive(self._ticker_a) then
-        a_safe_call(self._ticker_a, "set_font_size", new_layout.ticker_font)
-    end
-    if self._ticker_b and a_panel_alive(self._ticker_b) then
-        a_safe_call(self._ticker_b, "set_font_size", new_layout.ticker_font)
+    if self._title_panel and a_panel_alive(self._title_panel) then
+        a_safe_call(self._title_panel, "set_shape", new_layout.title.x, new_layout.title.y, new_layout.title.w, new_layout.title.h)
     end
     if self._hostages_prim and a_panel_alive(self._hostages_prim) then
         a_safe_call(self._hostages_prim, "set_font_size", new_layout.counter_font)
+        self._hostages_measured_w = self:_measure_text_w(self._hostages_prim)
     end
     if self._converted_prim and a_panel_alive(self._converted_prim) then
         a_safe_call(self._converted_prim, "set_font_size", new_layout.counter_font)
+        self._converted_measured_w = self:_measure_text_w(self._converted_prim)
     end
-    self._layout_cache = new_layout
-    self._ticker_gap = math.max(REF_TICKER_GAP * (new_layout.es or 1), new_layout.ticker.w + 8 * (new_layout.es or 1))
     if self._ticker_a and a_panel_alive(self._ticker_a) then
-        local ok_mr, mx, my, mw, mh = pcall(function() return self._ticker_a:text_rect() end)
-        if ok_mr and a_is_finite(mw) and mw > 0 then
-            self._ticker_measured_w = mw
-            local ticker_h = new_layout.ticker.h
-            local ax = self._ticker_x_a or 0
-            local gap = self._ticker_gap or (REF_TICKER_GAP * (new_layout.es or 1))
-            ax = -((-ax) % (mw + gap))
-            self._ticker_x_a = ax
-            a_safe_call(self._ticker_a, "set_shape", ax, 0, mw, ticker_h)
-            local bx = ax + mw + gap
-            self._ticker_x_b = bx
-            a_safe_call(self._ticker_b, "set_shape", bx, 0, mw, ticker_h)
-        end
+        self:_apply_status_font(self._cached_ticker_text or self:_resolve_ticker_text())
+    elseif self._ticker_b and a_panel_alive(self._ticker_b) then
+        a_safe_call(self._ticker_b, "set_font_size", new_layout.ticker_font)
     end
+    self._ticker_gap = 0
+    self._ticker_measured_w = 0
     self:_position_counters()
     self:_repair_layout_shapes(new_layout)
 end
@@ -2206,21 +2460,11 @@ function A:_repair_layout_shapes(layout)
         if not ok or not same then a_safe_call(p, "set_shape", x, y, w, h) end
     end
     repair(self._root_panel, layout.root_x, layout.root_y, layout.root_w, layout.root_h)
-    repair(self._ticker_a, self._ticker_x_a, 0, self._ticker_measured_w, layout.ticker.h)
-    repair(self._ticker_b, self._ticker_x_b, 0, self._ticker_measured_w, layout.ticker.h)
-    local bg = layout.bg or layout.ticker
-    if self._bg_rect and a_panel_alive(self._bg_rect) then
-        local s_x, ax = a_safe_call(self._bg_rect, "x")
-        local s_y, ay = a_safe_call(self._bg_rect, "y")
-        local s_w, aw = a_safe_call(self._bg_rect, "w")
-        local s_h, ah = a_safe_call(self._bg_rect, "h")
-        if s_x == a_call_ok and s_y == a_call_ok and s_w == a_call_ok and s_h == a_call_ok
-            and a_is_finite(ax) and a_is_finite(ay) and a_is_finite(aw) and a_is_finite(ah) then
-            if math.abs(ax - bg.x) > 0.5 or math.abs(ay - bg.y) > 0.5
-                or math.abs(aw - bg.w) > 0.5 or math.abs(ah - bg.h) > 0.5 then
-                a_safe_call(self._bg_rect, "set_shape", bg.x, bg.y, bg.w, bg.h)
-            end
-        end
+    if self._bg_rect and a_panel_alive(self._bg_rect) and layout.title_plate then
+        a_apply_plate(self, BG_RECT_NAME, self._bg_rect, self._bg_poly == true, layout.title_plate)
+    end
+    if self._status_bg and a_panel_alive(self._status_bg) and layout.status_plate then
+        a_apply_plate(self, STATUS_BG_NAME, self._status_bg, self._status_bg_poly == true, layout.status_plate)
     end
     if self._ticker_panel and a_panel_alive(self._ticker_panel) then
         local s_x, tx = a_safe_call(self._ticker_panel, "x")
@@ -2235,50 +2479,28 @@ function A:_repair_layout_shapes(layout)
             end
         end
     end
-    if self._glyph_prim and a_panel_alive(self._glyph_prim) and layout.status then
-        local s_x, gx = a_safe_call(self._glyph_prim, "x")
-        local s_y, gy = a_safe_call(self._glyph_prim, "y")
-        local s_w, gw = a_safe_call(self._glyph_prim, "w")
-        local s_h, gh = a_safe_call(self._glyph_prim, "h")
-        if s_x == a_call_ok and s_y == a_call_ok and s_w == a_call_ok and s_h == a_call_ok
-            and a_is_finite(gx) and a_is_finite(gy) and a_is_finite(gw) and a_is_finite(gh) then
-            if math.abs(gx - layout.status.x) > 0.5 or math.abs(gy - layout.status.y) > 0.5
-                or math.abs(gw - layout.status.w) > 0.5 or math.abs(gh - layout.status.h) > 0.5 then
-                a_safe_call(self._glyph_prim, "set_shape", layout.status.x, layout.status.y, layout.status.w, layout.status.h)
-            end
-        end
+    if self._title_panel and a_panel_alive(self._title_panel) then
+        repair(self._title_panel, layout.title.x, layout.title.y, layout.title.w, layout.title.h)
     end
-    local ticker_h = layout.ticker.h
-    local mw = self._ticker_measured_w or 0
-    if self._ticker_a and a_panel_alive(self._ticker_a) then
-        local s_y, ay = a_safe_call(self._ticker_a, "y")
-        local s_h, ah = a_safe_call(self._ticker_a, "h")
-        local s_w, aw = a_safe_call(self._ticker_a, "w")
-        if s_y == a_call_ok and s_h == a_call_ok and a_is_finite(ay) and a_is_finite(ah) then
-            if math.abs(ay - 0) > 0.5 or math.abs(ah - ticker_h) > 0.5
-                or (mw > 0 and a_is_finite(aw) and math.abs(aw - mw) > 0.5) then
-                local s_x, ax = a_safe_call(self._ticker_a, "x")
-                local cax = (s_x == a_call_ok and a_is_finite(ax)) and ax or (self._ticker_x_a or 0)
-                a_safe_call(self._ticker_a, "set_shape", cax, 0, mw > 0 and mw or (a_is_finite(aw) and aw or layout.ticker.w), ticker_h)
-            end
-        end
-    end
-    if self._ticker_b and a_panel_alive(self._ticker_b) then
-        local s_y, by = a_safe_call(self._ticker_b, "y")
-        local s_h, bh = a_safe_call(self._ticker_b, "h")
-        local s_w, bw = a_safe_call(self._ticker_b, "w")
-        if s_y == a_call_ok and s_h == a_call_ok and a_is_finite(by) and a_is_finite(bh) then
-            if math.abs(by - 0) > 0.5 or math.abs(bh - ticker_h) > 0.5
-                or (mw > 0 and a_is_finite(bw) and math.abs(bw - mw) > 0.5) then
-                local desired_bx = self._ticker_x_b or 0
-                a_safe_call(self._ticker_b, "set_shape", desired_bx, 0, mw > 0 and mw or (a_is_finite(bw) and bw or layout.ticker.w), ticker_h)
-            end
-        end
-    end
+    repair(self._ticker_a, 0, 0, layout.ticker.w, layout.ticker.h)
+    repair(self._ticker_b, layout.ticker.w + 1, 0, layout.ticker.w, layout.ticker.h)
+end
+
+-- Temporary, independent of profiling. Check once at first mount, never on a frame.
+local trace_path = type(ModPath) == "string" and ModPath .. "KYO_R7_TRACE"
+local function trace_refusal(self, reason)
+    local trace = self._r7_trace
+    if not trace or trace.count >= 8 or trace[reason] or not self._state.presenting then return end
+    trace.count = trace.count + 1
+    trace[reason] = true
+    pcall(log, "[KyoHUD][R7] " .. reason .. " phase=" .. tostring(self._state.phase)
+        .. " polygon=" .. tostring(self._bg_poly) .. " Vector3=" .. type(Vector3)
+        .. " scale=" .. tostring(self._layout_cache and self._layout_cache.es))
 end
 
 function A:_verify_render_residual_body()
-    local function _pred_fail()
+    local function _pred_fail(reason)
+        if self._r7_trace then trace_refusal(self, reason) end
         self._render_verified = false
     end
     if not self._layout_cache then
@@ -2286,6 +2508,15 @@ function A:_verify_render_residual_body()
         return false
     end
     local geom = self._layout_cache
+    local meshes = self._plate_cache
+    if (self._bg_poly and not meshes[BG_RECT_NAME])
+        or (self._status_bg_poly and not meshes[STATUS_BG_NAME])
+        or (self._hostages_bg_poly and not meshes.hostages_bg)
+        or (self._converted_bg_poly and not meshes.converted_bg)
+        or (self._wave and self._wave_bg_poly and not meshes.wave_bg) then
+        _pred_fail("missing_plate_mesh")
+        return false
+    end
     local title_ok, title_prim, title_x, title_y, title_w, title_h = self:_verify_title()
     if not title_ok then
         _pred_fail("main_title_readback")
@@ -2308,12 +2539,16 @@ function A:_verify_render_residual_body()
         return false
     end
     local ok_parent, owned_parent = a_read_method(self._root_panel, "parent")
-    if not ok_parent or owned_parent~=self._parent_panel then
+    if not ok_parent or owned_parent ~= self._parent_panel then
         _pred_fail("root_parent_mismatch")
         return false
     end
     if not self._bg_rect or not a_panel_alive(self._bg_rect) then
         _pred_fail("bg_rect_dead")
+        return false
+    end
+    if not self._status_bg or not a_panel_alive(self._status_bg) then
+        _pred_fail("status_bg_dead")
         return false
     end
     if not self._ticker_panel or not a_panel_alive(self._ticker_panel) then
@@ -2326,10 +2561,6 @@ function A:_verify_render_residual_body()
     end
     if not self._ticker_b or not a_panel_alive(self._ticker_b) then
         _pred_fail("ticker_b_dead")
-        return false
-    end
-    if not self._glyph_prim or not a_panel_alive(self._glyph_prim) then
-        _pred_fail("glyph_dead")
         return false
     end
     if not self._hostages_prim or not a_panel_alive(self._hostages_prim) then
@@ -2372,20 +2603,49 @@ function A:_verify_render_residual_body()
         _pred_fail("root_visible_false")
         return false
     end
-    local bg_geom = geom.bg or geom.ticker
-    local bg_x, bg_y, bg_w, bg_h = a_read_shape(self._bg_rect)
-    if bg_x == nil then
-        _pred_fail("bg_geom_read_failed")
+    a_init_colors()
+    local palette = self:_banner_palette()
+    local function check_plate(prim, pg, exp_r, exp_g, exp_b, exp_a, layer, prim_name)
+        if not prim or not a_panel_alive(prim) then
+            _pred_fail(prim_name .. "_dead")
+            return false
+        end
+        local px, py, pw, ph = a_read_shape(prim)
+        if px == nil then
+            _pred_fail(prim_name .. "_geom_read_failed")
+            return false
+        end
+        if math.abs(px - pg.bx) > tol or math.abs(py - pg.by) > tol
+            or math.abs(pw - pg.bw) > tol or math.abs(ph - pg.bh) > tol then
+            _pred_fail(prim_name .. "_geom_drift")
+            return false
+        end
+        local ok_v, v = a_read_method(prim, "visible")
+        if not ok_v or v ~= true then
+            _pred_fail(prim_name .. "_visible_false")
+            return false
+        end
+        local r, g, b, a = a_read_color(prim)
+        if not r then
+            _pred_fail(prim_name .. "_color_read_failed")
+            return false
+        end
+        if math.abs(r - exp_r) > 0.01 or math.abs(g - exp_g) > 0.01
+            or math.abs(b - exp_b) > 0.01 or math.abs(a - exp_a) > 0.02 then
+            _pred_fail(prim_name .. "_color_drift")
+            return false
+        end
+        local ok_l, l = a_read_method(prim, "layer")
+        if not ok_l or not a_is_finite(l) or math.abs(l - layer) > 0.001 then
+            _pred_fail(prim_name .. "_layer_drift")
+            return false
+        end
+        return true
+    end
+    if not check_plate(self._bg_rect, geom.title_plate, palette.r, palette.g, palette.b, 1, 0, "bg_rect") then
         return false
     end
-    if math.abs(bg_x - bg_geom.x) > tol or math.abs(bg_y - bg_geom.y) > tol
-        or math.abs(bg_w - bg_geom.w) > tol or math.abs(bg_h - bg_geom.h) > tol then
-        _pred_fail("bg_rect_drift")
-        return false
-    end
-    local ok_bv, bv = a_read_method(self._bg_rect, "visible")
-    if not ok_bv or bv ~= true then
-        _pred_fail("bg_rect_visible_false")
+    if not check_plate(self._status_bg, geom.status_plate, CELL_R, CELL_G, CELL_B, CELL_A, 0, "status_bg") then
         return false
     end
     local tp_x, tp_y, tp_w, tp_h = a_read_shape(self._ticker_panel)
@@ -2403,12 +2663,17 @@ function A:_verify_render_residual_body()
         _pred_fail("ticker_panel_visible_false")
         return false
     end
+    local ok_tp, tp_parent = a_read_method(self._ticker_panel, "parent")
+    if not ok_tp or tp_parent ~= self._root_panel then
+        _pred_fail("ticker_panel_parent_mismatch")
+        return false
+    end
     local desired_ticker = self._cached_ticker_text
     if type(desired_ticker) ~= "string" or desired_ticker == "" then
         _pred_fail("no_ticker_text")
         return false
     end
-    local function check_text(prim, desired, expected_fs, skip_x, skip_y, region_y, region_h, prim_name)
+    local function check_text(prim, desired, expected_fs, skip_x, skip_y, region_y, region_h, max_w, prim_name)
         local ok_v, v = a_read_method(prim, "visible")
         if not ok_v or v ~= true then
             _pred_fail(prim_name .. "_visible_false")
@@ -2435,6 +2700,11 @@ function A:_verify_render_residual_body()
         local px, py, pw, ph = a_read_shape(prim)
         if px == nil then
             _pred_fail(prim_name .. "_geom_read_failed")
+            return false
+        end
+        local expected_x = prim == self._ticker_b and geom.ticker.w + 1 or 0
+        if not skip_x and math.abs(px - expected_x) > tol then
+            _pred_fail(prim_name .. "_x_drift")
             return false
         end
         if not skip_y and region_y then
@@ -2470,81 +2740,35 @@ function A:_verify_render_residual_body()
             _pred_fail(prim_name .. "_text_rect_overflow")
             return false
         end
+        if max_w and mw > max_w + tol then
+            _pred_fail(prim_name .. "_text_rect_wide")
+            return false
+        end
         return true, px, pw, mw
     end
-    local ok_a, tax, taw = check_text(self._ticker_a, desired_ticker, geom.ticker_font, true, false, 0, geom.ticker.h, "ticker_a")
-    if not ok_a then
+    local status_fs = self._status_font_size or geom.ticker_font
+    local ok_a, tax, taw, ta_mw = check_text(self._ticker_a, desired_ticker, status_fs,
+        false, false, 0, geom.ticker.h, geom.ticker.w, "ticker_a")
+    if not ok_a then return false end
+    if math.abs(taw - geom.ticker.w) > tol then
+        _pred_fail("ticker_a_w_drift")
         return false
     end
-    if (self._ticker_measured_w or 0) > 0 then
-        if math.abs(taw - self._ticker_measured_w) > 1.5 then
-            _pred_fail("ticker_a_width_drift")
-            return false
-        end
-    end
-    local cycle = (self._ticker_measured_w or 0) + (self._ticker_gap or (REF_TICKER_GAP * (geom.es or 1)))
-    if cycle > 0 then
-        local tracked_ax = self._ticker_x_a or 0
-        if math.abs(tax - tracked_ax) > 1.5 then
-            _pred_fail("ticker_a_x_tracking_drift")
-            return false
-        end
-        if math.abs(tax) > 0.5 then
-            _pred_fail("ticker_a_x_bounds")
-            return false
-        end
-    end
-    local ok_b, tbx, tbw = check_text(self._ticker_b, desired_ticker, geom.ticker_font, true, false, 0, geom.ticker.h, "ticker_b")
-    if not ok_b then
+    local ok_b, tbx, tbw, tb_mw = check_text(self._ticker_b, desired_ticker, status_fs,
+        false, false, 0, geom.ticker.h, geom.ticker.w, "ticker_b")
+    if not ok_b then return false end
+    if math.abs(tbw - geom.ticker.w) > tol then
+        _pred_fail("ticker_b_w_drift")
         return false
     end
-    if (self._ticker_measured_w or 0) > 0 then
-        if math.abs(tbw - self._ticker_measured_w) > 1.5 then
-            _pred_fail("ticker_b_width_drift")
-            return false
-        end
-    end
-    if cycle > 0 then
-        local tracked_bx = self._ticker_x_b or 0
-        if math.abs(tbx - tracked_bx) > 1.5 then
-            _pred_fail("ticker_b_x_tracking_drift")
-            return false
-        end
-        local expected_bx = tax + cycle
-        if math.abs(tbx - expected_bx) > tol then
-            _pred_fail("ticker_b_x_gap_drift")
-            return false
-        end
-    end
-    local desired_tex = self._cached_status_texture
-    if type(desired_tex) ~= "string" or desired_tex == "" then
-        _pred_fail("no_status_texture")
+    local ok_pa, pa_parent = a_read_method(self._ticker_a, "parent")
+    if not ok_pa or pa_parent ~= self._ticker_panel then
+        _pred_fail("ticker_a_parent_mismatch")
         return false
     end
-    local ok_gv, gv = a_read_method(self._glyph_prim, "visible")
-    if not ok_gv or gv ~= true then
-        _pred_fail("glyph_visible_false")
-        return false
-    end
-    if geom.status then
-        local gx, gy, gw, gh = a_read_shape(self._glyph_prim)
-        if gx == nil then
-            _pred_fail("glyph_geom_read_failed")
-            return false
-        end
-        if math.abs(gx - geom.status.x) > tol or math.abs(gy - geom.status.y) > tol
-            or math.abs(gw - geom.status.w) > tol or math.abs(gh - geom.status.h) > tol then
-            _pred_fail("glyph_geom_drift")
-            return false
-        end
-    end
-    local ok_gt, gt = a_read_method(self._glyph_prim, "texture_name")
-    if not ok_gt or gt == nil then
-        _pred_fail("glyph_texture_read_failed")
-        return false
-    end
-    if not a_texture_matches(gt, desired_tex) then
-        _pred_fail("glyph_texture_mismatch")
+    local ok_pb, pb_parent = a_read_method(self._ticker_b, "parent")
+    if not ok_pb or pb_parent ~= self._ticker_panel then
+        _pred_fail("ticker_b_parent_mismatch")
         return false
     end
     local desired_hostages = self._cached_hostages_text
@@ -2552,23 +2776,25 @@ function A:_verify_render_residual_body()
         _pred_fail("no_hostages_text")
         return false
     end
-    local hp, cp = self._hostages_prim, self._converted_prim
-    local ok_h, hx, hw, h_tw = check_text(hp, desired_hostages, geom.counter_font, true, false,
-        geom.counter_y, geom.counter_h, "hostages_prim")
-    if not ok_h then
-        return false
-    end
     local desired_converted = self._cached_converted_text
     if type(desired_converted) ~= "string" or desired_converted == "" then
         _pred_fail("no_converted_text")
         return false
     end
+    local hp, cp = self._hostages_prim, self._converted_prim
+    local hx0 = geom.counter_hostages.x
+    local cx0 = geom.counter_converted.x
+    local pad = geom.cell_pad or REF_CELL_PAD
+    local isz = geom.icon_size or REF_ICON_SIZE
+    local igap = geom.icon_gap or REF_ICON_GAP
+    local inset = pad + isz + igap
+    local counter_max_w = (geom.counter_w or REF_COUNTER_W) - inset
+    local ok_h, hx, hw, h_tw = check_text(hp, desired_hostages, geom.counter_font, true, false,
+        geom.counter_y, geom.counter_h, counter_max_w, "hostages_prim")
+    if not ok_h then return false end
     local ok_c, cx, cw, c_tw = check_text(cp, desired_converted, geom.counter_font, true, false,
-        geom.counter_y, geom.counter_h, "converted_prim")
-    if not ok_c then
-        return false
-    end
-    a_init_colors()
+        geom.counter_y, geom.counter_h, counter_max_w, "converted_prim")
+    if not ok_c then return false end
     local function check_color_rgba(prim, exp_r, exp_g, exp_b, exp_a, prim_name)
         if not prim or not a_panel_alive(prim) then
             _pred_fail(prim_name .. "_dead")
@@ -2597,19 +2823,7 @@ function A:_verify_render_residual_body()
         end
         return true
     end
-    local endless = self._state.endless == true
-    local palette = self:_banner_palette()
-    local exp_bg_r, exp_bg_g, exp_bg_b = palette.r, palette.g, palette.b
-    if not check_color_rgba(self._bg_rect, exp_bg_r, exp_bg_g, exp_bg_b, 1, "bg_rect") then
-        return false
-    end
-    if not check_color_rgba(self._hostages_bg, 0.043, 0.051, 0.067, 0.75, "hostages_bg") then
-        return false
-    end
-    if not check_color_rgba(self._converted_bg, 0.043, 0.051, 0.067, 0.75, "converted_bg") then
-        return false
-    end
-    local exp_ticker_r, exp_ticker_g, exp_ticker_b = palette.ir, palette.ig, palette.ib
+    local exp_ticker_r, exp_ticker_g, exp_ticker_b = palette.r, palette.g, palette.b
     local exp_ticker_a = 1
     local exp_outgoing_a = 0
     if self._transition_active then
@@ -2643,9 +2857,10 @@ function A:_verify_render_residual_body()
         local out_r = self._transition_old_color_r or exp_ticker_r
         local out_g = self._transition_old_color_g or exp_ticker_g
         local out_b = self._transition_old_color_b or exp_ticker_b
-        local out_w = self._transition_old_w or 0
+        local out_w = self._transition_old_w or geom.ticker.w
         if out_w <= 0 then out_w = geom.ticker.w end
         local out_ticker_h = geom.ticker.h
+        local out_fs = self._transition_old_font_size or status_fs
         local function check_outgoing(prim, exp_x, prim_name)
             if not prim or not a_panel_alive(prim) then
                 _pred_fail(prim_name .. "_dead")
@@ -2666,8 +2881,8 @@ function A:_verify_render_residual_body()
                 _pred_fail(prim_name .. "_font_size_invalid")
                 return false
             end
-            if math.abs(fs - geom.ticker_font) > 0.5 then
-                _pred_fail(prim_name .. "_font_size_drift", fs, geom.ticker_font)
+            if math.abs(fs - out_fs) > 0.5 then
+                _pred_fail(prim_name .. "_font_size_drift", fs, out_fs)
                 return false
             end
             local x, y, w, h = a_read_shape(prim)
@@ -2688,12 +2903,8 @@ function A:_verify_render_residual_body()
                 return false
             end
             local ok_l, l = a_read_method(prim, "layer")
-            if not ok_l or not a_is_finite(l) then
-                _pred_fail(prim_name .. "_layer_read_failed")
-                return false
-            end
-            if math.abs(l - 1) > 0.001 then
-                _pred_fail(prim_name .. "_layer_drift", l, 1)
+            if not ok_l or not a_is_finite(l) or math.abs(l - 1) > 0.001 then
+                _pred_fail(prim_name .. "_layer_drift")
                 return false
             end
             local ok_p, p = a_read_method(prim, "parent")
@@ -2706,148 +2917,63 @@ function A:_verify_render_residual_body()
                 return false
             end
             local ok_al, al = a_read_method(prim, "alpha")
-            if not ok_al or not a_is_finite(al) then
-                _pred_fail(prim_name .. "_alpha_read_failed")
-                return false
-            end
-            if math.abs(al - exp_outgoing_a) > 0.05 then
-                _pred_fail(prim_name .. "_alpha_drift", al, exp_outgoing_a)
+            if not ok_al or not a_is_finite(al) or math.abs(al - exp_outgoing_a) > 0.05 then
+                _pred_fail(prim_name .. "_alpha_drift")
                 return false
             end
             local ok_mr, mr_x, mr_y, mw, mh = a_read_text_rect(prim)
-            if not ok_mr then
-                _pred_fail(prim_name .. "_text_rect_failed")
-                return false
-            end
-            if not a_is_finite(mw) or not a_is_finite(mh) then
-                _pred_fail(prim_name .. "_text_rect_non_finite")
-                return false
-            end
-            if mw <= 0 or mh <= 0 then
-                _pred_fail(prim_name .. "_text_rect_zero")
+            if not ok_mr or not a_is_finite(mw) or not a_is_finite(mh)
+                or mw <= 0 or mh <= 0 or mw > out_w + tol then
+                _pred_fail(prim_name .. "_text_rect_invalid")
                 return false
             end
             local r, g, b, a = a_read_color(prim)
-            if not r then
-                _pred_fail(prim_name .. "_color_read_failed")
-                return false
-            end
-            if math.abs(r - out_r) > 0.01 then
-                _pred_fail(prim_name .. "_color_r", r, out_r)
-                return false
-            end
-            if math.abs(g - out_g) > 0.01 then
-                _pred_fail(prim_name .. "_color_g", g, out_g)
-                return false
-            end
-            if math.abs(b - out_b) > 0.01 then
-                _pred_fail(prim_name .. "_color_b", b, out_b)
-                return false
-            end
-            if math.abs(a - exp_outgoing_a) > 0.02 then
-                _pred_fail(prim_name .. "_color_a", a, exp_outgoing_a)
+            if not r or math.abs(r - out_r) > 0.01 or math.abs(g - out_g) > 0.01
+                or math.abs(b - out_b) > 0.01 or math.abs(a - exp_outgoing_a) > 0.02 then
+                _pred_fail(prim_name .. "_color_drift")
                 return false
             end
             return true
         end
-        local exp_ox_a = self._transition_old_x_a or 0
-        if not check_outgoing(self._outgoing_ticker_a, exp_ox_a, "outgoing_a") then
+        if not check_outgoing(self._outgoing_ticker_a, self._transition_old_x_a or 0, "outgoing_a") then
             return false
         end
-        local exp_ox_b = self._transition_old_x_b or 0
-        if not check_outgoing(self._outgoing_ticker_b, exp_ox_b, "outgoing_b") then
+        if not check_outgoing(self._outgoing_ticker_b, self._transition_old_x_b or 0, "outgoing_b") then
             return false
         end
     end
-    if not check_color_rgba(self._hostages_prim, 0.788, 0.820, 0.847, 1, "hostages_prim") then
+    if not check_plate(self._hostages_bg, geom.counter_hostages, CELL_R, CELL_G, CELL_B, CELL_A, 1, "hostages_bg") then
         return false
     end
-    if not check_color_rgba(self._converted_prim, 0.788, 0.820, 0.847, 1, "converted_prim") then
+    if not check_plate(self._converted_bg, geom.counter_converted, CELL_R, CELL_G, CELL_B, CELL_A, 1, "converted_bg") then
         return false
     end
-    if not check_color_rgba(self._glyph_prim,1,1,1,1, "glyph_prim") then
+    if not check_color_rgba(self._hostages_prim, COUNTER_R, COUNTER_G, COUNTER_B, 1, "hostages_prim") then
         return false
     end
-    if not check_color_rgba(self._hostages_icon,1,1,1,1, "hostages_icon") then
+    if not check_color_rgba(self._converted_prim, COUNTER_R, COUNTER_G, COUNTER_B, 1, "converted_prim") then
         return false
     end
-    if not check_color_rgba(self._converted_icon,1,1,1,1, "converted_icon") then
+    if not check_color_rgba(self._hostages_icon, 1, 1, 1, 1, "hostages_icon") then
         return false
     end
-    local function check_visible_explicit(prim, prim_name)
-        if not prim or not a_panel_alive(prim) then
-            _pred_fail(prim_name .. "_dead")
-            return false
-        end
-        local ok_v, v = a_read_method(prim, "visible")
-        if not ok_v or v ~= true then
-            _pred_fail(prim_name .. "_visible_false")
-            return false
-        end
-        return true
-    end
-    if not check_visible_explicit(self._hostages_bg, "hostages_bg") then
+    if not check_color_rgba(self._converted_icon, 1, 1, 1, 1, "converted_icon") then
         return false
     end
-    if not check_visible_explicit(self._converted_bg, "converted_bg") then
+    if hp ~= self._hostages_prim or cp ~= self._converted_prim or not a_panel_alive(hp) or not a_panel_alive(cp) then
+        _pred_fail("counter_identity_changed")
         return false
     end
-    if not check_visible_explicit(self._hostages_icon, "hostages_icon") then
+    local h_ok, h_parent = a_read_method(hp, "parent")
+    if not h_ok or h_parent ~= self._root_panel or math.abs(hx - (hx0 + inset)) > tol
+        or math.abs(hw - h_tw) > tol then
+        _pred_fail("hostages_prim_geom_drift")
         return false
     end
-    if not check_visible_explicit(self._converted_icon, "converted_icon") then
-        return false
-    end
-    local hbg_x, hbg_y, hbg_w, hbg_h = a_read_shape(self._hostages_bg)
-    if hbg_x == nil then
-        _pred_fail("hostages_bg_geom_read_failed")
-        return false
-    end
-    local cbg_x, cbg_y, cbg_w, cbg_h = a_read_shape(self._converted_bg)
-    if cbg_x == nil then
-        _pred_fail("converted_bg_geom_read_failed")
-        return false
-    end
-    -- Same verifier, no intervening writes. Use the measured text width for
-    -- cell layout and compare it to the actual primitive width, not itself.
-    local h_cw = self:_cell_width(h_tw)
-    local c_cw = self:_cell_width(c_tw)
-    local cg = geom.cell_gap or REF_CELL_GAP
-    local rw = geom.root_w
-    local expected_c_x = rw - c_cw
-    local expected_h_x = expected_c_x - cg - h_cw
-    local expected_counter_y = geom.counter_y
-    local expected_cell_h = geom.counter_h
-    if math.abs(cbg_x - expected_c_x) > 1.5 then
-        _pred_fail("converted_bg_x_drift", cbg_x, expected_c_x)
-        return false
-    end
-    if math.abs(cbg_y - expected_counter_y) > tol then
-        _pred_fail("converted_bg_y_drift", cbg_y, expected_counter_y)
-        return false
-    end
-    if math.abs(cbg_w - c_cw) > 1.5 then
-        _pred_fail("converted_bg_w_drift", cbg_w, c_cw)
-        return false
-    end
-    if math.abs(cbg_h - expected_cell_h) > tol then
-        _pred_fail("converted_bg_h_drift", cbg_h, expected_cell_h)
-        return false
-    end
-    if math.abs(hbg_x - expected_h_x) > 1.5 then
-        _pred_fail("hostages_bg_x_drift", hbg_x, expected_h_x)
-        return false
-    end
-    if math.abs(hbg_y - expected_counter_y) > tol then
-        _pred_fail("hostages_bg_y_drift", hbg_y, expected_counter_y)
-        return false
-    end
-    if math.abs(hbg_w - h_cw) > 1.5 then
-        _pred_fail("hostages_bg_w_drift", hbg_w, h_cw)
-        return false
-    end
-    if math.abs(hbg_h - expected_cell_h) > tol then
-        _pred_fail("hostages_bg_h_drift", hbg_h, expected_cell_h)
+    local c_ok, c_parent = a_read_method(cp, "parent")
+    if not c_ok or c_parent ~= self._root_panel or math.abs(cx - (cx0 + inset)) > tol
+        or math.abs(cw - c_tw) > tol then
+        _pred_fail("converted_prim_geom_drift")
         return false
     end
     local hi_x, hi_y, hi_w, hi_h = a_read_shape(self._hostages_icon)
@@ -2860,135 +2986,58 @@ function A:_verify_render_residual_body()
         _pred_fail("converted_icon_geom_read_failed")
         return false
     end
-    local pad = geom.cell_pad or REF_CELL_PAD
-    local isz = geom.icon_size or REF_ICON_SIZE
+    local expected_counter_y = geom.counter_y
+    local expected_cell_h = geom.counter_h
     local expected_icon_y = expected_counter_y + math.floor((expected_cell_h - isz) / 2)
     if expected_icon_y < expected_counter_y then expected_icon_y = expected_counter_y end
-    local expected_hi_x = expected_h_x + pad
-    local expected_ci_x = expected_c_x + pad
-    if expected_h_x<0 then
-        _pred_fail("hostages_prim_x_negative")
+    if math.abs(hi_x - (hx0 + pad)) > tol or math.abs(hi_y - expected_icon_y) > tol
+        or math.abs(hi_w - isz) > tol or math.abs(hi_h - isz) > tol then
+        _pred_fail("hostages_icon_geom_drift")
         return false
     end
-    local inset = pad + isz + (geom.icon_gap or REF_ICON_GAP)
-    if hp ~= self._hostages_prim or cp ~= self._converted_prim or not a_panel_alive(hp) or not a_panel_alive(cp) then
-        _pred_fail("counter_identity_changed")
+    if math.abs(ci_x - (cx0 + pad)) > tol or math.abs(ci_y - expected_icon_y) > tol
+        or math.abs(ci_w - isz) > tol or math.abs(ci_h - isz) > tol then
+        _pred_fail("converted_icon_geom_drift")
         return false
     end
-    local h_ok, h_parent = a_read_method(hp, "parent")
-    if not h_ok or h_parent ~= self._root_panel or math.abs(hx-(expected_h_x+inset))>tol or math.abs(hw-h_tw)>tol then
-        _pred_fail("hostages_prim_geom_drift")
-        return false
-    end
-    local c_ok, c_parent = a_read_method(cp, "parent")
-    if not c_ok or c_parent ~= self._root_panel or math.abs(cx-(expected_c_x+inset))>tol or math.abs(cw-c_tw)>tol then
-        _pred_fail("converted_prim_geom_drift")
-        return false
-    end
-    if math.abs(hi_x - expected_hi_x) > tol then
-        _pred_fail("hostages_icon_x_drift", hi_x, expected_hi_x)
-        return false
-    end
-    if math.abs(hi_y - expected_icon_y) > tol then
-        _pred_fail("hostages_icon_y_drift", hi_y, expected_icon_y)
-        return false
-    end
-    if math.abs(hi_w - isz) > tol then
-        _pred_fail("hostages_icon_w_drift", hi_w, isz)
-        return false
-    end
-    if math.abs(hi_h - isz) > tol then
-        _pred_fail("hostages_icon_h_drift", hi_h, isz)
-        return false
-    end
-    if math.abs(ci_x - expected_ci_x) > tol then
-        _pred_fail("converted_icon_x_drift", ci_x, expected_ci_x)
-        return false
-    end
-    if math.abs(ci_y - expected_icon_y) > tol then
-        _pred_fail("converted_icon_y_drift", ci_y, expected_icon_y)
-        return false
-    end
-    if math.abs(ci_w - isz) > tol then
-        _pred_fail("converted_icon_w_drift", ci_w, isz)
-        return false
-    end
-    if math.abs(ci_h - isz) > tol then
-        _pred_fail("converted_icon_h_drift", ci_h, isz)
+    local ok_hi_v, hi_v = a_read_method(self._hostages_icon, "visible")
+    local ok_ci_v, ci_v = a_read_method(self._converted_icon, "visible")
+    if not ok_hi_v or hi_v ~= true or not ok_ci_v or ci_v ~= true then
+        _pred_fail("counter_icon_visible_false")
         return false
     end
     local ok_hi_tex, hi_tex = a_read_method(self._hostages_icon, "texture_name")
-    if not ok_hi_tex or hi_tex == nil then
-        _pred_fail("hostages_icon_texture_read_failed")
-        return false
-    end
-    if not a_texture_matches(hi_tex, TEX_HOSTAGE) then
+    if not ok_hi_tex or hi_tex == nil or not a_texture_matches(hi_tex, TEX_HOSTAGE) then
         _pred_fail("hostages_icon_texture_mismatch")
         return false
     end
     local ok_ci_tex, ci_tex = a_read_method(self._converted_icon, "texture_name")
-    if not ok_ci_tex or ci_tex == nil then
-        _pred_fail("converted_icon_texture_read_failed")
-        return false
-    end
-    if not a_texture_matches(ci_tex, TEX_CONVERTED) then
+    if not ok_ci_tex or ci_tex == nil or not a_texture_matches(ci_tex, TEX_CONVERTED) then
         _pred_fail("converted_icon_texture_mismatch")
         return false
     end
-
     local function check_layer(prim, expected, prim_name)
         if not prim or not a_panel_alive(prim) then
             _pred_fail(prim_name .. "_dead")
             return false
         end
         local ok_l, l = a_read_method(prim, "layer")
-        if not ok_l or not a_is_finite(l) then
-            _pred_fail(prim_name .. "_layer_read_failed")
-            return false
-        end
-        if math.abs(l - expected) > 0.001 then
-            _pred_fail(prim_name .. "_layer_drift", l, expected)
+        if not ok_l or not a_is_finite(l) or math.abs(l - expected) > 0.001 then
+            _pred_fail(prim_name .. "_layer_drift")
             return false
         end
         return true
     end
-    if not check_layer(self._bg_rect, 0, "bg_rect") then
-        return false
-    end
-    if not check_layer(self._ticker_panel, 1, "ticker_panel") then
-        return false
-    end
-    if not check_layer(self._ticker_a, 1, "ticker_a") then
-        return false
-    end
-    if not check_layer(self._ticker_b, 1, "ticker_b") then
-        return false
-    end
-    if not check_layer(self._glyph_prim, 1, "glyph_prim") then
-        return false
-    end
-    if not check_layer(self._hostages_bg, 1, "hostages_bg") then
-        return false
-    end
-    if not check_layer(self._converted_bg, 1, "converted_bg") then
-        return false
-    end
-    if not check_layer(self._hostages_prim, 2, "hostages_prim") then
-        return false
-    end
-    if not check_layer(self._converted_prim, 2, "converted_prim") then
-        return false
-    end
-    if not check_layer(self._hostages_icon, 2, "hostages_icon") then
-        return false
-    end
-    if not check_layer(self._converted_icon, 2, "converted_icon") then
-        return false
-    end
+    if not check_layer(self._ticker_panel, 1, "ticker_panel") then return false end
+    if not check_layer(self._ticker_a, 1, "ticker_a") then return false end
+    if not check_layer(self._ticker_b, 1, "ticker_b") then return false end
+    if not check_layer(self._hostages_prim, 2, "hostages_prim") then return false end
+    if not check_layer(self._converted_prim, 2, "converted_prim") then return false end
+    if not check_layer(self._hostages_icon, 2, "hostages_icon") then return false end
+    if not check_layer(self._converted_icon, 2, "converted_icon") then return false end
     self._render_verified = true
     return true
 end
-
 function A:_verify_render()
     local rt = kyohud.hud.runtime
     if not rt or type(rt._residual_stamp) ~= "function"
@@ -3083,7 +3132,7 @@ function A:_verify_light_ticker_panel(geom)
     return true
 end
 
-function A:_verify_light_text(prim, desired, expected_fs, expected_h,
+function A:_verify_light_text(prim, desired, expected_fs, expected_h, expected_w,
     expected_layer, exp_r, exp_g, exp_b, exp_a, measured, mw, mh)
     if not prim or not a_panel_alive(prim) then return false end
     local ps, parent = a_read_method(prim, "parent")
@@ -3100,7 +3149,9 @@ function A:_verify_light_text(prim, desired, expected_fs, expected_h,
     if not ls or layer ~= expected_layer then return false end
     local ax, ay, aw, ah = a_read_shape(prim)
     if ax == nil then return false end
-    if math.abs(ay - 0) > 0.5 or math.abs(ah - expected_h) > 0.5 then
+    local expected_x = prim == self._ticker_b and expected_w + 1 or 0
+    if math.abs(ax - expected_x) > 0.5 or math.abs(ay) > 0.5 or math.abs(aw - expected_w) > 0.5
+        or math.abs(ah - expected_h) > 0.5 then
         return false
     end
     -- As in the full verifier, only reuse the measurement of this exact
@@ -3110,7 +3161,8 @@ function A:_verify_light_text(prim, desired, expected_fs, expected_h,
         if not ok then return false end
         mw, mh = w, h
     end
-    if not a_is_finite(mw) or not a_is_finite(mh) or mw <= 0 or mh <= 0 or mh > expected_h + 0.5 then
+    if not a_is_finite(mw) or not a_is_finite(mh) or mw <= 0 or mh <= 0
+        or mh > expected_h + 0.5 or mw > expected_w + 0.5 then
         return false
     end
     local r, g, b, a = a_read_color(prim)
@@ -3134,37 +3186,21 @@ function A:_verify_light_ticker(geom, measured, mw, mh)
         if p > 1 then p = 1 end
         exp_alpha = p
     end
+    local fs = self._status_font_size or geom.ticker_font
     local pa, pb = self._ticker_a, self._ticker_b
-    local ok_a, tax, taw = self:_verify_light_text(pa, desired, geom.ticker_font,
-        geom.ticker.h, 1, palette.ir, palette.ig, palette.ib, exp_alpha, measured, mw, mh)
+    local ok_a, tax, taw = self:_verify_light_text(pa, desired, fs,
+        geom.ticker.h, geom.ticker.w, 1, palette.r, palette.g, palette.b,
+        exp_alpha, measured, mw, mh)
     if not ok_a then return false end
-    local ok_b, tbx, tbw = self:_verify_light_text(pb, desired, geom.ticker_font,
-        geom.ticker.h, 1, palette.ir, palette.ig, palette.ib, exp_alpha)
+    local ok_b, tbx, tbw = self:_verify_light_text(pb, desired, fs,
+        geom.ticker.h, geom.ticker.w, 1, palette.r, palette.g, palette.b, exp_alpha)
     if not ok_b or pa ~= self._ticker_a or pb ~= self._ticker_b then return false end
     if not a_is_finite(tax) or not a_is_finite(taw)
         or not a_is_finite(tbx) or not a_is_finite(tbw) then
         return false
     end
-    if (self._ticker_measured_w or 0) > 0 then
-        if math.abs(taw - self._ticker_measured_w) > 1.5
-            or math.abs(tbw - self._ticker_measured_w) > 1.5 then
-            return false
-        end
-    end
-    local cycle = (self._ticker_measured_w or 0)
-        + (self._ticker_gap or (REF_TICKER_GAP * (geom.es or 1)))
-    if cycle > 0 then
-        if math.abs(tax - (self._ticker_x_a or 0)) > 1.5
-            or math.abs(tax) > 0.5 then
-            return false
-        end
-        if math.abs(tbx - (self._ticker_x_b or 0)) > 1.5 then
-            return false
-        end
-        local expected_bx = tax + cycle
-        if math.abs(tbx - expected_bx) > 0.5 then
-            return false
-        end
+    if math.abs(taw - geom.ticker.w) > 0.5 or math.abs(tbw - geom.ticker.w) > 0.5 then
+        return false
     end
     return true
 end
@@ -3174,16 +3210,17 @@ function A:_verify_light_outgoing(prim, expected_x, exp_alpha, out_w, geom)
     local snap = self._transition_old_text
     if type(snap) ~= "string" or snap == "" then return false end
     local palette = self:_banner_palette()
-    local out_r = self._transition_old_color_r or palette.ir
-    local out_g = self._transition_old_color_g or palette.ig
-    local out_b = self._transition_old_color_b or palette.ib
+    local out_r = self._transition_old_color_r or palette.r
+    local out_g = self._transition_old_color_g or palette.g
+    local out_b = self._transition_old_color_b or palette.b
+    local out_fs = self._transition_old_font_size or self._status_font_size or geom.ticker_font
     local vs, vis = a_read_method(prim, "visible")
     if not vs or vis ~= true then return false end
     local ts, text = a_read_method(prim, "text")
     if not ts or type(text) ~= "string" or text ~= snap then return false end
     local fs_status, fs = a_read_method(prim, "font_size")
     if not fs_status or not a_is_finite(fs) or fs <= 0
-        or math.abs(fs - geom.ticker_font) > 0.5 then return false end
+        or math.abs(fs - out_fs) > 0.5 then return false end
     local x, y, w, h = a_read_shape(prim)
     if x == nil or math.abs(x - expected_x) > 1.5 or math.abs(y) > 0.5
         or math.abs(w - out_w) > 1.5 or math.abs(h - geom.ticker.h) > 0.5 then return false end
@@ -3195,7 +3232,7 @@ function A:_verify_light_outgoing(prim, expected_x, exp_alpha, out_w, geom)
     if not as or not a_is_finite(alpha) or math.abs(alpha - exp_alpha) > 0.05 then return false end
     local mr_ok, mx, my, mw, mh = a_read_text_rect(prim)
     if not mr_ok or not a_is_finite(mw) or not a_is_finite(mh)
-        or mw <= 0 or mh <= 0 then return false end
+        or mw <= 0 or mh <= 0 or mw > out_w + 0.5 then return false end
     local r, g, b, a = a_read_color(prim)
     if not r or math.abs(r - out_r) > 0.01 or math.abs(g - out_g) > 0.01
         or math.abs(b - out_b) > 0.01 or math.abs(a - exp_alpha) > 0.02 then
@@ -3284,6 +3321,7 @@ function A:_verify_render_frame(t, post_write)
         start = rt:_residual_stamp()
     end
     local ok = self:_verify_render_light()
+    if not ok and self._r7_trace then trace_refusal(self, "light_readback") end
     if start ~= nil then
         rt:_residual_record("assault_verify", start)
         rt:_residual_record("assault_verify_light", start)
@@ -3346,8 +3384,11 @@ local function resolve_targets(self, held)
     if not belongs(bg, ap) then return end
     local tp = bg:child("text_panel")
     if tp ~= nil and ((type(tp) ~= "table" and type(tp) ~= "userdata") or not belongs(tp, bg)) then return end
-    local bg_leaves = frame_leaves(bg, held and held.bg_leaves)
-    if not bg_leaves then return end
+    local bg_leaves
+    if self._state.presenting then
+        bg_leaves = frame_leaves(bg, held and held.bg_leaves)
+        if not bg_leaves then return end
+    end
     local hostages_panel = hp:child("hostages_panel")
     if not belongs(hostages_panel, hp) then return end
     local hi = hostages_panel:child("hostages_icon")
@@ -3358,6 +3399,18 @@ local function resolve_targets(self, held)
     if not belongs(num, hb) then return end
     local hostage_bg_leaves = frame_leaves(hb, held and held.hostage_bg_leaves)
     if not hostage_bg_leaves then return end
+    -- In quiet play the ticker can be absent. Never acquire its frame or
+    -- the assault icon: only the seven already-qualified hostage leaves.
+    if not self._state.presenting then
+        if self._wave or self._vip or corner._assault or ap:visible() ~= false
+            or hostages_panel:visible() ~= true or hostages_panel:alpha() <= 0
+            or hb:visible() ~= true or hb:alpha() <= 0 then return end
+        if held and held.idle and held.corner == corner and held.hud_panel == hp
+            and held.hostage_icon == hi and held.hostage_bg == hb and held.num == num
+            and held.hostage_bg_leaves == hostage_bg_leaves then return held end
+        return { idle = true, corner = corner, hud_panel = hp, hostage_icon = hi,
+            hostage_bg = hb, num = num, hostage_bg_leaves = hostage_bg_leaves, bg_leaves = {} }
+    end
     local wave_panel, wave_box, wave_icon, wave_num, wave_frame
     if self._wave then
         wave_panel = hp:child("wave_panel")
@@ -3419,8 +3472,7 @@ local function vip_covered(self, corner, hp, buffs)
     local vip = self._vip
     if not vip or vip.corner ~= corner or vip.loc ~= managers.localization or not self._state.endless
         or not self._source or vip.source ~= self._source or managers.hud ~= self._manager
-        or managers.groupai:state() ~= self._source or self._source:get_hunt_mode() ~= true
-        or not a_texture_matches(self._glyph_prim:texture_name(), TEX_PADLOCK) then return false end
+        or managers.groupai:state() ~= self._source or self._source:get_hunt_mode() ~= true then return false end
     local captain = hp:child("captain_panel")
     if captain and captain:visible() ~= false then return false end
     if not buffs then return not vip.percent end
@@ -3522,7 +3574,11 @@ function A:_try_acquire_native_residual_body()
     if a_is_vr() then return false end
     if self:_should_fallback_native() then return false end
     local targets = self:_resolve_native_targets(self._native_targets)
-    if not targets then return false end
+    if not targets or targets.idle then return false end
+    return self:_acquire_verified_targets(targets)
+end
+
+function A:_acquire_verified_targets(targets)
     if self._conflict_corner and self._conflict_corner == targets.corner then
         return false
     end
@@ -3559,11 +3615,8 @@ function A:_try_acquire_native_residual_body()
         nv._whitelist[targets.text_panel] = nv._whitelist[targets.text_panel] or {}
         nv._whitelist[targets.text_panel].alpha = true
     end
-    local visible_objs = {
-        targets.assault_icon,
-        targets.hostage_icon,
-        targets.num,
-    }
+    local visible_objs = { targets.hostage_icon, targets.num }
+    if targets.assault_icon then table.insert(visible_objs, 1, targets.assault_icon) end
     for _, leaf in ipairs(targets.bg_leaves) do
         visible_objs[#visible_objs + 1] = leaf
     end
@@ -3618,6 +3671,11 @@ function A:_try_acquire_native()
 end
 
 function A:_release_native()
+    -- Alert prehooks also release the assault owner before the next update.
+    local idle = self._idle_hostages
+    if idle and a_panel_alive(idle._root_panel) then
+        a_safe_call(idle._root_panel, "set_visible", false)
+    end
     if not self._native_acquired and not self._native_corner then return true end
     local nv = kyohud.hud.native_visibility
     if not nv then return false end
@@ -3662,15 +3720,97 @@ local function sync_root_visibility(panel, wanted)
     if not ok or visible ~= wanted then a_safe_call(panel, "set_visible", wanted) end
 end
 
-function A:_sync_native_visibility(t)
-    local should_fallback = false
-    if self._state.presenting ~= true then
-        should_fallback = true
-    else
-        if self:_should_fallback_native() then
-            should_fallback = true
-        end
+local function idle_shape(p, parent, x, y, w, h)
+    fit_cell(p, x, y, w, h)
+    local px, py, pw, ph = a_read_shape(p)
+    return px and math.abs(px-x) <= .5 and math.abs(py-y) <= .5
+        and math.abs(pw-w) <= .5 and math.abs(ph-h) <= .5
+        and p:parent() == parent and p:visible() == true
+end
+
+-- Separate owned sibling: no ticker, conversion total or synthetic assault.
+-- The stock number keeps receiving set_control_info even while hidden.
+local function idle_plate(w, h)
+    -- Keep the cut inside the cell: no extra width or shift of the icon.
+    local pg = a_plate_geometry(0, 0, w, h, false, false)
+    pg.x0t, pg.slant_l = 2 * pg.skew, true
+    return pg
+end
+
+local function present_idle(self)
+    local g, parent = self._layout_cache, self._parent_panel
+    if not g or not self._source or not a_panel_alive(parent) or parent ~= a_get_runtime_root()
+        or a_is_vr() or self:_should_fallback_native() then return false end
+    local targets = self:_resolve_native_targets(self._native_targets)
+    if not targets or not targets.idle or self._conflict_corner == targets.corner then return false end
+    if self._native_corner and (self._native_targets ~= targets or not self._native_acquired
+        or self._native_generation ~= kyohud.hud.runtime._generation) then
+        if not self:_release_native() then return false end
+        targets = self:_resolve_native_targets(nil)
+        if not targets or not targets.idle then return false end
     end
+    if not self._native_acquired and (not targets.num:visible() or not targets.hostage_icon:visible()) then return false end
+    local value = targets.num:text()
+    if type(value) ~= "string" or not value:match("^%d+$") then return false end
+    local idle = self._idle_hostages
+    if not idle or not a_panel_alive(idle._root_panel) then
+        local root = parent:panel({name="kyohud_idle_hostages", visible=false, layer=1})
+        if not root then return false end
+        idle = { _root_panel=root, _layout_cache={counter_y=0}, _state={},
+            _get_font=A._get_font, _resolve_hostages_text=A._resolve_hostages_text,
+            _measure_text_w=A._measure_text_w }
+        self._idle_hostages = idle
+    end
+    local root, layout = idle._root_panel, idle._layout_cache
+    local w, h, size = g.counter_w, g.counter_h, g.icon_size
+    if layout.es ~= g.es then
+        layout.es, layout.counter_font, layout.counter_h, layout.icon_size = g.es, g.counter_font, h, size
+        layout.counter_hostages = idle_plate(w, h)
+    end
+    idle._state.hostages = value
+    A._ensure_hostages_bg(idle)
+    A._ensure_hostages_icon(idle)
+    A._ensure_hostages_prim(idle)
+    local bg, icon, text = idle._hostages_bg, idle._hostages_icon, idle._hostages_prim
+    if not a_panel_alive(bg) or not a_panel_alive(icon) or not a_panel_alive(text) then return false end
+    restore_style(bg, COLOR_CELL_BG, 1)
+    restore_style(icon, COLOR_TICKER_INK_ENDLESS, 2)
+    restore_style(text, COLOR_COUNTER_INK, 2)
+    if text:text() ~= value then text:set_text(value) end
+    if text:font_size() ~= g.counter_font then text:set_font_size(g.counter_font) end
+    local inset = g.cell_pad + size + g.icon_gap
+    local _, _, tw, th = text:text_rect()
+    if not a_is_finite(tw) or not a_is_finite(th) or tw <= 0 or th <= 0 or th > h+.5 then return false end
+    w = math.max(w, inset + tw + 5*g.es)
+    if w > g.root_w then return false end
+    if layout.counter_hostages.w ~= w then layout.counter_hostages = idle_plate(w, h) end
+    if not a_apply_plate(idle, "hostages_bg", bg, idle._hostages_bg_poly, layout.counter_hostages) then return false end
+    sync_root_visibility(root, true)
+    if not idle_shape(root,parent,g.root_x+g.root_w-w,g.root_y,w,h) or root:alpha() ~= 1
+        or not idle_shape(bg,root,0,0,w,h) or not same_style(bg,COLOR_CELL_BG,1)
+        or not idle_shape(icon,root,g.cell_pad,math.floor((h-size)/2),size,size)
+        or not same_style(icon,COLOR_TICKER_INK_ENDLESS,2) or not a_texture_matches(icon:texture_name(),TEX_HOSTAGE)
+        or not idle_shape(text,root,inset,0,tw,h) or not same_style(text,COLOR_COUNTER_INK,2)
+        or text:text() ~= value or text:font_size() ~= g.counter_font then return false end
+    if self:_resolve_native_targets(targets) ~= targets or targets.num:text() ~= value then return false end
+    return self:_acquire_verified_targets(targets)
+end
+
+function A:_sync_native_visibility(t)
+    if self._state.presenting ~= true then
+        self:_hide_outgoing()
+        if a_panel_alive(self._root_panel) then sync_root_visibility(self._root_panel, false) end
+        local rt = kyohud.hud.runtime
+        local probe = rt and rt._residual_probe
+        local stamp = probe and probe.active and not probe.done and rt:_residual_stamp()
+        local ok, shown = pcall(present_idle, self)
+        if not ok or not shown then self:_release_native() end
+        if stamp then rt:_residual_record("assault_idle", stamp) end
+        return false
+    end
+    if self._native_targets and self._native_targets.idle and not self:_release_native() then return false end
+    local should_fallback, reason = self:_should_fallback_native()
+    if should_fallback and self._r7_trace then trace_refusal(self, reason or "policy") end
     if not should_fallback and (not self._root_panel or not a_panel_alive(self._root_panel)) then
         should_fallback = true
     end
@@ -3697,6 +3837,7 @@ function A:_sync_native_visibility(t)
     end
 
     if not self:_try_acquire_native() then
+        if self._r7_trace then trace_refusal(self, self._conflict_corner and "native_conflict" or "native_acquisition") end
         self:_release_native()
         a_safe_call(self._root_panel, "set_visible", false)
         return false
@@ -3738,6 +3879,14 @@ function A:_take_initial_snapshot()
 end
 
 function A:mount(manager)
+    if trace_path and io and io.open then
+        local ok, file = pcall(io.open, trace_path, "r")
+        trace_path = nil
+        if ok and file then
+            pcall(function() file:close() end)
+            self._r7_trace = {count=0}
+        end
+    end
     self:_quality_mark_full()
     if kyohud.settings.enable_hud_foundation ~= true then
         return
@@ -3767,6 +3916,7 @@ function A:mount(manager)
     if self._root_panel and not a_panel_alive(self._root_panel) then
         self._root_panel = nil
         self._bg_rect = nil
+        self._status_bg = nil
         self._ticker_panel = nil
         self._ticker_a = nil
         self._ticker_b = nil
@@ -3802,6 +3952,9 @@ function A:mount(manager)
     self._root_panel = root
     self._wave_bg, self._wave_icon, self._wave_text = nil, nil, nil
     self._title_panel, self._title_a, self._title_b, self._title_divider = nil, nil, nil, nil
+    self._status_bg, self._status_bg_poly = nil, false
+    self._bg_poly, self._hostages_bg_poly, self._converted_bg_poly, self._wave_bg_poly = false, false, false, false
+    self._plate_cache = {}
     self._parent_panel = parent
     self._mounted = true
     self:_take_initial_snapshot()
@@ -3817,6 +3970,11 @@ function A:unmount()
     self._wave_text, self._wave_bg, self._wave_icon = nil, nil, nil
     self:_quality_reset()
     local released = self:_release_native()
+    local idle = self._idle_hostages
+    if idle and a_panel_alive(idle._root_panel) and belongs(idle._root_panel, self._parent_panel) then
+        a_safe_call(self._parent_panel, "remove", idle._root_panel)
+    end
+    self._idle_hostages = nil
     if released then
         self._conflict_corner = nil
     end
@@ -3845,6 +4003,7 @@ function A:unmount()
         end
     end
     self._bg_rect = nil
+    self._status_bg = nil
     self._ticker_panel = nil
     self._ticker_a = nil
     self._ticker_b = nil
@@ -3857,6 +4016,12 @@ function A:unmount()
     self._converted_icon = nil
     self._parent_panel = nil
     self._title_panel, self._title_a, self._title_b, self._title_divider = nil, nil, nil, nil
+    self._color_current, self._color_target, self._render_palette = nil, nil, nil
+    self._color_fade_active = false
+    self._color_fade_elapsed = 0
+    self._status_font_size = nil
+    self._hostages_measured_w, self._converted_measured_w = 0, 0
+    self._plate_cache = {}
     self._mounted = false
     self._layout_cache = nil
     self._render_verified = false
@@ -3923,6 +4088,7 @@ function A:update(manager, t, dt)
         self._root_panel = nil
         self._parent_panel = nil
         self._bg_rect = nil
+        self._status_bg = nil
         self._ticker_panel = nil
         self._ticker_a = nil
         self._ticker_b = nil
@@ -3933,9 +4099,12 @@ function A:update(manager, t, dt)
         self._converted_bg = nil
         self._hostages_icon = nil
         self._converted_icon = nil
+        self._title_panel, self._title_a, self._title_b = nil, nil, nil
         self._mounted = false
         self._layout_cache = nil
         self._render_verified = false
+        self._color_current, self._color_target, self._render_palette = nil, nil, nil
+        self._color_fade_active = false
     end
     if not self._mounted then
         self:mount(manager or self._manager)
@@ -3990,6 +4159,7 @@ function A:update(manager, t, dt)
         end
     end
     self:_update_banner_alternation(dt)
+    local color_changed = self:_update_color_fade(dt)
     if do_refresh or self._data_dirty then
         self:_sync_primitives()
         -- No native crop getter. Renew only at the bounded source poll.
@@ -3997,8 +4167,9 @@ function A:update(manager, t, dt)
             self._wave_ready = a_safe_call(self._wave_icon,"set_texture_rect",192,64,64,64) == a_call_ok
         end
         self._data_dirty = false
-    elseif caption then
-        self:_sync_vip_caption()
+    else
+        if color_changed then self:_sync_palette_surface() end
+        if caption then self:_sync_vip_caption() end
     end
     local sync_ok = self:_sync_native_visibility(t)
     if not sync_ok then
@@ -4094,6 +4265,35 @@ function A:_banner_text(key)
     return STATUS_FALLBACKS[key] or key
 end
 
+local ACCENT_UPPER = {
+    ["\195\160"] = "\195\128", ["\195\162"] = "\195\130", ["\195\164"] = "\195\132",
+    ["\195\167"] = "\195\135", ["\195\169"] = "\195\137", ["\195\168"] = "\195\136",
+    ["\195\170"] = "\195\138", ["\195\171"] = "\195\139", ["\195\174"] = "\195\142",
+    ["\195\175"] = "\195\143", ["\195\180"] = "\195\148", ["\195\182"] = "\195\150",
+    ["\195\185"] = "\195\153", ["\195\187"] = "\195\155", ["\195\188"] = "\195\156",
+    ["\195\191"] = "\197\184", ["\195\166"] = "\195\134", ["\197\147"] = "\197\146",
+    ["\195\177"] = "\195\145", ["\195\179"] = "\195\147", ["\197\149"] = "\197\148",
+    ["\197\155"] = "\197\160", ["\197\188"] = "\197\189", ["\197\186"] = "\197\185",
+}
+
+local function a_upper_utf8(text)
+    if type(text) ~= "string" or text == "" then return text end
+    local out, i, n = {}, 1, #text
+    while i <= n do
+        local b = text:byte(i)
+        if b and b >= 128 and b <= 247 then
+            local len = (b >= 240 and 4) or (b >= 224 and 3) or 2
+            local seq = text:sub(i, i + len - 1)
+            out[#out + 1] = ACCENT_UPPER[seq] or seq
+            i = i + len
+        else
+            out[#out + 1] = text:sub(i, i):upper()
+            i = i + 1
+        end
+    end
+    return table.concat(out)
+end
+
 function A:_resolve_banner_difficulty()
     local ok, difficulty = pcall(function()
         local name_id = tweak_data.difficulty_name_ids[Global.game_settings.difficulty]
@@ -4106,6 +4306,7 @@ function A:_resolve_banner_difficulty()
         difficulty = self:_resolve_difficulty_text()
     else
         -- Named difficulty replaces the old skull string, not Crime Spree data.
+        difficulty = a_upper_utf8(difficulty)
         local ok_cs, level = pcall(function()
             local cs = managers.crime_spree
             if cs and cs:is_active() == true then return cs:server_spree_level() end
@@ -4132,24 +4333,12 @@ end
 
 function A:_sync_banner_regions()
     local g = self._layout_cache
-    if not g or not a_panel_alive(self._ticker_a) then return false end
-    local ok,x,y,w,h = pcall(function() return self._ticker_a:text_rect() end)
-    if not ok or not a_is_finite(w) or w<=0 then return false end
-    -- Keep both state labels inside the fixed region throughout a crossfade.
-    if self._transition_active and a_is_finite(self._transition_old_w) then
-        w = math.max(w,self._transition_old_w)
+    if not g or not g.title or not g.ticker then return false end
+    if not a_panel_alive(self._ticker_panel) or not a_panel_alive(self._ticker_a) then return false end
+    a_safe_call(self._ticker_panel, "set_shape", g.ticker.x, g.ticker.y, g.ticker.w, g.ticker.h)
+    if self._title_panel and a_panel_alive(self._title_panel) then
+        a_safe_call(self._title_panel, "set_shape", g.title.x, g.title.y, g.title.w, g.title.h)
     end
-    local es = g.es
-    local width = (math.ceil(w/es)+2)*es
-    local state_x = 332*es-width
-    if state_x-16*es < 80*es then return false end
-    g.ticker.x, g.ticker.w = state_x,width
-    g.title.w = state_x-16*es
-    g.separator_x = state_x-6*es
-    a_safe_call(self._ticker_panel,"set_shape",state_x,0,width,g.ticker.h)
-    self._ticker_gap = math.max(REF_TICKER_GAP*es,width+8*es)
-    self._ticker_x_b = (self._ticker_measured_w or 0)+self._ticker_gap
-    a_safe_call(self._ticker_b,"set_x",self._ticker_x_b)
     return true
 end
 
@@ -4235,20 +4424,6 @@ function A:_sync_title()
     self._title_x = -((-(self._title_x or 0)) % self._title_cycle)
     a_safe_call(self._title_a,"set_shape",self._title_x,0,w,t.h)
     a_safe_call(self._title_b,"set_shape",self._title_x+self._title_cycle,0,w,t.h)
-    if not self._title_divider or not a_panel_alive(self._title_divider) then
-        local status,rect = a_safe_call(self._root_panel,"rect",{
-            name="kyohud_assault_state_separator",x=g.separator_x,y=8*g.es,
-            w=2*g.es,h=24*g.es,color=ink,layer=2,
-        })
-        if status==a_call_ok then self._title_divider = rect end
-    end
-    if self._title_divider then
-        a_safe_call(self._title_divider,"set_shape",g.separator_x,8*g.es,2*g.es,24*g.es)
-        a_safe_call(self._title_divider,"set_color",ink)
-        a_safe_call(self._title_divider,"set_alpha",1)
-        a_safe_call(self._title_divider,"set_visible",true)
-        a_safe_call(self._title_divider,"set_layer",2)
-    end
 end
 
 function A:_update_title(dt)
@@ -4286,19 +4461,21 @@ local function verify_wave(self, g)
     local h, y, size = g.counter_h, g.counter_y, g.icon_size
     if not a_is_finite(tw) or not a_is_finite(th) or tw<=0 or th<=0 or th>h+.5 then return false end
     local w = self:_cell_width(tw)
-    local x = self._hostages_bg:x()-g.cell_gap-w
+    local x = self._hostages_bg:x() - (g.counter_gap or REF_COUNTER_GAP) - w
+    local pg = a_plate_geometry(x, y, w, h, false, true)
+    if not pg then return false end
     local root = self._root_panel
-    return x>=0 and x+w<=g.root_w and text:text()==self._wave.text and text:font_size()==g.counter_font
-        and title_shape(bg,root,x,y,w,h,1) and wave_ink(bg,COLOR_CELL_BG)
-        and title_shape(text,root,x+g.cell_pad+size+g.icon_gap,y,tw,h,2) and wave_ink(text,COLOR_COUNTER_INK)
-        and title_shape(icon,root,x+g.cell_pad,y+math.floor((h-size)/2),size,size,2)
+    return x>=0 and pg.bx+pg.bw<=g.root_w+.5 and text:text()==self._wave.text and text:font_size()==g.counter_font
+        and title_shape(bg,root,pg.bx,pg.by,pg.bw,pg.bh,1) and wave_ink(bg,COLOR_CELL_BG)
+        and title_shape(text,root,x+(g.cell_pad or REF_CELL_PAD)+(g.icon_size or REF_ICON_SIZE)+(g.icon_gap or REF_ICON_GAP),y,tw,h,2) and wave_ink(text,COLOR_COUNTER_INK)
+        and title_shape(icon,root,x+(g.cell_pad or REF_CELL_PAD),y+math.floor((h-size)/2),size,size,2)
         and wave_ink(icon,COLOR_TICKER_INK_ENDLESS) and a_texture_matches(icon:texture_name(),TEX_WAVE)
 end
 
 local function verify_title(self, g)
     if (self._wave or self._wave_text) and not verify_wave(self, g) then return false end
     local t = g.title
-    -- Text and divider opacity are checked with their ink below.
+    -- Text opacity is checked with its ink below; the colored plate carries the contrast.
     if not title_shape(self._title_panel,self._root_panel,t.x,t.y,t.w,t.h,1)
         or not (math.abs(self._title_panel:alpha()-1)<=.02) then return false end
     local ticker = self._ticker_a
@@ -4323,12 +4500,6 @@ local function verify_title(self, g)
         local r,green,b,alpha = a_read_color(p)
         if not r or math.abs(r-ink.r)>.01 or math.abs(green-ink.g)>.01
             or math.abs(b-ink.b)>.01 or math.abs(alpha-1)>.02 then return false end
-    end
-    if not title_shape(self._title_divider,self._root_panel,g.separator_x,8*g.es,2*g.es,24*g.es,2) then return false end
-    local r,green,b,alpha = a_read_color(self._title_divider)
-    if not (r and math.abs(r-ink.r)<=.01 and math.abs(green-ink.g)<=.01 and math.abs(b-ink.b)<=.01
-        and math.abs(alpha-1)<=.02) then
-        return false
     end
     return ticker == self._ticker_a, ticker, sx, sy, sw, sh
 end

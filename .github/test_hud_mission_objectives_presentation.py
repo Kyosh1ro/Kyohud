@@ -5,7 +5,7 @@ enable_objectives=true. No objectives module, no assault/alerts/player/crew.
 
 Two regressions:
   1. _compute_layout at 1920x1080 scale 1: desired position (x=40, y=36),
-     mission row h=44.
+     mission row h=43.
   2. Real mount through runtime+mission: owned primitives exist with
      actual rect/color/alpha, desired visible contract.
 """
@@ -132,7 +132,7 @@ class MissionComputeLayoutGeometryTests(unittest.TestCase):
 
     def test_compute_layout_geometry_enabled_options(self):
         """_compute_layout with enable_mission/enable_objectives=true must return
-        x=40, y=36, h=44 at 1920x1080 scale 1."""
+        x=40, y=36, h=43 at 1920x1080 scale 1."""
         lua, ok = _lua()
         self.assertTrue(ok, "mission.lua must exist")
         if not ok:
@@ -155,8 +155,8 @@ class MissionComputeLayoutGeometryTests(unittest.TestCase):
             msg="root_x must be near 40 at 1920x1080 scale 1")
         self.assertAlmostEqual(ry, 36.0, delta=1.0,
             msg="root_y must be near 36 at 1920x1080 scale 1")
-        self.assertAlmostEqual(rh, 44.0, delta=1.0,
-            msg="root_h must be near 44 at 1920x1080 scale 1")
+        self.assertAlmostEqual(rh, 43.0, delta=1.0,
+            msg="root_h must be near 43 at 1920x1080 scale 1")
 
 
 class MissionMountPresentationTests(unittest.TestCase):
@@ -165,7 +165,7 @@ class MissionMountPresentationTests(unittest.TestCase):
     def test_mission_mount_real_runtime_integration(self):
         """Real mount through runtime+mission with data before mount and
         registered actual feed callback. Assert root y>=100 (native reservation),
-        h=44, three named owned dark rects plus timer yellow exact rgb and
+        h=43, three named owned dark rects plus timer yellow exact rgb and
         bags label SACS plus count 3."""
         lua, ok = _lua()
         self.assertTrue(ok, "mission.lua must exist")
@@ -277,8 +277,8 @@ class MissionMountPresentationTests(unittest.TestCase):
             msg="root_x must be near 40 at 1920x1080 scale 1")
         self.assertGreaterEqual(root_y, 100.0,
             "root y must be >= 100 (native reservation)")
-        self.assertAlmostEqual(root_h, 44.0, delta=1.0,
-            msg="root h must be near 44")
+        self.assertAlmostEqual(root_h, 43.0, delta=1.0,
+            msg="root h must be near 43")
 
         self.assertIsNotNone(g._timer_bg, "mission_timer_bg rect must exist")
         self.assertIsNotNone(g._title_bg, "mission_title_bg rect must exist")
@@ -297,49 +297,49 @@ class MissionMountPresentationTests(unittest.TestCase):
         self.assertGreater(timer_bg_w, 0, "timer bg w must be positive")
         self.assertGreater(title_bg_w, 0, "title bg w must be positive")
         self.assertGreater(bags_bg_w, 0, "bags bg w must be positive")
-        self.assertAlmostEqual(timer_bg_h, 44.0, delta=1.0,
-            msg="timer bg h must be near 44")
-        self.assertAlmostEqual(title_bg_h, 44.0, delta=1.0,
-            msg="title bg h must be near 44")
-        self.assertAlmostEqual(bags_bg_h, 44.0, delta=1.0,
-            msg="bags bg h must be near 44")
-        self.assertAlmostEqual(title_bg_x, timer_bg_x + timer_bg_w, delta=1.0,
-            msg="title x must equal timer x + timer w (joint)")
-        self.assertAlmostEqual(bags_bg_x, title_bg_x + title_bg_w + 3, delta=1.0,
-            msg="bags x must equal title x + title w + 3 (gap)")
+        self.assertAlmostEqual(timer_bg_h, 43.0, delta=1.0,
+            msg="timer bg h must be near 43")
+        self.assertAlmostEqual(title_bg_h, 43.0, delta=1.0,
+            msg="title bg h must be near 43")
+        self.assertAlmostEqual(bags_bg_h, 43.0, delta=1.0,
+            msg="bags bg h must be near 43")
+        self.assertAlmostEqual(title_bg_x, timer_bg_x + timer_bg_w + 5, delta=1.0,
+            msg="title x must equal timer x + timer w + 5 (gap)")
+        self.assertAlmostEqual(bags_bg_x, title_bg_x + title_bg_w + 5, delta=1.0,
+            msg="bags x must equal title x + title w + 5 (gap)")
 
-        self.assertAlmostEqual(float(g._timer_bg_alpha), 0.86, delta=0.01,
-            msg="timer bg alpha must be 0.86")
-        self.assertAlmostEqual(float(g._title_bg_alpha), 0.80, delta=0.01,
-            msg="title bg alpha must be 0.80")
-        self.assertAlmostEqual(float(g._bags_bg_alpha), 0.80, delta=0.01,
-            msg="bags bg alpha must be 0.80")
+        self.assertAlmostEqual(float(g._timer_bg_alpha), 237/255, delta=0.01,
+            msg="timer bg alpha must be 237/255")
+        self.assertAlmostEqual(float(g._title_bg_alpha), 237/255, delta=0.01,
+            msg="title bg alpha must be 237/255")
+        self.assertAlmostEqual(float(g._bags_bg_alpha), 237/255, delta=0.01,
+            msg="bags bg alpha must be 237/255")
 
-        self.assertAlmostEqual(float(g._timer_bg_r), 0.0, delta=0.01,
-            msg="timer bg R must be black (0)")
-        self.assertAlmostEqual(float(g._timer_bg_g), 0.0, delta=0.01,
-            msg="timer bg G must be black (0)")
-        self.assertAlmostEqual(float(g._timer_bg_b), 0.0, delta=0.01,
-            msg="timer bg B must be black (0)")
-        self.assertAlmostEqual(float(g._title_bg_r), 11/255, delta=0.01,
-            msg="title bg R must be 11/255")
-        self.assertAlmostEqual(float(g._title_bg_g), 13/255, delta=0.01,
-            msg="title bg G must be 13/255")
-        self.assertAlmostEqual(float(g._title_bg_b), 17/255, delta=0.01,
-            msg="title bg B must be 17/255")
-        self.assertAlmostEqual(float(g._bags_bg_r), 11/255, delta=0.01,
-            msg="bags bg R must be 11/255")
-        self.assertAlmostEqual(float(g._bags_bg_g), 13/255, delta=0.01,
-            msg="bags bg G must be 13/255")
-        self.assertAlmostEqual(float(g._bags_bg_b), 17/255, delta=0.01,
-            msg="bags bg B must be 17/255")
+        self.assertAlmostEqual(float(g._timer_bg_r), 16/255, delta=0.01,
+            msg="timer bg R must be 16/255")
+        self.assertAlmostEqual(float(g._timer_bg_g), 17/255, delta=0.01,
+            msg="timer bg G must be 17/255")
+        self.assertAlmostEqual(float(g._timer_bg_b), 20/255, delta=0.01,
+            msg="timer bg B must be 20/255")
+        self.assertAlmostEqual(float(g._title_bg_r), 16/255, delta=0.01,
+            msg="title bg R must be 16/255")
+        self.assertAlmostEqual(float(g._title_bg_g), 17/255, delta=0.01,
+            msg="title bg G must be 17/255")
+        self.assertAlmostEqual(float(g._title_bg_b), 20/255, delta=0.01,
+            msg="title bg B must be 20/255")
+        self.assertAlmostEqual(float(g._bags_bg_r), 16/255, delta=0.01,
+            msg="bags bg R must be 16/255")
+        self.assertAlmostEqual(float(g._bags_bg_g), 17/255, delta=0.01,
+            msg="bags bg G must be 17/255")
+        self.assertAlmostEqual(float(g._bags_bg_b), 20/255, delta=0.01,
+            msg="bags bg B must be 20/255")
 
-        self.assertAlmostEqual(float(g._timer_r), 242/255, delta=0.01,
-            msg="timer accent R must be 242/255")
-        self.assertAlmostEqual(float(g._timer_g), 194/255, delta=0.01,
-            msg="timer accent G must be 194/255")
-        self.assertAlmostEqual(float(g._timer_b), 48/255, delta=0.01,
-            msg="timer accent B must be 48/255")
+        self.assertAlmostEqual(float(g._timer_r), 255/255, delta=0.01,
+            msg="timer accent R must be 255/255")
+        self.assertAlmostEqual(float(g._timer_g), 218/255, delta=0.01,
+            msg="timer accent G must be 218/255")
+        self.assertAlmostEqual(float(g._timer_b), 96/255, delta=0.01,
+            msg="timer accent B must be 96/255")
 
         self.assertEqual(g._bags_label_text, "SACS",
             "bags label must be 'SACS'")
@@ -411,10 +411,11 @@ class ObjectivesEPresentationTests(unittest.TestCase):
             assert(base+slot.bg._layer > -1, 'objective behind screenflash')
             assert(slot.bg._layer < slot.marker._layer, 'marker hidden by background')
             assert(slot.marker._layer < O._content_panel._layer+slot.text._layer, 'text order')
-            assert(math.abs(slot.bg:h()-38)<0.5, "E cell height")
+            assert(math.abs(slot.bg:h()-33)<0.5, "E cell height")
             assert(slot.bg:w() < 400, "short objective uses an intrinsic cell width")
             assert(math.abs(slot.marker:w()-6)<0.5 and math.abs(slot.marker:h()-6)<0.5, "small yellow marker")
-            assert(slot.amount:font_size() == slot.text:font_size(), "progression matches title size")
+            assert(slot.text:font_size() == 26, "title uses reference 26 size")
+            assert(slot.amount:font_size() == 23, "progression uses reference 23 size")
             assert(O:_verify_render(), "decorated objective certified")
             local bg = slot.bg
             bg:set_alpha(0.1)
@@ -662,8 +663,8 @@ class PresentationQualificationTests(unittest.TestCase):
             assert(M:_verify_render(),"baseline")
             local t=M._title_prim
             local c=t:color()
-            assert(math.abs(c.r-238/255)<0.001 and math.abs(c.g-241/255)<0.001
-                and math.abs(c.b-244/255)<0.001,"Mission title E ink")
+            assert(math.abs(c.r-250/255)<0.001 and math.abs(c.g-250/255)<0.001
+                and math.abs(c.b-250/255)<0.001,"Mission title E ink")
             t:set_color(Color(1,0,0))
             assert(not M:_verify_render(),"Mission ink corruption rejected")
             kyohud.hud.runtime:update(mgr,2,0.05)
@@ -692,7 +693,7 @@ class PresentationQualificationTests(unittest.TestCase):
                         assert(s.bg:visible() and s.marker:visible(), "no undecorated occurrence")
                         assert(math.abs(s.bg:y()-s.text:y())<0.01, "background follows text")
                         local a=s.bg:alpha()
-                        assert(math.abs(a-s.text:alpha()*0.72)<0.01,"background follows animated alpha")
+                        assert(math.abs(a-s.text:alpha()*(237/255))<0.01,"background follows animated alpha")
                         s.bg:set_alpha(0.123)
                         assert(not O:_verify_render(),"animated background alpha corruption rejected")
                         s.bg:set_alpha(a)
@@ -714,7 +715,7 @@ class PresentationQualificationTests(unittest.TestCase):
                 if t<2.2 then assert(O._slot_prims[1]==outgoing,"outgoing primitives retained") end
             end
             assert(O._slot_prims[2].text:text()=="Collect bags", "completed history retained")
-            assert(math.abs(O._slot_prims[2].bg:alpha()-0.45*0.72)<0.01,"history background dimmed")
+            assert(math.abs(O._slot_prims[2].bg:alpha()-0.45*(237/255))<0.01,"history background dimmed")
             local extra=O._coordinated_slide_extra
             if extra then assert(not extra.bg:visible() and not extra.marker:visible(),"extra decorations cleared") end
         ''')
@@ -751,14 +752,14 @@ class PresentationQualificationTests(unittest.TestCase):
                 assert(math.abs(c.r-r/255)<0.001 and math.abs(c.g-g/255)<0.001
                     and math.abs(c.b-b/255)<0.001, "desired E text palette")
             end
-            rgb(s.text,211,218,224)
-            rgb(s.amount,127,137,148)
+            rgb(s.text,250,250,250)
+            rgb(s.amount,218,224,229)
             assert(O:_verify_render(), "initial palette certified")
             s.amount:set_color(Color(1,0,0))
             assert(not O:_verify_render(), "wrong progression RGB rejected")
             kyohud.hud.runtime:update(managers.hud,2,0.05)
             assert(O:_verify_render(), "progression palette repaired")
-            rgb(s.amount,127,137,148)
+            rgb(s.amount,218,224,229)
         ''')
 
     def test_reference_geometry_matrix_and_native_reservation_unchanged(self):
@@ -772,9 +773,9 @@ class PresentationQualificationTests(unittest.TestCase):
                     local e = math.min(w/1920,h/1080)*scale
                     local g = L.mission_objectives(w,h,scale,true,true,false)
                     assert(math.abs(g.x-40*e)<0.001 and math.abs(g.y-36*e)<0.001)
-                    assert(math.abs(g.mission_h-44*e)<0.001)
-                    assert(math.abs(g.objectives_y-(36+44+3)*e)<0.001)
-                    assert(math.abs(g.content_h-38*e)<0.001 and math.abs(g.row_h-41*e)<0.001)
+                    assert(math.abs(g.mission_h-43*e)<0.001)
+                    assert(math.abs(g.objectives_y-(36+43+4)*e)<0.001)
+                    assert(math.abs(g.content_h-33*e)<0.001 and math.abs(g.row_h-36*e)<0.001)
                     local fallback = L.mission_objectives(w,h,scale,true,false,true)
                     assert(fallback.y >= 100, "native logical reservation not scaled")
                     local solo = L.mission_objectives(w,h,scale,false,true,false)
@@ -788,8 +789,8 @@ class PresentationQualificationTests(unittest.TestCase):
 
 
 class ObjectiveReferenceFontSizeTests(unittest.TestCase):
-    def test_default_objective_font_size_reference_28(self):
-        """Objective default font_size must equal floor(28 * effective_scale).
+    def test_default_objective_font_size_reference_26(self):
+        """Objective default font_size must equal floor(26 * effective_scale).
 
         Tests at 1920x1080 and 1280x720 with scales 0.95, 1.0, 1.05.
         Current plus two histories must all use desired size after successive
@@ -841,24 +842,26 @@ class ObjectiveReferenceFontSizeTests(unittest.TestCase):
                     assert(math.abs(effective_scale - math.min(w/1920, h/1080)*scale) < 0.001,
                         string.format("ly.e must equal math.min(w/1920,h/1080)*scale: got %.6f, expected %.6f",
                             effective_scale, math.min(w/1920, h/1080)*scale))
-                    local expected_fs = math.floor(28 * effective_scale)
+                    local expected_fs = math.floor(26 * effective_scale)
                     assert(ly.font_size == expected_fs,
                         string.format("font_size at %dx%d scale %.2f: expected %d, got %d (effective_scale=%.3f)",
                             w, h, scale, expected_fs, ly.font_size, effective_scale))
 
+                    local expected_amount_fs = math.floor(23 * effective_scale)
+                    assert(ly.amount_font_size == expected_amount_fs,
+                        string.format("amount_font_size at %dx%d scale %.2f: expected %d, got %d",
+                            w, h, scale, expected_amount_fs, ly.amount_font_size))
+
                     local row_h = ly.row_h
-                    assert(math.abs(row_h - 41 * effective_scale) < 0.5,
-                        "row height (pitch) must be 41 * effective_scale")
+                    assert(math.abs(row_h - 36 * effective_scale) < 0.5,
+                        "row height (pitch) must be 36 * effective_scale")
 
                     local content_h = ly.content_h
-                    assert(math.abs(content_h - 38 * effective_scale) < 0.5,
-                        "content height must be 38 * effective_scale")
+                    assert(math.abs(content_h - 33 * effective_scale) < 0.5,
+                        "content height must be 33 * effective_scale")
 
                     assert(content_h <= row_h,
                         "content_h must be <= row_h (pitch includes spacing)")
-
-                    assert(ly.amount_font_size == ly.font_size,
-                        "amount font size must equal title font_size")
 
                     OM:remove_objective("collect")
                     OM._objectives.obj1 = {id="obj1", text="Premier objectif", amount=3, current_amount=2, sub_objectives={}}
@@ -910,8 +913,8 @@ class ObjectiveReferenceFontSizeTests(unittest.TestCase):
                             assert(sw <= ly.text_w + 0.5 and sh <= content_h + 0.5,
                                 string.format("slot %d title must fit content_h", i))
                             local amt_fs = slot.amount:font_size()
-                            assert(amt_fs == expected_fs,
-                                string.format("slot %d amount font_size %d != expected %d", i, amt_fs, expected_fs))
+                            assert(amt_fs == expected_amount_fs,
+                                string.format("slot %d amount font_size %d != expected %d", i, amt_fs, expected_amount_fs))
                             local amt_text = slot.amount:text()
                             if i == 1 then
                                 assert(slot.amount:visible(), "current slot amount must be visible")

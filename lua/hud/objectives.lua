@@ -196,8 +196,17 @@ end
 
 local OBJECTIVES_ROOT_NAME = "kyohud_objectives_panel"
 local MAX_SLOTS = 3
-local REF_OBJ_FONT_SIZE = 28
+local REF_OBJ_FONT_SIZE = 26
+local REF_AMOUNT_FONT_SIZE = 23
 local MIN_OBJ_FONT_SIZE = 1
+local ROW_PREFIX_REF = 29
+local TITLE_RIGHT_REF = 10
+local AMOUNT_GAP_REF = 4
+local AMOUNT_MIN_W_REF = 48
+local AMOUNT_RIGHT_REF = 8
+local MARKER_X_REF = 12
+local MARKER_SIZE_REF = 6
+local BG_ALPHA_BASE = 237 / 255
 
 local COMPLETION_PULSE_T = 0.900
 local COMPLETION_EXIT_T = 0.300
@@ -209,8 +218,10 @@ local COMPLETION_PULSE_MIN = 0.45
 local COMPLETION_PULSE_MAX = 1.0
 local COMPLETION_HISTORY_MAX = 2
 local HUD_ACCENT_COLOR = Color(0.52, 0.88, 0.92)
-local HUD_DEFAULT_COLOR = Color(211/255, 218/255, 224/255)
-local HUD_AMOUNT_COLOR = Color(127/255, 137/255, 148/255)
+local HUD_DEFAULT_COLOR = Color(250/255, 250/255, 250/255)
+local HUD_AMOUNT_COLOR = Color(218/255, 224/255, 229/255)
+local HUD_BG_COLOR = Color(16/255, 17/255, 20/255)
+local HUD_MARKER_COLOR = Color(255/255, 218/255, 96/255)
 
 local function o_smoothstep(t)
     if t <= 0 then return 0 end
@@ -352,6 +363,50 @@ local function mount_format_amount(entry)
     return nil
 end
 
+local function o_has_amount_entry(entry)
+    return type(entry) == "table" and mount_format_amount(entry) ~= nil
+end
+
+local function o_reserve_amount_text(entry)
+    if type(entry) ~= "table" then return nil end
+    local current, total = entry.current_amount, entry.amount
+    if mount_is_finite(current) and mount_is_finite(total) then
+        local max_cur = math.max(0, math.floor(total))
+        local cur_abs = math.floor(math.abs(current))
+        if cur_abs > max_cur then max_cur = cur_abs end
+        local digits = math.max(1, #tostring(max_cur))
+        return string.rep("9", digits) .. "/" .. tostring(math.floor(total))
+    end
+    if mount_is_finite(current) then
+        local digits = math.max(1, #tostring(math.floor(math.abs(current))))
+        return string.rep("9", digits)
+    end
+    return nil
+end
+
+local function o_amount_column_width(entry, amount_fs, e)
+    local reserve = o_reserve_amount_text(entry)
+    if not reserve then return nil end
+    local width = math.ceil(#reserve * amount_fs * 0.6) + 2 * e
+    return math.max(AMOUNT_MIN_W_REF * e, width)
+end
+
+local function o_text_width(layout, has_amount)
+    if has_amount and layout.amount_w and layout.amount_w > 0 and layout.text_w_amount then
+        return layout.text_w_amount
+    end
+    return layout.text_w
+end
+
+local function o_slot_has_amount(slot)
+    local p = slot and slot.amount
+    if not p or not mount_panel_alive(p) then return false end
+    local ok_v, v = pcall(function() return p:visible() end)
+    if not ok_v or v ~= true then return false end
+    local ok_t, t = pcall(function() return p:text() end)
+    return ok_t and type(t) == "string" and t ~= ""
+end
+
 local O_FIT_ELLIPSIS = "..."
 
 local function o_utf8_codepoint_offsets(s)
@@ -477,7 +532,9 @@ end
 
 local function o_amount_x_after_text(text_prim, layout)
     if not layout then return 0 end
-    local fallback = layout.text_w or 0
+    local gap = AMOUNT_GAP_REF * (layout.e or 1)
+    local max_x = o_text_width(layout, true) + gap
+    local fallback = max_x
     if not text_prim or not mount_panel_alive(text_prim) then
         return fallback
     end
@@ -495,9 +552,9 @@ local function o_amount_x_after_text(text_prim, layout)
     local ok_x, tx = pcall(function() return text_prim:x() end)
     if ok_x and mount_is_finite(tx) then text_x = tx end
     local ink_right = text_x + ink_w
-    local gap = 10 * (layout.e or 1)
     local desired = ink_right + gap
-    if desired > fallback then return fallback end
+    if desired > max_x then return max_x end
+    if desired < 0 then return 0 end
     return desired
 end
 
@@ -525,22 +582,23 @@ local function o_verify_geometry_after_apply(self, new_layout, tol)
                 -- Skip geometry checks for coordinated slide slots (they are moving)
             else
                 local y = (i - 1) * new_layout.row_h
-                local text_w = new_layout.text_w
+                local has_amount = o_slot_has_amount(slot)
+                local text_w = o_text_width(new_layout, has_amount)
                 local amount_w = new_layout.amount_w
                 if slot.text and mount_panel_alive(slot.text) then
                     local ok, sx, sy, sw, sh = o_read_prim_shape(slot.text)
-                    if not ok or not o_shape_matches(sx, sy, sw, sh, 0, y, text_w, new_layout.row_h, tol) then
+                    if not ok or not o_shape_matches(sx, sy, sw, sh, 0, y, text_w, new_layout.content_h, tol) then
                         return false
                     end
                     local ok_fs, fs = o_read_prim_font_size(slot.text)
-                    if not ok_fs or math.abs(fs - new_layout.font_size) > 0.5 then
+                    if not ok_fs or math.abs(fs - new_layout.title_font_size) > 0.5 then
                         return false
                     end
                 end
                 if slot.amount and mount_panel_alive(slot.amount) then
                     local expected_amount_x = o_amount_x_after_text(slot.text, new_layout)
                     local ok, sx, sy, sw, sh = o_read_prim_shape(slot.amount)
-                    if not ok or not o_shape_matches(sx, sy, sw, sh, expected_amount_x, y, amount_w, new_layout.row_h, tol) then
+                    if not ok or not o_shape_matches(sx, sy, sw, sh, expected_amount_x, y, amount_w, new_layout.content_h, tol) then
                         return false
                     end
                     local ok_fs, fs = o_read_prim_font_size(slot.amount)
@@ -556,7 +614,11 @@ end
 
 local function o_layout_fit_sig(layout)
     if not layout then return "" end
-    return tostring(layout.root_w) .. "|" .. tostring(layout.font_size) .. "|" .. tostring(layout.row_h) .. "|" .. tostring(layout.text_w) .. "|" .. tostring(layout.amount_font_size)
+    return tostring(layout.root_w) .. "|" .. tostring(layout.title_font_size) .. "|"
+        .. tostring(layout.amount_font_size) .. "|" .. tostring(layout.row_h) .. "|"
+        .. tostring(layout.content_h) .. "|" .. tostring(layout.text_w) .. "|"
+        .. tostring(layout.text_w_amount) .. "|" .. tostring(layout.amount_w) .. "|"
+        .. tostring(layout.e)
 end
 
 function O:_compute_fitted_display(prim, source, max_w, max_h)
@@ -577,7 +639,6 @@ function O:_compute_fitted_display(prim, source, max_w, max_h)
         self._natural_measurements[prim] = {source=source, fs=prim:font_size(), w=tw}
     end
     local g = self._layout_cache
-    if g and g.amount_w > 0 then max_w = math.max(0, max_w-10*g.e) end
     if ok and tw <= max_w and th <= max_h then
         return source, tw, th
     end
@@ -759,89 +820,95 @@ function O:_compute_layout(parent_w, parent_h)
     local root_w = placement.w
     local root_h = placement.objectives_h
     local row_h = placement.row_h
-    local font_size = math.floor(REF_OBJ_FONT_SIZE * effective_scale)
+    local content_h = placement.content_h
+    local title_fs = math.floor(REF_OBJ_FONT_SIZE * effective_scale)
+    local amount_fs = math.floor(REF_AMOUNT_FONT_SIZE * effective_scale)
     local max_font = math.floor(row_h)
-    if font_size > max_font then
-        font_size = max_font
-    end
-    if font_size < MIN_OBJ_FONT_SIZE then
-        font_size = MIN_OBJ_FONT_SIZE
+    if title_fs > max_font then title_fs = max_font end
+    if amount_fs > max_font then amount_fs = max_font end
+    if title_fs < MIN_OBJ_FONT_SIZE then title_fs = MIN_OBJ_FONT_SIZE end
+    if amount_fs < MIN_OBJ_FONT_SIZE then amount_fs = MIN_OBJ_FONT_SIZE end
+    local prefix = ROW_PREFIX_REF * effective_scale
+    local right_pad = TITLE_RIGHT_REF * effective_scale
+    local amount_gap = AMOUNT_GAP_REF * effective_scale
+    local right_margin = AMOUNT_RIGHT_REF * effective_scale
+    local function measure_title(source)
+        local width = #source * title_fs * 0.6
+        for _, m in pairs(self._natural_measurements or {}) do
+            if m.source == source and m.fs == title_fs then width = m.w; break end
+        end
+        return math.ceil(width) + 1
     end
     local amount_w = 0
     if self:_any_completion_active() and self._layout_cache then
         local previous = self._layout_cache
-        -- Completion alone does not change the cell width. Reserve extra room
-        -- only for content actually selected next, not the full 640-unit cap.
         local ratio = effective_scale / previous.e
         root_w = math.min(root_w, previous.root_w * ratio)
         amount_w = previous.amount_w * ratio
         local selected = self:select_visible()
         for _, entry in ipairs(selected or {}) do
+            local encoded = o_amount_column_width(entry, amount_fs, effective_scale)
+            if encoded then amount_w = math.max(amount_w, encoded) end
+        end
+        for _, entry in ipairs(selected or {}) do
             local source = entry.text or ""
-            local width = #source * font_size * 0.6
-            for _, m in pairs(self._natural_measurements or {}) do
-                if m.source == source and m.fs == font_size then width = m.w; break end
-            end
-            local amount = mount_format_amount(entry)
-            if amount then
-                amount_w = math.max(amount_w, math.ceil(#amount * font_size * 0.6) + 1)
-            end
-            local required = math.ceil(width) + 1 + 42*effective_scale + amount_w
-                + (amount_w > 0 and 10*effective_scale or 0)
+            local title_w = measure_title(source)
+            local has_amount = o_has_amount_entry(entry)
+            local suffix = has_amount and (amount_gap + amount_w + right_margin) or right_pad
+            local required = prefix + title_w + suffix
             root_w = math.min(placement.w, math.max(root_w, required))
         end
     else
         local displayed, histories = self:_compute_displayed_entries()
-        local natural_w = 0
+        for i = 1, MAX_SLOTS do
+            local entry = displayed and displayed[i]
+            if entry and not (histories and histories[i]) then
+                local encoded = o_amount_column_width(entry, amount_fs, effective_scale)
+                if encoded then amount_w = math.max(amount_w, encoded) end
+            end
+        end
         local any = false
+        local max_row_w = 0
         for i = 1, MAX_SLOTS do
             local entry = displayed and displayed[i]
             if entry then
                 any = true
                 local source = entry.text or ""
-                local width = #source * font_size * 0.6
-                for _, m in pairs(self._natural_measurements or {}) do
-                    if m.source == source and m.fs == font_size then width = m.w; break end
-                end
-                -- Reserve the measurement outwards: subtracting fractional
-                -- padding later must not turn a fitting title into ellipsis.
-                natural_w = math.max(natural_w,math.ceil(width)+1)
-                local amount = not (histories and histories[i]) and mount_format_amount(entry) or nil
-                if amount then
-                    local aw = #amount * font_size * 0.6
-                    local slot = self._slot_prims[i]
-                    if slot and mount_panel_alive(slot.amount) then
-                        local ok, measured = pcall(function()
-                            if slot.amount:text() ~= amount then return nil end
-                            local _,_,w,h = slot.amount:text_rect()
-                            if mount_is_finite(w) and mount_is_finite(h) then
-                                return w * font_size / slot.amount:font_size()
-                            end
-                        end)
-                        if ok and measured then aw = measured end
-                    end
-                    amount_w = math.max(amount_w,math.ceil(aw)+1)
-                end
+                local title_w = measure_title(source)
+                local has_amount = not (histories and histories[i]) and o_has_amount_entry(entry)
+                local suffix = has_amount and (amount_gap + amount_w + right_margin) or right_pad
+                local row_w = prefix + title_w + suffix
+                if row_w > max_row_w then max_row_w = row_w end
             end
         end
         if any then
-            root_w = math.min(root_w,natural_w+42*effective_scale+amount_w+(amount_w>0 and 10*effective_scale or 0))
+            root_w = math.min(root_w, max_row_w)
         end
     end
-    local text_w = root_w-42*effective_scale-amount_w
-    if text_w <= 0 then return nil end
+    local text_w = root_w - prefix - right_pad
+    local text_w_amount = text_w
+    if amount_w > 0 then
+        text_w_amount = root_w - prefix - amount_gap - amount_w - right_margin
+    end
+    if text_w <= 0 or (amount_w > 0 and text_w_amount <= 0) then return nil end
     return {
         root_x = root_x,
         root_y = root_y,
         root_w = root_w,
         root_h = root_h,
-        font_size = font_size,
+        font_size = title_fs,
+        title_font_size = title_fs,
+        amount_font_size = amount_fs,
         row_h = row_h,
         e = effective_scale,
-        content_h = placement.content_h,
+        content_h = content_h,
         text_w = text_w,
+        text_w_amount = text_w_amount,
         amount_w = amount_w,
-        amount_font_size = font_size,
+        prefix = prefix,
+        right_pad = right_pad,
+        amount_gap = amount_gap,
+        right_margin = right_margin,
         parent_w = parent_w,
         parent_h = parent_h,
     }
@@ -936,15 +1003,8 @@ function O:_capture_completion(entry_id)
         rt:_residual_note_completion()
     end
     local ly = self._layout_cache
-    local text_w = ly.text_w
     local row_h = ly.row_h
     local source_text = (entry and type(entry.text) == "string") and entry.text or ""
-    local display_text = source_text
-    local fitted_w = 0
-    if slot.text and mount_panel_alive(slot.text) then
-        display_text, fitted_w = self:_compute_fitted_display(slot.text, source_text, text_w, row_h)
-        if not mount_is_finite(fitted_w) then fitted_w = 0 end
-    end
     local amount_text = nil
     if entry.amount and type(entry.amount) == "number" then
         if entry.countdown then
@@ -952,6 +1012,13 @@ function O:_capture_completion(entry_id)
         else
             amount_text = math.floor(entry.amount) .. "/" .. math.floor(entry.amount)
         end
+    end
+    local text_w = o_text_width(ly, amount_text ~= nil)
+    local display_text = source_text
+    local fitted_w = 0
+    if slot.text and mount_panel_alive(slot.text) then
+        display_text, fitted_w = self:_compute_fitted_display(slot.text, source_text, text_w, ly.content_h)
+        if not mount_is_finite(fitted_w) then fitted_w = 0 end
     end
     local title_y_base = (slot_idx - 1) * ly.row_h
     if slot.text and mount_panel_alive(slot.text) then
@@ -964,7 +1031,7 @@ function O:_capture_completion(entry_id)
         if ok and mount_is_finite(ay) then amount_y_base = ay end
     end
     local strike_h = 1
-    local strike_y_base = title_y_base + (row_h - strike_h) / 2
+    local strike_y_base = title_y_base + (ly.content_h - strike_h) / 2
     if not slot.strike or not mount_panel_alive(slot.strike) then
         slot.strike = nil
         local status, prim = mount_safe_call(self._root_panel, "rect", {
@@ -1164,17 +1231,17 @@ function O:_compact_successor(i, entry)
         return
     end
     local source_text = (entry and type(entry.text) == "string") and entry.text or ""
-    local text_w = ly.text_w
     local row_h = ly.row_h
+    local amount_text = mount_format_amount(entry)
+    local text_w = o_text_width(ly, amount_text ~= nil)
     local display_text = source_text
     local fitted_w = 0
     local fitted_h = 0
     if slot.text and mount_panel_alive(slot.text) then
-        display_text, fitted_w, fitted_h = self:_compute_fitted_display(slot.text, source_text, text_w, row_h)
+        display_text, fitted_w, fitted_h = self:_compute_fitted_display(slot.text, source_text, text_w, ly.content_h)
         if not mount_is_finite(fitted_w) then fitted_w = 0 end
         if not mount_is_finite(fitted_h) then fitted_h = 0 end
     end
-    local amount_text = mount_format_amount(entry)
     local sig = o_layout_fit_sig(ly)
     if slot.text and mount_panel_alive(slot.text) then
         self._slot_fit_cache[i] = {
@@ -1198,7 +1265,7 @@ function O:_compact_successor(i, entry)
         local amt = amount_text or ""
         mount_safe_call(slot.amount, "set_text", amt)
         mount_safe_call(slot.amount, "set_visible", amt ~= "")
-        mount_safe_call(slot.amount, "set_color", HUD_DEFAULT_COLOR)
+        mount_safe_call(slot.amount, "set_color", HUD_AMOUNT_COLOR)
         mount_safe_call(slot.amount, "set_alpha", 1)
         mount_safe_call(slot.amount, "set_y", title_y)
         local ax = o_amount_x_after_text(slot.text, ly)
@@ -1222,17 +1289,17 @@ function O:_start_successor_entry(i, entry)
     local ly = self._layout_cache
     if not ly then return end
     local source_text = (entry and type(entry.text) == "string") and entry.text or ""
-    local text_w = ly.text_w
     local row_h = ly.row_h
+    local amount_text = mount_format_amount(entry)
+    local text_w = o_text_width(ly, amount_text ~= nil)
     local display_text = source_text
     local fitted_w = 0
     local fitted_h = 0
     if slot.text and mount_panel_alive(slot.text) then
-        display_text, fitted_w, fitted_h = self:_compute_fitted_display(slot.text, source_text, text_w, row_h)
+        display_text, fitted_w, fitted_h = self:_compute_fitted_display(slot.text, source_text, text_w, ly.content_h)
         if not mount_is_finite(fitted_w) then fitted_w = 0 end
         if not mount_is_finite(fitted_h) then fitted_h = 0 end
     end
-    local amount_text = mount_format_amount(entry)
     c.successor_entry = true
     c.successor_entry_id = entry and entry.id or nil
     c.entry_elapsed = 0
@@ -1272,45 +1339,56 @@ function O:_start_successor_entry(i, entry)
     end
 end
 
+local function pending_successor_has_amount(self)
+    for i = 1, MAX_SLOTS do
+        local c = self._slot_completion[i]
+        local entry = c and c.successor_pending_entry
+        if entry and o_has_amount_entry(entry) then return true end
+    end
+    return false
+end
+
 function O:_ensure_coordinated_slide_extra()
     if not self._root_panel or not mount_panel_alive(self._root_panel) then return end
     if not self._layout_cache then return end
     local font = mount_get_font()
     if not font then return end
     local layout = self._layout_cache
-    local text_w = layout.text_w
+    local has_amount = pending_successor_has_amount(self)
+    local text_w = o_text_width(layout, has_amount)
     local amount_w = layout.amount_w
     local extra = self._coordinated_slide_extra
     if extra then
         local needs_relayout = false
-        if extra._layout_sig ~= o_layout_fit_sig(layout) then
+        if extra._layout_sig ~= o_layout_fit_sig(layout) or extra._has_amount ~= has_amount then
             needs_relayout = true
         end
         if needs_relayout then
             if extra.text and mount_panel_alive(extra.text) then
-                mount_safe_call(extra.text, "set_shape", 0, -layout.row_h, text_w, layout.row_h)
-                mount_safe_call(extra.text, "set_font_size", layout.font_size)
+                mount_safe_call(extra.text, "set_shape", 0, -layout.row_h, text_w, layout.content_h)
+                mount_safe_call(extra.text, "set_font_size", layout.title_font_size)
             end
             if extra.amount and mount_panel_alive(extra.amount) then
                 local extra_amt_x = o_amount_x_after_text(extra.text, layout)
-                mount_safe_call(extra.amount, "set_shape", extra_amt_x, -layout.row_h, amount_w, layout.row_h)
+                mount_safe_call(extra.amount, "set_shape", extra_amt_x, -layout.row_h, amount_w, layout.content_h)
                 mount_safe_call(extra.amount, "set_font_size", layout.amount_font_size)
             end
             extra._layout_sig = o_layout_fit_sig(layout)
+            extra._has_amount = has_amount
         end
         return
     end
-    extra = {}
+    extra = { _has_amount = has_amount }
     local status, prim = mount_safe_call(self._content_panel, "text", {
         name = "objective_extra_text",
         text = "",
         font = font,
-        font_size = layout.font_size,
+        font_size = layout.title_font_size,
         color = HUD_DEFAULT_COLOR,
         x = 0,
         y = -layout.row_h,
         w = text_w,
-        h = layout.row_h,
+        h = layout.content_h,
         align = "left",
         vertical = "center",
         wrap = false,
@@ -1326,12 +1404,12 @@ function O:_ensure_coordinated_slide_extra()
         text = "",
         font = font,
         font_size = layout.amount_font_size,
-        color = Color(127/255, 137/255, 148/255),
+        color = HUD_AMOUNT_COLOR,
         x = o_amount_x_after_text(extra.text, layout),
         y = -layout.row_h,
         w = amount_w,
-        h = layout.row_h,
-        align = "left",
+        h = layout.content_h,
+        align = "center",
         vertical = "center",
         wrap = false,
         word_wrap = false,
@@ -1369,11 +1447,19 @@ function O:_render_coordinated_slide_history(completion_slot_idx, c, eased_exit)
         local is_history = history_snapshot[si] == true
         local should_fade = is_history and (si + 1 > _vis_limit)
         local source_text = snap_entry.text or ""
-        local text_w = ly.text_w
+        local amt_text = ""
+        if not is_history and snap_entry.amount then
+            if snap_entry.countdown then
+                amt_text = math.floor(snap_entry.amount - (snap_entry.current_amount or 0)) .. "/" .. math.floor(snap_entry.amount)
+            else
+                amt_text = math.floor(snap_entry.current_amount or 0) .. "/" .. math.floor(snap_entry.amount)
+            end
+        end
+        local text_w = o_text_width(ly, amt_text ~= "")
         local row_h = ly.row_h
         local display_text = source_text
         if slot.text and mount_panel_alive(slot.text) then
-            display_text = select(1, self:_compute_fitted_display(slot.text, source_text, text_w, row_h))
+            display_text = select(1, self:_compute_fitted_display(slot.text, source_text, text_w, ly.content_h))
             local ok_r, actual = pcall(function() return slot.text:text() end)
             if not ok_r or actual ~= display_text then
                 mount_safe_call(slot.text, "set_text", display_text)
@@ -1399,14 +1485,6 @@ function O:_render_coordinated_slide_history(completion_slot_idx, c, eased_exit)
             end
         end
         if slot.amount and mount_panel_alive(slot.amount) then
-            local amt_text = ""
-            if not is_history and snap_entry.amount then
-                if snap_entry.countdown then
-                    amt_text = math.floor(snap_entry.amount - (snap_entry.current_amount or 0)) .. "/" .. math.floor(snap_entry.amount)
-                else
-                    amt_text = math.floor(snap_entry.current_amount or 0) .. "/" .. math.floor(snap_entry.amount)
-                end
-            end
             local ok_r, actual = pcall(function() return slot.amount:text() end)
             if not ok_r or actual ~= amt_text then
                 mount_safe_call(slot.amount, "set_text", amt_text)
@@ -1446,16 +1524,16 @@ function O:_render_coordinated_slide_new_current(completion_slot_idx, c, eased_e
     if not ly then return end
     local entry = c.successor_pending_entry
     local source_text = entry.text or ""
-    local text_w = ly.text_w
+    local amount_text = mount_format_amount(entry) or ""
+    local text_w = o_text_width(ly, amount_text ~= "")
     local row_h = ly.row_h
     local display_text = source_text
     if extra.text and mount_panel_alive(extra.text) then
-        display_text = select(1, self:_compute_fitted_display(extra.text, source_text, text_w, row_h))
+        display_text = select(1, self:_compute_fitted_display(extra.text, source_text, text_w, ly.content_h))
         extra._fit_source = source_text
         extra._fit_sig = o_layout_fit_sig(ly)
         extra._fit_display = display_text
     end
-    local amount_text = mount_format_amount(entry) or ""
     if extra.text and mount_panel_alive(extra.text) then
         local ok_r, actual = pcall(function() return extra.text:text() end)
         if not ok_r or actual ~= display_text then
@@ -1500,6 +1578,10 @@ function O:_render_coordinated_slide_new_current(completion_slot_idx, c, eased_e
         local ok_a, act_a = pcall(function() return extra.amount:alpha() end)
         if not ok_a or math.abs(act_a - a_alpha) > 0.01 then
             mount_safe_call(extra.amount, "set_alpha", a_alpha)
+        end
+        local ok_c, cc = pcall(function() return extra.amount:color() end)
+        if not ok_c or not o_color_matches_ref(cc, HUD_AMOUNT_COLOR) then
+            mount_safe_call(extra.amount, "set_color", HUD_AMOUNT_COLOR)
         end
         local ax = o_amount_x_after_text(extra.text, ly)
         o_apply_amount_x(extra.amount, ax)
@@ -1560,7 +1642,7 @@ function O:_render_completion_slot(i)
                     if ok_vs and act_vs ~= should_show then
                         mount_safe_call(slot.amount, "set_visible", should_show)
                     end
-                    mount_safe_call(slot.amount, "set_color", HUD_DEFAULT_COLOR)
+                    mount_safe_call(slot.amount, "set_color", HUD_AMOUNT_COLOR)
                     mount_safe_call(slot.amount, "set_alpha", 1)
                     mount_safe_call(slot.amount, "set_y", c.amount_y_base)
                     local ly = self._layout_cache
@@ -1643,16 +1725,16 @@ function O:_render_completion_slot(i)
     if not ly then return false end
     local sig = o_layout_fit_sig(ly)
     if c.fit_sig ~= sig and slot.text and mount_panel_alive(slot.text) then
-        local text_w = ly.text_w
+        local text_w = o_text_width(ly, c.amount_text ~= nil and c.amount_text ~= "")
         local row_h = ly.row_h
-        local display, fw = self:_compute_fitted_display(slot.text, c.source_text, text_w, row_h)
+        local display, fw = self:_compute_fitted_display(slot.text, c.source_text, text_w, ly.content_h)
         c.display_text = display
         if mount_is_finite(fw) then c.fitted_w = fw else c.fitted_w = 0 end
         c.fit_sig = sig
         c.title_y_base = (i - 1) * row_h
         c.amount_y_base = (i - 1) * row_h
         local strike_h = 1
-        c.strike_y_base = c.title_y_base + (row_h - strike_h) / 2
+        c.strike_y_base = c.title_y_base + (ly.content_h - strike_h) / 2
     end
     local elapsed = c.elapsed
     local p1 = elapsed + 1e-6 < COMPLETION_PULSE_T
@@ -1799,45 +1881,59 @@ function O:_ensure_content_panel()
     local g = self._layout_cache
     if not g or not mount_panel_alive(self._root_panel) then return false end
     if self._content_root ~= self._root_panel then self._content_panel = nil end
+    local content_x = ROW_PREFIX_REF * g.e
+    local content_w = g.root_w - content_x
     if not mount_panel_alive(self._content_panel) then
         local status, panel = mount_safe_call(self._root_panel, "panel", {name="objective_content",
-            x=28*g.e, y=0, w=g.root_w-42*g.e, h=g.root_h})
+            x=content_x, y=0, w=content_w, h=g.root_h})
         if status ~= MOUNT_CALL_OK or not panel then return false end
         self._content_panel = panel
         self._content_root = self._root_panel
     end
     local ok, x,y,w,h = o_read_prim_shape(self._content_panel)
-    if not ok or not o_shape_matches(x,y,w,h,28*g.e,0,g.root_w-42*g.e,g.root_h,0.5) then
-        mount_safe_call(self._content_panel,"set_shape",28*g.e,0,g.root_w-42*g.e,g.root_h)
+    if not ok or not o_shape_matches(x,y,w,h,content_x,0,content_w,g.root_h,0.5) then
+        mount_safe_call(self._content_panel,"set_shape",content_x,0,content_w,g.root_h)
     end
     return true
 end
 
-local function o_decoration_shape(g, slot, key)
+local function o_decoration_shape(g, slot, key, index)
     local ok, x, y, w, h = pcall(function()
         local text_y = slot.text:y()
         if not mount_is_finite(text_y) then return nil end
-        if key == "marker" then return 12*g.e, text_y+(g.content_h-6*g.e)/2, 6*g.e, 6*g.e end
+        if key == "marker" then
+            return MARKER_X_REF*g.e, text_y+(g.content_h-MARKER_SIZE_REF*g.e)/2,
+                MARKER_SIZE_REF*g.e, MARKER_SIZE_REF*g.e
+        end
         local measured, width = o_measure_text_rect(slot.text)
         if not measured or width < 0 then return nil end
-        -- The root is a shared animation/fitting budget, not a drawn cell.
-        -- Histories must not inherit another occurrence's longer title width.
-        local cell_w = math.ceil(width)+1+42*g.e
+        local prefix = ROW_PREFIX_REF * g.e
+        local right_pad = TITLE_RIGHT_REF * g.e
+        local cell_w = prefix + math.ceil(width) + 1 + right_pad
         if not mount_panel_alive(slot.amount) then return nil end
-        if slot.amount:visible() and slot.amount:text() ~= "" then
-            local right = slot.amount:x()+slot.amount:w()+42*g.e
-            if not mount_is_finite(right) then return nil end
-            cell_w = math.max(cell_w, right)
+        local text = slot.text:text()
+        if slot.amount:visible() and slot.amount:text() ~= "" and text ~= "" then
+            local ax = slot.amount:x()
+            local aw = slot.amount:w()
+            if not mount_is_finite(ax) or not mount_is_finite(aw) then return nil end
+            local right_w = prefix + ax + aw + AMOUNT_RIGHT_REF * g.e
+            if right_w > cell_w then cell_w = right_w end
         end
-        return 0, text_y, math.min(g.root_w, cell_w), g.content_h
+        local row_y = text_y
+        return 0, row_y, math.min(g.root_w, cell_w), g.content_h
     end)
     if ok then return x, y, w, h end
     return nil
 end
 
 local function o_decoration_color(key)
-    if key == "marker" then return Color(242/255,194/255,48/255) end
-    return Color(11/255,13/255,17/255)
+    if key == "marker" then return HUD_MARKER_COLOR end
+    return HUD_BG_COLOR
+end
+
+local function o_decoration_alpha(base_alpha, key)
+    if key == "bg" then return base_alpha * BG_ALPHA_BASE end
+    return base_alpha
 end
 
 function O:_sync_decorations()
@@ -1846,10 +1942,12 @@ function O:_sync_decorations()
     for i = 1, MAX_SLOTS+1 do
         local slot = i <= MAX_SLOTS and self._slot_prims[i] or self._coordinated_slide_extra
         if slot and mount_panel_alive(slot.text) then
-            local ok, alpha, visible = pcall(function()
+            local ok, raw_alpha, visible = pcall(function()
                 return slot.text:alpha(), slot.text:visible() and slot.text:text() ~= ""
             end)
-            if ok then
+            if ok and mount_is_finite(raw_alpha) then
+                local alpha = raw_alpha
+                if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
                 -- Keep the completion cyan, but give ordinary progress its own
                 -- secondary ink. Diesel color and alpha share one channel.
                 local completion = i <= MAX_SLOTS and self._slot_completion[i]
@@ -1867,10 +1965,10 @@ function O:_sync_decorations()
                     end
                 end
                 for _, key in ipairs({"bg", "marker"}) do
-                    local x,y,w,h = o_decoration_shape(g,slot,key)
+                    local x,y,w,h = o_decoration_shape(g,slot,key,i)
                     if x == nil then return end
                     local color = o_decoration_color(key)
-                    local a = alpha * (key == "bg" and 0.72 or 1)
+                    local a = o_decoration_alpha(alpha, key)
                     if not mount_panel_alive(slot[key]) then
                         local status, p = mount_safe_call(self._root_panel,"rect",{
                             name="objective_"..i.."_"..key,x=x,y=y,w=w,h=h,
@@ -1879,10 +1977,22 @@ function O:_sync_decorations()
                     end
                     local p = slot[key]
                     if mount_panel_alive(p) then
-                        mount_safe_call(p,"set_shape",x,y,w,h)
-                        mount_safe_call(p,"set_color",color)
-                        mount_safe_call(p,"set_alpha",a)
-                        mount_safe_call(p,"set_visible",visible)
+                        local ok_s, sx, sy, sw, sh = o_read_prim_shape(p)
+                        if not ok_s or not o_shape_matches(sx,sy,sw,sh,x,y,w,h,0.1) then
+                            mount_safe_call(p,"set_shape",x,y,w,h)
+                        end
+                        local ok_c, cur_c = pcall(function() return p:color() end)
+                        if not ok_c or not o_color_matches_ref(cur_c, color) then
+                            mount_safe_call(p,"set_color",color)
+                        end
+                        local ok_a, cur_a = pcall(function() return p:alpha() end)
+                        if not ok_a or not mount_is_finite(cur_a) or math.abs(cur_a - a) > 0.001 then
+                            mount_safe_call(p,"set_alpha",a)
+                        end
+                        local ok_v, cur_v = pcall(function() return p:visible() end)
+                        if not ok_v or cur_v ~= visible then
+                            mount_safe_call(p,"set_visible",visible)
+                        end
                     end
                 end
             end
@@ -1892,19 +2002,24 @@ end
 
 local DECORATION_KEYS = {"bg", "marker"}
 local function verify_slot_decoration(self, g, slot, i)
+    if not mount_panel_alive(slot.text) then return false end
     local visible = slot.text:visible() and slot.text:text() ~= ""
-    local a = slot.text:alpha()
+    local raw_alpha = slot.text:alpha()
+    if not mount_is_finite(raw_alpha) then return false end
+    local a = raw_alpha
+    if a < 0 then a = 0 elseif a > 1 then a = 1 end
     local completion = i <= MAX_SLOTS and self._slot_completion[i]
     local active = completion and completion.active
+    if not mount_panel_alive(slot.amount) then return false end
     if not o_color_matches_ref(slot.text:color(), active and HUD_ACCENT_COLOR or HUD_DEFAULT_COLOR) then return false end
     if not o_color_matches_ref(slot.amount:color(), active and HUD_ACCENT_COLOR or HUD_AMOUNT_COLOR) then return false end
     for _, key in ipairs(DECORATION_KEYS) do
         local p = slot[key]
         if not mount_panel_alive(p) or p:visible() ~= visible then return false end
-        local x,y,w,h = o_decoration_shape(g,slot,key)
+        local x,y,w,h = o_decoration_shape(g,slot,key,i)
         if x == nil then return false end
         if not o_shape_matches(p:x(),p:y(),p:w(),p:h(),x,y,w,h,0.5) then return false end
-        if math.abs(p:alpha()-a*(key == "bg" and 0.72 or 1)) > 0.01 then return false end
+        if math.abs(p:alpha() - o_decoration_alpha(a, key)) > 0.01 then return false end
         if not o_color_matches_ref(p:color(),o_decoration_color(key)) then return false end
     end
     return true
@@ -1913,8 +2028,10 @@ end
 function O:_verify_decorations()
     local g = self._layout_cache
     if not g or not mount_panel_alive(self._content_panel) then return false end
+    local content_x = ROW_PREFIX_REF * g.e
+    local content_w = g.root_w - content_x
     local ok,x,y,w,h = o_read_prim_shape(self._content_panel)
-    if not ok or not o_shape_matches(x,y,w,h,28*g.e,0,g.root_w-42*g.e,g.root_h,0.5) then return false end
+    if not ok or not o_shape_matches(x,y,w,h,content_x,0,content_w,g.root_h,0.5) then return false end
     for i = 1, MAX_SLOTS+1 do
         local slot = i <= MAX_SLOTS and self._slot_prims[i] or self._coordinated_slide_extra
         if slot then
@@ -1951,12 +2068,12 @@ function O:_ensure_slot_prims()
                 name = "objective_" .. i .. "_text",
                 text = "",
                 font = font,
-                font_size = layout.font_size,
-                color = Color(1, 1, 1, 1),
+                font_size = layout.title_font_size,
+                color = HUD_DEFAULT_COLOR,
                 x = 0,
                 y = y,
                 w = text_w,
-                h = layout.row_h,
+                h = layout.content_h,
                 align = "left",
                 vertical = "center",
                 wrap = false,
@@ -1977,12 +2094,12 @@ function O:_ensure_slot_prims()
                 text = "",
                 font = font,
                 font_size = layout.amount_font_size,
-                color = Color(1, 1, 1, 1),
+                color = HUD_AMOUNT_COLOR,
                 x = amount_x,
                 y = y,
                 w = amount_w,
-                h = layout.row_h,
-                align = "left",
+                h = layout.content_h,
+                align = "center",
                 vertical = "center",
                 wrap = false,
                 word_wrap = false,
@@ -2032,8 +2149,8 @@ function O:_sync_primitives()
         end
 
         if slot.text and mount_panel_alive(slot.text) then
-            local text_w = layout.text_w
-            local row_h = layout.row_h
+            local has_amount = amount_str ~= nil
+            local text_w = o_text_width(layout, has_amount)
 
             local fit = self._slot_fit_cache[i]
             local need_fit = not fit
@@ -2042,7 +2159,7 @@ function O:_sync_primitives()
                 or fit.prim ~= slot.text
 
             if need_fit then
-                local display, mw, mh = self:_compute_fitted_display(slot.text, text_str, text_w, row_h)
+                local display, mw, mh = self:_compute_fitted_display(slot.text, text_str, text_w, layout.content_h)
                 local ok_read, actual = pcall(function() return slot.text:text() end)
                 if ok_read and actual == display then
                     self._slot_fit_cache[i] = {
@@ -2129,8 +2246,8 @@ function O:_sync_primitives()
                 end
             end
             local ok_c, cc = pcall(function() return slot.amount:color() end)
-            if not ok_c or not o_color_matches_ref(cc, HUD_DEFAULT_COLOR) then
-                mount_safe_call(slot.amount, "set_color", HUD_DEFAULT_COLOR)
+            if not ok_c or not o_color_matches_ref(cc, HUD_AMOUNT_COLOR) then
+                mount_safe_call(slot.amount, "set_color", HUD_AMOUNT_COLOR)
             end
             local expected_ax = o_amount_x_after_text(slot.text, layout)
             o_apply_amount_x(slot.amount, expected_ax)
@@ -2186,7 +2303,12 @@ function O:_update_layout()
         self._layout_cache.root_w ~= new_layout.root_w or
         self._layout_cache.root_h ~= new_layout.root_h or
         self._layout_cache.font_size ~= new_layout.font_size or
+        self._layout_cache.title_font_size ~= new_layout.title_font_size or
+        self._layout_cache.amount_font_size ~= new_layout.amount_font_size or
+        self._layout_cache.row_h ~= new_layout.row_h or
+        self._layout_cache.content_h ~= new_layout.content_h or
         self._layout_cache.text_w ~= new_layout.text_w or
+        self._layout_cache.text_w_amount ~= new_layout.text_w_amount or
         self._layout_cache.amount_w ~= new_layout.amount_w
 
     local primitives_match = true
@@ -2205,16 +2327,17 @@ function O:_update_layout()
                         -- Skip geometry checks for coordinated slide slots (they are moving)
                     else
                         local y = (i - 1) * new_layout.row_h
-                        local text_w = new_layout.text_w
+                        local has_amount = o_slot_has_amount(slot)
+                        local text_w = o_text_width(new_layout, has_amount)
                         local amount_w = new_layout.amount_w
                         if slot.text and mount_panel_alive(slot.text) then
                             local ok, sx, sy, sw, sh = o_read_prim_shape(slot.text)
-                            if not ok or not o_shape_matches(sx, sy, sw, sh, 0, y, text_w, new_layout.row_h, tol) then
+                            if not ok or not o_shape_matches(sx, sy, sw, sh, 0, y, text_w, new_layout.content_h, tol) then
                                 primitives_match = false
                                 break
                             end
                             local ok_fs, fs = o_read_prim_font_size(slot.text)
-                            if not ok_fs or math.abs(fs - new_layout.font_size) > 0.5 then
+                            if not ok_fs or math.abs(fs - new_layout.title_font_size) > 0.5 then
                                 primitives_match = false
                                 break
                             end
@@ -2222,7 +2345,7 @@ function O:_update_layout()
                         if slot.amount and mount_panel_alive(slot.amount) then
                             local expected_amount_x = o_amount_x_after_text(slot.text, new_layout)
                             local ok, sx, sy, sw, sh = o_read_prim_shape(slot.amount)
-                            if not ok or not o_shape_matches(sx, sy, sw, sh, expected_amount_x, y, amount_w, new_layout.row_h, tol) then
+                            if not ok or not o_shape_matches(sx, sy, sw, sh, expected_amount_x, y, amount_w, new_layout.content_h, tol) then
                                 primitives_match = false
                                 break
                             end
@@ -2252,12 +2375,19 @@ function O:_update_layout()
         for i = 1, MAX_SLOTS+1 do
             local slot = i <= MAX_SLOTS and self._slot_prims[i] or self._coordinated_slide_extra
             if slot then
+                local has_amount
+                if i <= MAX_SLOTS then
+                    has_amount = o_slot_has_amount(slot)
+                else
+                    has_amount = pending_successor_has_amount(self)
+                end
+                local slot_text_w = o_text_width(new_layout, has_amount)
                 local tp = slot.text
                 if mount_panel_alive(tp) then
                     local ok, _, y = o_read_prim_shape(tp)
                     if ok then
-                        mount_safe_call(tp,"set_shape",0,y,new_layout.text_w,new_layout.row_h)
-                        mount_safe_call(tp,"set_font_size",new_layout.font_size)
+                        mount_safe_call(tp,"set_shape",0,y,slot_text_w,new_layout.content_h)
+                        mount_safe_call(tp,"set_font_size",new_layout.title_font_size)
                     end
                 end
                 local ap = slot.amount
@@ -2265,7 +2395,7 @@ function O:_update_layout()
                     local ok, _, y = o_read_prim_shape(ap)
                     if ok then
                         local ax = o_amount_x_after_text(tp, new_layout)
-                        mount_safe_call(ap,"set_shape",ax,y,new_layout.amount_w,new_layout.row_h)
+                        mount_safe_call(ap,"set_shape",ax,y,new_layout.amount_w,new_layout.content_h)
                         mount_safe_call(ap,"set_font_size",new_layout.amount_font_size)
                     end
                 end
@@ -2281,15 +2411,16 @@ function O:_update_layout()
                 -- Coordinated slide slots are animating; skip their layout mutation here
             else
                 local y = (i - 1) * new_layout.row_h
-                local text_w = new_layout.text_w
+                local has_amount = o_slot_has_amount(slot)
+                local text_w = o_text_width(new_layout, has_amount)
                 local amount_w = new_layout.amount_w
                 if slot.text and mount_panel_alive(slot.text) then
-                    mount_safe_call(slot.text, "set_shape", 0, y, text_w, new_layout.row_h)
-                    mount_safe_call(slot.text, "set_font_size", new_layout.font_size)
+                    mount_safe_call(slot.text, "set_shape", 0, y, text_w, new_layout.content_h)
+                    mount_safe_call(slot.text, "set_font_size", new_layout.title_font_size)
                 end
                 if slot.amount and mount_panel_alive(slot.amount) then
                     local amt_x = o_amount_x_after_text(slot.text, new_layout)
-                    mount_safe_call(slot.amount, "set_shape", amt_x, y, amount_w, new_layout.row_h)
+                    mount_safe_call(slot.amount, "set_shape", amt_x, y, amount_w, new_layout.content_h)
                     mount_safe_call(slot.amount, "set_font_size", new_layout.amount_font_size)
                 end
             end
@@ -2312,7 +2443,7 @@ local function verify_objective_render(self)
     if not self._layout_cache then return false end
     if not self._root_panel or not mount_panel_alive(self._root_panel) then return false end
     local geom = self._layout_cache
-    if geom.root_w <= 0 or geom.root_h <= 0 or geom.font_size <= 0 then return false end
+    if geom.root_w <= 0 or geom.root_h <= 0 or geom.title_font_size <= 0 then return false end
     if not self:_verify_decorations() then return false end
 
     local _vis_limit = kyohud.settings and kyohud.settings.objectives_visible_limit
@@ -2383,10 +2514,11 @@ local function verify_objective_render(self)
             if v ~= true then return false end
             local ok_fs, fs = pcall(read_slot_property, slot, "text", "font_size")
             if not ok_fs or not (mount_is_finite(fs) and fs > 0) then return false end
-            if math.abs(fs - geom.font_size) > 0.5 then return false end
+            if math.abs(fs - geom.title_font_size) > 0.5 then return false end
             local ok_c, c = pcall(read_slot_property, slot, "text", "color")
             if not ok_c or not o_color_matches_ref(c, expected_color) then return false end
-            local text_w = geom.text_w
+            local expected_amount = completion.amount_text or ""
+            local text_w = o_text_width(geom, expected_amount ~= "")
             local expected_text_y = completion.title_y_base
             if is_coordinated and not p1 then
                 expected_text_y = completion.title_y_base + geom.row_h * eased_exit
@@ -2398,11 +2530,11 @@ local function verify_objective_render(self)
             if math.abs(ty - expected_text_y) > tol then return false end
             if math.abs(tx) > tol then return false end
             if math.abs(tw - text_w) > tol then return false end
-            if math.abs(th - geom.row_h) > tol then return false end
+            if math.abs(th - geom.content_h) > tol then return false end
             local mok, mw, mh = o_measure_text_rect(slot.text)
             if not mok then return false end
             if mw > text_w + 1.0 then return false end
-            if mh > geom.row_h + 1.0 then return false end
+            if mh > geom.content_h + 1.0 then return false end
             local expected_t_alpha = 1.0
             if is_coordinated and not p1 then
                 expected_t_alpha = 1.0 - (1.0 - COMPLETION_HISTORY_ALPHA) * eased_exit
@@ -2439,11 +2571,11 @@ local function verify_objective_render(self)
             local expected_ax = o_amount_x_after_text(slot.text, geom)
             if math.abs(ax - expected_ax) > tol then return false end
             if math.abs(aw - amount_w) > tol then return false end
-            if math.abs(ah - geom.row_h) > tol then return false end
+            if math.abs(ah - geom.content_h) > tol then return false end
             local amok, amw, amh = o_measure_text_rect(slot.amount)
             if not amok then return false end
             if amw > amount_w + 1.0 then return false end
-            if amh > geom.row_h + 1.0 then return false end
+            if amh > geom.content_h + 1.0 then return false end
             local expected_a_alpha = COMPLETION_AMOUNT_DIM
             if is_coordinated and not p1 then
                 expected_a_alpha = COMPLETION_AMOUNT_DIM * (1.0 - (1.0 - COMPLETION_HISTORY_ALPHA) * eased_exit)
@@ -2487,21 +2619,21 @@ local function verify_objective_render(self)
                     if not ok_ey or not mount_is_finite(ey) then return false end
                     local expected_extra_y = -geom.row_h + (0 - (-geom.row_h)) * eased_exit
                     if math.abs(ey - expected_extra_y) > 0.5 then return false end
-                    local text_w = geom.text_w
+                    local expected_amt = completion.successor_pending_entry and mount_format_amount(completion.successor_pending_entry) or ""
+                    local should_show = expected_amt ~= ""
+                    local text_w = o_text_width(geom, should_show)
                     local eok, ex, ey, ew, eh = o_read_prim_shape(extra.text)
                     if not eok then return false end
                     if math.abs(ex) > tol then return false end
                     if math.abs(ew - text_w) > tol then return false end
-                    if math.abs(eh - geom.row_h) > tol then return false end
+                    if math.abs(eh - geom.content_h) > tol then return false end
                     local emok, emw, emh = o_measure_text_rect(extra.text)
                     if not emok then return false end
                     if emw > text_w + 1.0 then return false end
-                    if emh > geom.row_h + 1.0 then return false end
+                    if emh > geom.content_h + 1.0 then return false end
                     if not extra.amount or not mount_panel_alive(extra.amount) then return false end
                     local ok_eav, eav = pcall(read_slot_property, extra, "amount", "visible")
                     if not ok_eav or type(eav) ~= "boolean" then return false end
-                    local expected_amt = completion.successor_pending_entry and mount_format_amount(completion.successor_pending_entry) or ""
-                    local should_show = expected_amt ~= ""
                     if eav ~= should_show then return false end
                     local ok_eat, eat = pcall(read_slot_property, extra, "amount", "text")
                     if not ok_eat or type(eat) ~= "string" then return false end
@@ -2521,7 +2653,7 @@ local function verify_objective_render(self)
                     if math.abs(eax - expected_eax) > tol then return false end
                     if math.abs(eay - ey) > tol then return false end
                     if math.abs(eaw - amount_w) > tol then return false end
-                    if math.abs(eah - geom.row_h) > tol then return false end
+                    if math.abs(eah - geom.content_h) > tol then return false end
                 end
             end
             if completion.displayed_snapshot and next(completion.displayed_snapshot) then
@@ -2535,8 +2667,17 @@ local function verify_objective_render(self)
                         if not hist_slot.amount or not mount_panel_alive(hist_slot.amount) then return false end
                         local snap_entry = snapshot[si]
                         local is_hist = hist_snap[si] == true
+                        local snap_amt = ""
+                        if not is_hist and snap_entry.amount then
+                            if snap_entry.countdown then
+                                snap_amt = math.floor(snap_entry.amount - (snap_entry.current_amount or 0)) .. "/" .. math.floor(snap_entry.amount)
+                            else
+                                snap_amt = math.floor(snap_entry.current_amount or 0) .. "/" .. math.floor(snap_entry.amount)
+                            end
+                        end
+                        local snap_amt_show = snap_amt ~= ""
                         local snap_source = snap_entry.text or ""
-                        local snap_text_w = geom.text_w
+                        local snap_text_w = o_text_width(geom, snap_amt_show)
                         local snap_row_h = geom.row_h
                         local snap_display = snap_source
                         local snap_fit = self._slot_fit_cache[si]
@@ -2563,11 +2704,11 @@ local function verify_objective_render(self)
                         if math.abs(hx) > tol then return false end
                         if math.abs(hy - expected_y) > 0.5 then return false end
                         if math.abs(hw - snap_text_w) > tol then return false end
-                        if math.abs(hh - geom.row_h) > tol then return false end
+                        if math.abs(hh - geom.content_h) > tol then return false end
                         local hmok, hmw, hmh = o_measure_text_rect(hist_slot.text)
                         if not hmok then return false end
                         if hmw > snap_text_w + 1.0 then return false end
-                        if hmh > geom.row_h + 1.0 then return false end
+                        if hmh > geom.content_h + 1.0 then return false end
                         local ok_hc, hc = pcall(read_slot_property, hist_slot, "text", "color")
                         if not ok_hc or not o_color_matches_ref(hc, HUD_DEFAULT_COLOR) then return false end
                         local expected_ha = COMPLETION_HISTORY_ALPHA
@@ -2577,18 +2718,9 @@ local function verify_objective_render(self)
                         local ok_ha, ha = pcall(read_slot_property, hist_slot, "text", "alpha")
                         if not ok_ha or not mount_is_finite(ha) then return false end
                         if math.abs(ha - expected_ha) > 0.05 then return false end
-                        local snap_amt = ""
-                        if not is_hist and snap_entry.amount then
-                            if snap_entry.countdown then
-                                snap_amt = math.floor(snap_entry.amount - (snap_entry.current_amount or 0)) .. "/" .. math.floor(snap_entry.amount)
-                            else
-                                snap_amt = math.floor(snap_entry.current_amount or 0) .. "/" .. math.floor(snap_entry.amount)
-                            end
-                        end
                         local ok_hat, hat = pcall(read_slot_property, hist_slot, "amount", "text")
                         if not ok_hat or type(hat) ~= "string" then return false end
                         if hat ~= snap_amt then return false end
-                        local snap_amt_show = snap_amt ~= ""
                         local ok_hav, hav = pcall(read_slot_property, hist_slot, "amount", "visible")
                         if not ok_hav or type(hav) ~= "boolean" then return false end
                         if hav ~= snap_amt_show then return false end
@@ -2602,11 +2734,11 @@ local function verify_objective_render(self)
                         if math.abs(hax - expected_hax) > tol then return false end
                         if math.abs(hay - expected_y) > 0.5 then return false end
                         if math.abs(haw - snap_amount_w) > tol then return false end
-                        if math.abs(hah - geom.row_h) > tol then return false end
+                        if math.abs(hah - geom.content_h) > tol then return false end
                         local hamok, hamw, hamh = o_measure_text_rect(hist_slot.amount)
                         if not hamok then return false end
                         if hamw > snap_amount_w + 1.0 then return false end
-                        if hamh > geom.row_h + 1.0 then return false end
+                        if hamh > geom.content_h + 1.0 then return false end
                         local ok_haa, haa = pcall(read_slot_property, hist_slot, "amount", "alpha")
                         if not ok_haa or not mount_is_finite(haa) then return false end
                         local expected_a_ha = COMPLETION_HISTORY_ALPHA
@@ -2624,8 +2756,9 @@ local function verify_objective_render(self)
             local eased = o_smoothstep(progress)
             local expected_alpha = eased
             local expected_y_offset = COMPLETION_RISE * (1.0 - eased)
+            local expected_amount = completion.successor_amount or ""
             local expected_display = completion.successor_display or completion.successor_text or ""
-            local text_w = geom.text_w
+            local text_w = o_text_width(geom, expected_amount ~= "")
             local ok_t, t = pcall(read_slot_property, slot, "text", "text")
             if not ok_t or type(t) ~= "string" then return false end
             if t ~= expected_display then return false end
@@ -2641,25 +2774,24 @@ local function verify_objective_render(self)
             if math.abs(ty - expected_text_y) > tol then return false end
             if math.abs(tx) > tol then return false end
             if math.abs(tw - text_w) > tol then return false end
-            if math.abs(th - geom.row_h) > tol then return false end
+            if math.abs(th - geom.content_h) > tol then return false end
             local fit = self._slot_fit_cache[i]
             if fit and fit.source == (completion.successor_text or "") and fit.sig == fit_sig then
                 local ok_w, w = pcall(read_slot_property, slot, "text", "w")
                 local ok_h, h = pcall(read_slot_property, slot, "text", "h")
                 if ok_w and ok_h and mount_is_finite(w) and mount_is_finite(h) then
                     if w > text_w + 1.0 then return false end
-                    if h > geom.row_h + 1.0 then return false end
+                    if h > geom.content_h + 1.0 then return false end
                 end
             end
             local mok, mw, mh = o_measure_text_rect(slot.text)
             if not mok then return false end
             if mw > text_w + 1.0 then return false end
-            if mh > geom.row_h + 1.0 then return false end
+            if mh > geom.content_h + 1.0 then return false end
             local ok_ta, ta = pcall(read_slot_property, slot, "text", "alpha")
             if not ok_ta or not mount_is_finite(ta) then return false end
             if math.abs(ta - expected_alpha) > 0.05 then return false end
 
-            local expected_amount = completion.successor_amount or ""
             local ok_at, at = pcall(read_slot_property, slot, "amount", "text")
             if not ok_at or type(at) ~= "string" then return false end
             if at ~= expected_amount then return false end
@@ -2678,11 +2810,11 @@ local function verify_objective_render(self)
             local expected_ax = o_amount_x_after_text(slot.text, geom)
             if math.abs(ax - expected_ax) > tol then return false end
             if math.abs(aw - amount_w) > tol then return false end
-            if math.abs(ah - geom.row_h) > tol then return false end
+            if math.abs(ah - geom.content_h) > tol then return false end
             local amok, amw, amh = o_measure_text_rect(slot.amount)
             if not amok then return false end
             if amw > amount_w + 1.0 then return false end
-            if amh > geom.row_h + 1.0 then return false end
+            if amh > geom.content_h + 1.0 then return false end
             local ok_aa, aa = pcall(read_slot_property, slot, "amount", "alpha")
             if not ok_aa or not mount_is_finite(aa) then return false end
             if math.abs(aa - expected_alpha) > 0.05 then return false end
@@ -2729,22 +2861,22 @@ local function verify_objective_render(self)
                 if not ok_fs or not (mount_is_finite(fs) and fs > 0) then return false end
                 if math.abs(fs - geom.font_size) > 0.5 then return false end
                 local text_y = (i - 1) * geom.row_h
-                local text_w = geom.text_w
+                local text_w = o_text_width(geom, expected_amount ~= "")
                 local tok, tx, ty, tw, th = o_read_prim_shape(slot.text)
                 if not tok then return false end
-                if not o_shape_matches(tx, ty, tw, th, 0, text_y, text_w, geom.row_h, tol) then return false end
+                if not o_shape_matches(tx, ty, tw, th, 0, text_y, text_w, geom.content_h, tol) then return false end
                 if fit and fit.source == source_text and fit.sig == fit_sig then
                     local ok_w, w = pcall(read_slot_property, slot, "text", "w")
                     local ok_h, h = pcall(read_slot_property, slot, "text", "h")
                     if ok_w and ok_h and mount_is_finite(w) and mount_is_finite(h) then
                         if w > text_w + 1.0 then return false end
-                        if h > geom.row_h + 1.0 then return false end
+                        if h > geom.content_h + 1.0 then return false end
                     end
                 end
                 local mok, mw, mh = o_measure_text_rect(slot.text)
                 if not mok then return false end
                 if mw > text_w + 1.0 then return false end
-                if mh > geom.row_h + 1.0 then return false end
+                if mh > geom.content_h + 1.0 then return false end
                 local expected_alpha = is_history and COMPLETION_HISTORY_ALPHA or 1.0
                 local ok_ta, ta = pcall(read_slot_property, slot, "text", "alpha")
                 if not ok_ta or not mount_is_finite(ta) then return false end
@@ -2767,11 +2899,11 @@ local function verify_objective_render(self)
                 local expected_ax = o_amount_x_after_text(slot.text, geom)
                 local aok, ax, ay, aw, ah = o_read_prim_shape(slot.amount)
                 if not aok then return false end
-                if not o_shape_matches(ax, ay, aw, ah, expected_ax, amount_y, amount_w, geom.row_h, tol) then return false end
+                if not o_shape_matches(ax, ay, aw, ah, expected_ax, amount_y, amount_w, geom.content_h, tol) then return false end
                 local amok, amw, amh = o_measure_text_rect(slot.amount)
                 if not amok then return false end
                 if amw > amount_w + 1.0 then return false end
-                if amh > geom.row_h + 1.0 then return false end
+                if amh > geom.content_h + 1.0 then return false end
             end
             end
         end

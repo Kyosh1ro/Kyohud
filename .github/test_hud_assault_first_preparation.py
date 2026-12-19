@@ -629,17 +629,36 @@ class FirstPreparationNoTextPanelTests(unittest.TestCase):
             _acquired = A._native_acquired
             _root_vis = A._root_panel:visible()
             _targets = A:_resolve_native_targets()
+            _req_count = A._native_requests and #A._native_requests or -1
+            _req_bad = false
+            if A._native_requests then
+                for _, r in ipairs(A._native_requests) do
+                    if r.property ~= "visible" or r.value ~= false then _req_bad = true end
+                end
+            end
         ''')
 
         g = lua.globals()
         self.assertFalse(bool(g._presenting),
-            "unknown inactive must not be presenting")
-        self.assertIsNone(g._targets,
-            "RED: unknown inactive with missing ticker => targets nil")
-        self.assertFalse(bool(g._acquired),
-            "RED: unknown inactive => acquisition refused")
+            "unknown inactive must not be presenting the assault banner")
+        self.assertIsNotNone(g._targets,
+            "idle quiet-play path qualifies only the seven hostage leaves")
+        self.assertTrue(bool(g._targets.idle),
+            "unknown inactive with no banner must resolve an idle target")
+        self.assertEqual(len(g._targets.bg_leaves), 0,
+            "idle targets must not include assault frame leaves")
+        self.assertIsNone(g._targets.text_panel,
+            "idle targets must not include the absent banner ticker")
+        self.assertIsNone(g._targets.assault_icon,
+            "idle targets must not include the assault icon")
+        self.assertTrue(bool(g._acquired),
+            "idle quiet-play acquires only the seven hostage leaves")
+        self.assertEqual(int(g._req_count), 7,
+            "idle lease must contain exactly seven visible requests")
+        self.assertFalse(bool(g._req_bad),
+            "idle lease must only hide the seven stock hostage leaves")
         self.assertFalse(bool(g._root_vis),
-            "RED: unknown inactive => root hidden")
+            "idle quiet-play must not show the owned assault banner")
 
 
 if __name__ == "__main__":

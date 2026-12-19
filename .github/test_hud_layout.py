@@ -34,6 +34,26 @@ def _make_lua():
 
 
 class HudLayoutInitTests(unittest.TestCase):
+    def test_r7_top_corners(self):
+        layout = self.lua.globals().kyohud.hud.layout
+        for width, height in ((1280, 720), (1920, 1080), (2560, 1080)):
+            for scale in (.95, 1, 1.05):
+                left = layout.mission_objectives(width, height, scale, True, True, False)
+                right = layout.assault_alerts(width, height, scale)
+                e = left.e
+                self.assertAlmostEqual(left.mission_h, 43 * e)
+                self.assertAlmostEqual(left.objectives_y, left.y + left.mission_h + 4 * e)
+                self.assertAlmostEqual(left.objectives_h, 3 * left.row_h)
+                self.assertAlmostEqual(left.content_h, 33 * e)
+                self.assertLess(left.x + left.w, right.root_x)
+                self.assertAlmostEqual(left.x, width - right.root_x - right.root_w)
+                self.assertAlmostEqual(right.root_w, 383 * e)
+                self.assertAlmostEqual(right.ticker.w, right.root_w)
+                self.assertAlmostEqual(right.counter_h, 34 * e)
+                self.assertAlmostEqual(right.icon_size, 24 * e)
+                self.assertAlmostEqual(right.counter_y + right.counter_h, right.root_h)
+                self.assertAlmostEqual(layout.assault_alerts(width, height, scale, 'casing').root_h, 40 * e)
+
     def setUp(self):
         self.assertTrue(LAYOUT_PATH.is_file(), f"lua/hud/layout.lua must exist at {LAYOUT_PATH}")
         self.lua = _make_lua()

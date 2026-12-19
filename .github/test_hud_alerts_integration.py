@@ -338,7 +338,7 @@ class RenderContractTests(unittest.TestCase):
             local pnr_timer = AL._root_panel and AL._root_panel:child("pnr_timer")
             _timer_text = pnr_timer and pnr_timer:text() or nil
             local pnr_status = AL._root_panel and AL._root_panel:child("pnr_status")
-            _status_text = pnr_status and pnr_status:text() or nil
+            _status_present = pnr_status ~= nil
 
             _nv_count = 0
             for _, e in ipairs(nv._entries) do
@@ -355,11 +355,8 @@ class RenderContractTests(unittest.TestCase):
             "RED: callback ON must mount alerts")
         self.assertEqual(g._timer_text, "01:05",
             "RED: pnr_timer text for 65.9s must be '01:05', got " + repr(g._timer_text))
-        status = g._status_text
-        self.assertTrue(isinstance(status, str) and len(status) > 0,
-            "RED: pnr_status text must be nonempty, got " + repr(status))
-        self.assertTrue(status.upper().find("OUTSIDE") >= 0 if status else False,
-            "RED: pnr_status when is_inside=false must contain OUTSIDE, got " + repr(status))
+        self.assertFalse(bool(g._status_present),
+            "R7: PNR must not expose inside/outside status text")
         self.assertEqual(int(g._nv_count), 8,
             "RED: exactly 8 NV entries for alerts (standard PNR leaves)")
         self.assertEqual(g._sentinel_on, 17,
@@ -608,9 +605,10 @@ class HUDSubgraphTests(unittest.TestCase):
                 "RED: pnr_timer must be '01:05', got " .. tostring(pnr_timer and pnr_timer:text()))
 
             local pnr_status = AL._root_panel:child("pnr_status")
-            local st = pnr_status and pnr_status:text() or ""
-            assert(st:upper():find("OUTSIDE") ~= nil,
-                "RED: pnr_status must contain OUTSIDE, got " .. tostring(st))
+            assert(pnr_status == nil,
+                "R7: PNR must not create inside/outside status text")
+            assert(type(AL._root_panel:child("pnr_title")) == "table",
+                "R7: PNR title must exist")
 
             local nv8 = 0
             for _, e in ipairs(nv._entries or {}) do

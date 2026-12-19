@@ -1,21 +1,25 @@
 """Engine contract: callable TABLE Idstring ACCEPTED, float32 readback tolerance.
 
-Idstring installed as setmetatable({}, {__call=...}) must type=="table" and
-be accepted by the guard (desired GREEN). Production rejects type(table)
-so these tests document the regression. DB.has must be probed
-(db_calls>0) and icons must certify. No newproxy, no userdata fabrication.
+R7 V3: Assault still owns bitmap icons and must probe DB.has through an
+Idstring callable table. Alerts casing/PNR no longer create owned bitmaps:
+their certified replacements must not probe DB.has or expose icon fields.
+Casing tiny-width getter tolerance and dual-channel alpha contracts remain.
 """
 import unittest
 
 from test_hud_presentation_recovery import runtime as _rt
+from test_hud_assault_render import _lua_with_assault_state
+from test_hud_alerts_casing import _lua_with_assault_and_alerts_casing_slice
 
 
 class CallableTableIdstringAcceptedTests(unittest.TestCase):
-    """callable TABLE Idstring ACCEPTED across assault, casing, pnr."""
+    """callable TABLE Idstring accepted for Assault; alerts own no bitmap."""
 
     def test_callable_table_idstring_accepted_all_modes(self):
         before = r'''
             _db_calls = 0
+            -- Isolate alert modes from Assault's own bitmap probes.
+            kyohud.settings.enable_assault = (presentation_mode == "assault")
             if Idstring == nil then Idstring = function(path) return path end end
             local _saved_Idstring = Idstring
             Idstring = setmetatable({}, {
@@ -28,26 +32,33 @@ class CallableTableIdstringAcceptedTests(unittest.TestCase):
                 return true
             end}
         '''
-        icons = {"assault": "_glyph_prim", "casing": "_casing_icon", "pnr": "_pnr_icon"}
         for mode in ("assault", "casing", "pnr"):
             with self.subTest(mode=mode):
                 lua = _rt(mode, before)
-                lua.globals().icon_field = icons[mode]
                 lua.execute(r'''
-                    assert(_db_calls > 0, "DB.has must be probed, got 0")
-                    local icon = subject[icon_field]
-                    assert(icon ~= nil, icon_field .. " must exist")
                     assert(subject:_verify_render(),
                         "callable table Idstring: _verify_render must be true (desired GREEN)")
                     local saved_root = subject[root_field]
-                    local saved_icon = icon
                     local pid = _panel_id
+                    if presentation_mode == "assault" then
+                        assert(_db_calls > 0,
+                            "Assault bitmap textures must probe DB.has, got 0")
+                        assert(subject._hostages_icon ~= nil
+                            and subject._converted_icon ~= nil,
+                            "Assault R7 V3 bitmap counter icons must exist")
+                        assert(subject._glyph_prim == nil,
+                            "Assault R7 V3 must not own a police badge glyph")
+                    else
+                        assert(_db_calls == 0,
+                            "R7 V3 alerts use no owned bitmap textures, got DB.has probes="
+                            .. tostring(_db_calls))
+                        assert(subject._casing_icon == nil and subject._pnr_icon == nil,
+                            "R7 V3 alerts must not create owned bitmap icons")
+                    end
                     kyohud.hud.runtime:update(managers.hud, 1.6, 0.05)
                     kyohud.hud.runtime:update(managers.hud, 2.2, 0.05)
                     assert(subject[root_field] == saved_root,
                         "root identity preserved across updates")
-                    assert(subject[icon_field] == saved_icon,
-                        "icon identity preserved across updates")
                     assert(_panel_id == pid, "no allocations across updates")
                     assert(subject:_verify_render(),
                         "still verified after ordinary updates")
@@ -130,12 +141,14 @@ class DoubleAlphaApplicationContractTests(unittest.TestCase):
     """Dual-channel alpha: tint*primitive product, independent setters."""
 
     def test_casing_pnr_double_alpha_contract(self):
-        """Certify effective alpha and recover through ordinary updates.
+        """R7 V3: certify effective alpha DARK_A and recover through ordinary updates.
 
-        Fixture now exposes defect: tint_alpha from opts.color.a (not opts.alpha),
-        set_color preserves c.a as _tint_alpha. Production ignores these inputs.
+        Fixture exposes defect: tint_alpha from opts.color.a (not opts.alpha),
+        set_color preserves c.a as _tint_alpha. Production must set opaque tint
+        then local alpha so effective color().a equals local alpha DARK_A.
         """
-        for mode, desired_effective_a in [("casing", 0.8), ("pnr", 0.75)]:
+        desired = 0xED / 255
+        for mode, desired_effective_a in [("casing", desired), ("pnr", desired)]:
             with self.subTest(mode=mode, desired=desired_effective_a):
                 before = r'''
                     _dual_color_calls = 0
@@ -146,7 +159,7 @@ class DoubleAlphaApplicationContractTests(unittest.TestCase):
                         local original_rect = p.rect
                         function p:rect(opts)
                             local ch = original_rect(self, opts)
-                            if opts and (opts.name == "kyohud_casing_bg" or opts.name == "pnr_status_bg") then
+                            if opts and (opts.name == "kyohud_casing_bg" or opts.name == "pnr_time_bg") then
                                 local tint_r = 1
                                 local tint_g = 1
                                 local tint_b = 1
@@ -191,7 +204,7 @@ class DoubleAlphaApplicationContractTests(unittest.TestCase):
                 lua = _rt(mode, before)
                 lua.globals().desired_effective = desired_effective_a
                 lua.execute(r'''
-                    local bg_field = presentation_mode == "casing" and "_casing_bg" or "_pnr_status_bg"
+                    local bg_field = presentation_mode == "casing" and "_casing_bg" or "_pnr_time_bg"
                     local bg = subject[bg_field]
                     local root = subject[root_field]
                     local n = _panel_id
@@ -234,6 +247,126 @@ class DoubleAlphaApplicationContractTests(unittest.TestCase):
                     kyohud.hud.runtime:update(managers.hud, 3.4, 0.05)
                     assert(subject:_verify_render(), "primitive alpha recovered through production")
                     assert(subject[bg_field] == bg, "bg identity preserved after alpha recovery")
+                ''')
+
+
+class IdleHostageAlertsBoundaryTests(unittest.TestCase):
+    """Targeted idle-hostage native bounds and alert preemption release."""
+
+    def test_native_idle_hostage_acquires_exactly_seven_targets(self):
+        lua, ok = _lua_with_assault_state(
+            assault_mode=False, assault_number=0, hostages=4)
+        self.assertTrue(ok, "assault fixture prerequisite must exist")
+        lua.execute(r'''
+            local RT = kyohud.hud.runtime
+            local A = kyohud.hud.assault
+            local nv = kyohud.hud.native_visibility
+            _na.num_hostages:set_text(tostring(managers.groupai:state():hostage_count()))
+            assert(_na.hostages_panel:visible() == true
+                and _na.num_hostages:visible() == true,
+                "prerequisite: visible vanilla hostage panel")
+            RT:mount(managers.hud)
+            A:update(managers.hud, 10, 0.05)
+            assert(not A._state.presenting, "idle must not present assault")
+            assert(A._root_panel == nil or A._root_panel:visible() == false,
+                "idle must hide assault root")
+
+            local owned = A._idle_hostages
+            assert(owned and owned._root_panel and owned._root_panel:visible() == true,
+                "owned idle hostage counter must be visible")
+            assert(owned._hostages_icon:visible() == true)
+            assert(owned._hostages_prim:visible() == true
+                and owned._hostages_prim:text() == "4")
+            assert(owned._hostages_bg:visible() == true)
+            assert(owned._converted_prim == nil,
+                "idle hostage counter must not synthesize converted total")
+
+            local leaves = {
+                _na.num_hostages,
+                _na.hostages_icon,
+                _na.h_bg, _na.h_lt, _na.h_lb, _na.h_rt, _na.h_rb,
+            }
+            for i, leaf in ipairs(leaves) do
+                assert(leaf:visible() == false,
+                    "exact idle hostage leaf #" .. tostring(i) .. " must be masked")
+            end
+            local count = 0
+            for _, e in ipairs(nv._entries or {}) do
+                if e.owner == "assault" then count = count + 1 end
+            end
+            assert(count == 7,
+                "visible vanilla idle hostages must acquire exactly 7 targets, got "
+                .. tostring(count))
+            assert(_na.hostages_panel:visible() == true
+                and _na.hostages_bg_box:visible() == true,
+                "native hostage parents stay untouched")
+
+            -- Blocked idle (native PNR flag) must not acquire or show idle.
+            _na.num_hostages:set_visible(true)
+            _na.hostages_icon:set_visible(true)
+            managers.hud._hud_assault_corner._point_of_no_return = true
+            A:update(managers.hud, 10.1, 0.05)
+            local blocked = 0
+            for _, e in ipairs(nv._entries or {}) do
+                if e.owner == "assault" then blocked = blocked + 1 end
+            end
+            assert(blocked == 0, "blocked idle must not hold native targets")
+            assert(owned._root_panel:visible() == false,
+                "blocked idle must hide owned counter")
+            assert(_na.num_hostages:visible() == true,
+                "blocked idle must restore native hostage text")
+        ''')
+
+    def test_alert_preemption_hides_idle_hostages_immediately(self):
+        for enable_alerts in (False, True):
+            with self.subTest(enable_alerts=enable_alerts):
+                lua, ok = _lua_with_assault_and_alerts_casing_slice(enable_alerts)
+                self.assertTrue(ok, "alerts fixture prerequisite must exist")
+                lua.execute(r'''
+                    local RT = kyohud.hud.runtime
+                    local A = kyohud.hud.assault
+                    local nv = kyohud.hud.native_visibility
+                    local state = managers.groupai:state()
+                    state._assault_mode = false
+                    state._assault_number = 0
+                    state._hunt_mode = false
+                    managers.hud._hud_assault_corner._assault = false
+                    managers.hud._hud_assault_corner._assault_mode = "normal"
+                    _na.num_hostages:set_text(tostring(state:hostage_count()))
+                    assert(_na.hostages_panel:visible() == true
+                        and _na.num_hostages:visible() == true)
+                    RT:mount(managers.hud)
+                    RT:update(managers.hud, 10, 0.05)
+                    local idle = A._idle_hostages
+                    assert(idle and idle._root_panel and idle._root_panel:visible() == true,
+                        "prerequisite: visible owned idle hostage counter")
+                    local count = 0
+                    for _, e in ipairs(nv._entries or {}) do
+                        if e.owner == "assault" then count = count + 1 end
+                    end
+                    assert(count == 7, "prerequisite: 7 idle targets, got " .. tostring(count))
+
+                    -- Native casing show preemption runs before native writes.
+                    managers.hud:show_casing(nil)
+                    assert(idle._root_panel:visible() == false,
+                        "idle hostage root must hide immediately on preemption")
+                    local after = 0
+                    for _, e in ipairs(nv._entries or {}) do
+                        if e.owner == "assault" then after = after + 1 end
+                    end
+                    assert(after == 0,
+                        "idle hostage ownership must release immediately on preemption")
+                    assert(_na.num_hostages:visible() == true,
+                        "native hostage text must be restored immediately")
+                    for i, leaf in ipairs({_na.hostages_icon,
+                        _na.h_bg, _na.h_lt, _na.h_lb, _na.h_rt, _na.h_rb}) do
+                        assert(leaf:visible() == true,
+                            "native hostage leaf #" .. tostring(i)
+                            .. " restored immediately")
+                    end
+                    assert(_na.hostages_panel:visible() == true
+                        and _na.hostages_bg_box:visible() == true,
+                        "native hostage parents remain untouched")
                 ''')
 
 

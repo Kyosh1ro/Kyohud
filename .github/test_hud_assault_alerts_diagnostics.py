@@ -322,9 +322,9 @@ class PresentationDiagAbsenceTests(unittest.TestCase):
         self.assertTrue(ps["restore_ok"], "parent: restore must pass")
 
     def test_translucent_background_alpha_silence(self):
-        """Engine evidence: _casing_bg and _pnr_status_bg alpha mutations fail/restore silently."""
-        ALPHA_FIELD = {"casing": "_casing_bg", "pnr": "_pnr_status_bg"}
-        DESIRED_ALPHA = {"casing": 0.80, "pnr": 0.75}
+        """R7 V3: _casing_bg and _pnr_time_bg alpha mutations fail/restore silently."""
+        ALPHA_FIELD = {"casing": "_casing_bg", "pnr": "_pnr_time_bg"}
+        DESIRED_ALPHA = {"casing": 0xED / 255, "pnr": 0xED / 255}
 
         for mode in ("casing", "pnr"):
             with self.subTest(mode=mode):

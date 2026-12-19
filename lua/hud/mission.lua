@@ -17,6 +17,13 @@ M._title_prim = M._title_prim
 M._bags_prim = M._bags_prim
 M._bags_label_prim = M._bags_label_prim
 M._bags_label_text = M._bags_label_text
+M._bags_icon_prim = M._bags_icon_prim
+M._bags_icon_descriptor = M._bags_icon_descriptor
+M._bags_icon_resolved = M._bags_icon_resolved or false
+M._bags_icon_disabled = M._bags_icon_disabled
+M._bags_icon_disabled_root = M._bags_icon_disabled_root
+M._bags_square_prim = M._bags_square_prim
+M._bags_square_fill_prim = M._bags_square_fill_prim
 M._manager = M._manager
 M._mounted_manager_id = M._mounted_manager_id
 M._heist_generation = M._heist_generation or 0
@@ -49,6 +56,14 @@ M._cached_timer_visible = M._cached_timer_visible
 M._cached_title_visible = M._cached_title_visible
 M._cached_bags_visible = M._cached_bags_visible
 M._cached_bags_label_visible = M._cached_bags_label_visible
+M._cached_bags_icon_visible = M._cached_bags_icon_visible
+M._cached_square_visible = M._cached_square_visible
+M._cached_square_fill_visible = M._cached_square_fill_visible
+M._title_fit = M._title_fit
+M._bags_label_fit = M._bags_label_fit
+M._bg_oblique = M._bg_oblique
+M._bg_mesh = M._bg_mesh
+M._bg_mesh_geom = M._bg_mesh_geom
 M._trace_checked = M._trace_checked or false
 M._trace_enabled = M._trace_enabled or false
 M._trace_state = M._trace_state
@@ -62,15 +77,41 @@ local TIMER_PRIM_NAME = "kyohud_mission_timer"
 local TITLE_PRIM_NAME = "kyohud_mission_title"
 local BAGS_PRIM_NAME = "kyohud_mission_bags"
 local BAGS_LABEL_PRIM_NAME = "kyohud_mission_bags_label"
+local BAGS_ICON_PRIM_NAME = "kyohud_mission_bags_icon"
+local BAGS_SQUARE_PRIM_NAME = "kyohud_mission_bags_square"
+local BAGS_SQUARE_FILL_PRIM_NAME = "kyohud_mission_bags_square_fill"
 
 local CALL_OK = "ok"
 local CALL_MISSING = "missing"
 local CALL_ERROR = "error"
 
-local MIN_FONT_SIZE = 12
-local TIMER_COLOR = Color(242/255, 194/255, 48/255)
-local TITLE_COLOR = Color(238/255, 241/255, 244/255)
-local LABEL_COLOR = Color(1, 1, 1)
+local MIN_FONT_SIZE = 10
+local TIMER_FONT_REF = 34
+local TITLE_FONT_REF = 30
+local BAGS_FONT_REF = 25
+local BAGS_MIN_FONT_SIZE = 8
+local BAGS_LABEL_FONT_REF = 13
+local MISSION_GAP_REF = 5
+local MISSION_PAD_REF = 11
+local TIMER_CELL_MIN_REF = 96
+local BAGS_CELL_REF = 78
+local BAGS_ICON_REF = 28
+local BAGS_ICON_H_REF = 24
+local BAGS_SQUARE_REF = 28
+local BAGS_SQUARE_RIGHT_REF = 6
+local BAGS_SQUARE_INSET_REF = 1
+local SLANT_FACTOR = 0.13
+local TIMER_COLOR = Color(255/255, 218/255, 96/255)
+local TITLE_COLOR = Color(250/255, 250/255, 250/255)
+local BAGS_COUNT_COLOR = Color(255/255, 218/255, 96/255)
+local BAGS_LABEL_COLOR = Color(218/255, 224/255, 229/255)
+local BAGS_ICON_COLOR = Color(1, 1, 1)
+local BACKGROUND_COLOR = Color(16/255, 17/255, 20/255)
+local BAGS_SQUARE_COLOR = Color(255/255, 220/255, 96/255)
+local BACKGROUND_ALPHA = 237/255
+local BAGS_SQUARE_BORDER_ALPHA = 112/255
+local BAGS_SQUARE_FILL_ALPHA = 28/255
+local BACKGROUND_KEYS = {"timer", "title", "bags"}
 
 local TRACE_SENTINEL = "KYO_MISSION_TRACE"
 local TRACE_PREFIX = "[KyoHUD][MissionTrace]"
@@ -163,6 +204,24 @@ local function read_text_rect(prim) return prim:text_rect() end
 local function read_text(prim) return prim:text() end
 local function read_visible(prim) return prim:visible() end
 local function read_font_size(prim) return prim:font_size() end
+local function read_id_key(id) return id:key() end
+local function idstring_value(value, kind)
+    if Idstring == nil then return nil end
+    local ok, id = pcall(Idstring, value)
+    if not ok or id == nil then return nil end
+    if kind == "key" then
+        if type(id) == "string" then return nil end
+        local ok_key, key = pcall(read_id_key, id)
+        return ok_key and key or nil
+    end
+    return id
+end
+local function db_has_texture(db, texture)
+    local kind = idstring_value("texture")
+    local path = idstring_value(texture)
+    if kind == nil or path == nil then return false end
+    return db:has(kind, path)
+end
 
 local function safe_call(obj, method_name, ...)
     if obj == nil then return CALL_MISSING, nil end
@@ -287,33 +346,62 @@ function M:_compute_layout(parent_w, parent_h, scale)
         kyohud.settings.enable_objectives == true,reserve)
     if not g then return nil end
     local e = g.e
-    local fs = math.max(MIN_FONT_SIZE,math.floor(28*e))
+    local mission_h = g.mission_h
+    local timer_fs = math.max(MIN_FONT_SIZE, math.floor(TIMER_FONT_REF * e))
+    local title_fs = math.max(MIN_FONT_SIZE, math.floor(TITLE_FONT_REF * e))
+    local label_fs = math.max(MIN_FONT_SIZE, math.floor(BAGS_LABEL_FONT_REF * e))
+    if mission_h < title_fs then return nil end
     local timer_text = self._timer_text or "00:00"
-    local timer_w = measured_width(self._timer_prim,timer_text,fs) + 24*e
+    local timer_measured = measured_width(self._timer_prim, timer_text, timer_fs)
+    local timer_w = math.max(TIMER_CELL_MIN_REF * e, timer_measured + 10 * e)
+    local bags_w = BAGS_CELL_REF * e
     local label = self._bags_label_text or "BAGS"
     local count = self._bags_known and tostring(self._bags_count) or "--"
-    local bags_w = math.max(64*e, measured_width(self._bags_label_prim,label,14*e)+24*e,
-        measured_width(self._bags_prim,count,18*e)+24*e)
+    local bags_base_fs = math.max(BAGS_MIN_FONT_SIZE, math.floor(BAGS_FONT_REF * e))
+    local bags_fs = bags_base_fs
+    local square_w = BAGS_SQUARE_REF * e
+    local est = #count * bags_base_fs * 0.6
+    if est > square_w and est > 0 then
+        bags_fs = math.max(BAGS_MIN_FONT_SIZE, math.floor(bags_base_fs * square_w / est))
+    end
+    local label_w = 36 * e
     local title = self._title_text or "HEIST IN PROGRESS"
     local fit = self._title_fit
-    local title_width = #title*fs*0.6
-    if fit and fit.source == title and fit.fs == fs then title_width = fit.natural_w end
+    local title_width = #title * title_fs * 0.6
+    if fit and fit.source == title and fit.fs == title_fs then title_width = fit.natural_w end
     -- Intrinsic cells must not refit to an epsilon below the measured text
     -- after adding/subtracting fractional padding. Keep one logical pixel spare.
     title_width = math.ceil(title_width) + 1
-    local row_w = math.min(g.w,timer_w+title_width+32*e+3*e+bags_w)
-    local title_w = row_w-timer_w-3*e-bags_w
-    if title_w <= 32*e or g.mission_h < fs then return nil end
+    local gap = MISSION_GAP_REF * e
+    local pad = MISSION_PAD_REF * e
+    local title_cell_natural = title_width + 2 * pad
+    local row_w = math.min(g.w, timer_w + gap + title_cell_natural + gap + bags_w)
+    local title_cell_w = row_w - timer_w - 2 * gap - bags_w
+    local title_w = title_cell_w - 2 * pad
+    if title_w <= 0 or mission_h < title_fs then return nil end
+    local bags_x = row_w - bags_w
+    local square_x = row_w - BAGS_SQUARE_RIGHT_REF * e - square_w
+    local square_y = (mission_h - square_w) / 2
+    local inset = BAGS_SQUARE_INSET_REF * e
+    local icon_x = bags_x + 12 * e
+    local icon_w = BAGS_ICON_REF * e
+    local icon_h = BAGS_ICON_H_REF * e
+    local icon_y = (mission_h - icon_h) / 2
     return {
-        font_size=fs, e=e, root_x=g.x, root_y=g.y, root_w=row_w, root_h=g.mission_h,
-        timer_bg={x=0,y=0,w=timer_w,h=g.mission_h},
-        title_bg={x=timer_w,y=0,w=title_w,h=g.mission_h},
-        bags_bg={x=row_w-bags_w,y=0,w=bags_w,h=g.mission_h},
-        timer={x=12*e,y=0,w=timer_w-24*e,h=g.mission_h},
-        title={x=timer_w+14*e,y=0,w=title_w-32*e,h=g.mission_h},
-        bags_label={x=row_w-bags_w+12*e,y=3*e,w=bags_w-24*e,h=17*e},
-        bags={x=row_w-bags_w+12*e,y=20*e,w=bags_w-24*e,h=24*e},
-        row_y=g.y,row_h=g.mission_h,parent_w=parent_w,parent_h=parent_h
+        font_size=title_fs, title_font_size=title_fs, timer_font_size=timer_fs,
+        bags_font_size=bags_fs, label_font_size=label_fs,
+        e=e, gap=gap, pad=pad, root_x=g.x, root_y=g.y, root_w=row_w, root_h=mission_h,
+        timer_bg={x=0,y=0,w=timer_w,h=mission_h},
+        title_bg={x=timer_w+gap,y=0,w=title_cell_w,h=mission_h},
+        bags_bg={x=bags_x,y=0,w=bags_w,h=mission_h},
+        timer={x=5*e,y=0,w=timer_w-10*e,h=mission_h},
+        title={x=timer_w+gap+pad,y=0,w=title_w,h=mission_h},
+        bags_label={x=bags_x+6*e,y=0,w=label_w,h=mission_h},
+        bags_icon={x=icon_x,y=icon_y,w=icon_w,h=icon_h},
+        bags_square={x=square_x,y=square_y,w=square_w,h=square_w},
+        bags_square_fill={x=square_x+inset,y=square_y+inset,w=square_w-2*inset,h=square_w-2*inset},
+        bags={x=square_x,y=square_y,w=square_w,h=square_w},
+        row_y=g.y,row_h=mission_h,parent_w=parent_w,parent_h=parent_h
     }
 end
 
@@ -472,8 +560,11 @@ end
 function M:_sync_inks()
     sync_ink(self._timer_prim, TIMER_COLOR)
     sync_ink(self._title_prim, TITLE_COLOR)
-    sync_ink(self._bags_label_prim, LABEL_COLOR)
-    sync_ink(self._bags_prim, LABEL_COLOR)
+    sync_ink(self._bags_label_prim, BAGS_LABEL_COLOR)
+    sync_ink(self._bags_prim, BAGS_COUNT_COLOR)
+    sync_ink(self._bags_icon_prim, BAGS_ICON_COLOR)
+    sync_ink(self._bags_square_prim, BAGS_SQUARE_COLOR)
+    sync_ink(self._bags_square_fill_prim, BAGS_SQUARE_COLOR)
 end
 
 local function bg_color_channels(prim)
@@ -494,40 +585,239 @@ end
 
 local BACKGROUND_KEYS = {"timer", "title", "bags"}
 
+local function polygon_capable(root)
+    if not root or Vector3 == nil then return false end
+    -- Diesel constructors can be callable classes, unlike the plain Lua doubles.
+    local made, vertex = pcall(Vector3, 0, 0, 0)
+    if not made or not vertex then return false end
+    local ok, fn = pcall(read_field, root, "polygon")
+    return ok and type(fn) == "function"
+end
+
+local function background_visible(self, key)
+    return not self._render_failed
+        and (key ~= "timer" or (self._timer_known and self:_is_timer_enabled()))
+end
+
+local function background_expected(self, g, key)
+    if self._bg_oblique then
+        return 0, 0, g.root_w, g.root_h
+    end
+    local shape = g[key .. "_bg"]
+    return shape.x, shape.y, shape.w, shape.h
+end
+
+local function background_mesh_geometry_current(self, g)
+    local geom = self._bg_mesh_geom
+    if not geom then return false end
+    local tbg, bbg = g.timer_bg, g.bags_bg
+    return geom.root_w == g.root_w and geom.root_h == g.root_h
+        and geom.timer_w == tbg.w
+        and geom.title_x == g.title_bg.x and geom.title_w == g.title_bg.w
+        and geom.bags_x == bbg.x and geom.bags_w == bbg.w
+        and geom.gap == g.gap
+end
+
+local function shape_matches_values(prim, x, y, w, h)
+    if not panel_alive(prim) then return false end
+    if not is_finite_num(x) or not is_finite_num(y)
+        or not is_finite_num(w) or not is_finite_num(h) then return false end
+    local xs, ox = safe_call(prim, "x")
+    local ys, oy = safe_call(prim, "y")
+    local ws, ow = safe_call(prim, "w")
+    local hs, oh = safe_call(prim, "h")
+    if xs ~= CALL_OK or ys ~= CALL_OK or ws ~= CALL_OK or hs ~= CALL_OK then
+        return false
+    end
+    if not is_finite_num(ox) or not is_finite_num(oy)
+        or not is_finite_num(ow) or not is_finite_num(oh) then
+        return false
+    end
+    local tol = 0.5
+    return math.abs(ox - x) <= tol and math.abs(oy - y) <= tol
+        and math.abs(ow - w) <= tol and math.abs(oh - h) <= tol
+end
+
+local function push_tri(list, ax, ay, bx, by, cx, cy)
+    local n = #list
+    list[n + 1] = Vector3(ax, ay, 0)
+    list[n + 2] = Vector3(bx, by, 0)
+    list[n + 3] = Vector3(cx, cy, 0)
+end
+
+local function push_quad(list, x0t, x1t, x0b, x1b, y0, y1)
+    push_tri(list, x0t, y0, x1t, y0, x1b, y1)
+    push_tri(list, x0t, y0, x1b, y1, x0b, y1)
+end
+
+local function build_background_mesh(g)
+    local h = g.root_h
+    local d = h * SLANT_FACTOR
+    local tw = g.timer_bg.w
+    local title_x, title_w = g.title_bg.x, g.title_bg.w
+    local bags_x, bags_w = g.bags_bg.x, g.bags_bg.w
+    local mesh = {}
+    local timer = {}
+    push_quad(timer, 0, tw + d, 0, tw - d, 0, h)
+    mesh.timer = timer
+    local title = {}
+    push_quad(title, title_x + d, title_x + title_w + d,
+        title_x - d, title_x + title_w - d, 0, h)
+    mesh.title = title
+    local bags = {}
+    push_quad(bags, bags_x + d, bags_x + bags_w,
+        bags_x - d, bags_x + bags_w, 0, h)
+    mesh.bags = bags
+    return mesh
+end
+
+local function clear_polygon(prim) return prim:clear() end
+local function add_polygon_triangles(prim, mesh) return prim:add_triangles(mesh) end
+
+local function apply_background_mesh(self, key, p)
+    local mesh = self._bg_mesh and self._bg_mesh[key]
+    if not mesh or not panel_alive(p) then return false end
+    local ok_clear, cleared = pcall(clear_polygon, p)
+    if not ok_clear or cleared == false then return false end
+    local ok_add, added = pcall(add_polygon_triangles, p, mesh)
+    if not ok_add or added == false then return false end
+    return true
+end
+
+local function polygon_api_present(p)
+    local ok_clear, clear_fn = pcall(read_field, p, "clear")
+    local ok_add, add_fn = pcall(read_field, p, "add_triangles")
+    return ok_clear and type(clear_fn) == "function"
+        and ok_add and type(add_fn) == "function"
+end
+
+local function create_background_polygon(self, key, x, y, w, h, visible)
+    local mesh = self._bg_mesh and self._bg_mesh[key]
+    if not mesh then return nil end
+    local status, created = safe_call(self._root_panel, "polygon", {
+        name = "mission_" .. key .. "_bg", x = x, y = y,
+        w = w, h = h, color = BACKGROUND_COLOR,
+        alpha = BACKGROUND_ALPHA, visible = visible, layer = -1,
+        triangles = mesh,
+    })
+    if status ~= CALL_OK or created == nil then return nil end
+    if not polygon_api_present(created) then
+        safe_call(self._root_panel, "remove", created)
+        return nil
+    end
+    if not apply_background_mesh(self, key, created) then
+        safe_call(self._root_panel, "remove", created)
+        return nil
+    end
+    return created
+end
+
+local function switch_backgrounds_to_rect(self)
+    local root = self._root_panel
+    if self._backgrounds and root and panel_alive(root) then
+        for _, key in ipairs(BACKGROUND_KEYS) do
+            local p = self._backgrounds[key]
+            if p and panel_alive(p) then
+                local ok_child, child = safe_call(root, "child", "mission_" .. key .. "_bg")
+                if ok_child == CALL_OK and child == p then
+                    safe_call(root, "remove", p)
+                end
+            end
+        end
+    end
+    self._backgrounds = {}
+    self._bg_oblique = false
+    self._bg_mesh = nil
+    self._bg_mesh_geom = nil
+end
+
+local function sync_background_props(self, p, key, g, visible)
+    local x, y, w, h = background_expected(self, g, key)
+    if not shape_matches_values(p, x, y, w, h) then
+        safe_call(p, "set_shape", x, y, w, h)
+    end
+    if not bg_color_matches(p, 16/255, 17/255, 20/255) then
+        safe_call(p, "set_color", BACKGROUND_COLOR)
+    end
+    local alpha_status, actual_alpha = safe_call(p, "alpha")
+    if alpha_status ~= CALL_OK or not is_finite_num(actual_alpha)
+        or math.abs(actual_alpha - BACKGROUND_ALPHA) >= 0.001 then
+        safe_call(p, "set_alpha", BACKGROUND_ALPHA)
+    end
+    local visible_status, actual_visible = safe_call(p, "visible")
+    if visible_status ~= CALL_OK or actual_visible ~= (visible == true) then
+        safe_call(p, "set_visible", visible == true)
+    end
+end
+
 function M:_sync_backgrounds()
     local g = self._layout_cache
     if not g or not panel_alive(self._root_panel) then return end
-    if self._background_root ~= self._root_panel then self._backgrounds = {}; self._background_root = self._root_panel end
+    if self._background_root ~= self._root_panel then
+        self._backgrounds = {}
+        self._background_root = self._root_panel
+        self._bg_oblique = nil
+        self._bg_mesh = nil
+        self._bg_mesh_geom = nil
+    end
     self._backgrounds = self._backgrounds or {}
-    for _, key in ipairs(BACKGROUND_KEYS) do
-        local shape = g[key .. "_bg"]
-        local p = self._backgrounds[key]
-        local expected_r = key == "timer" and 0 or 11/255
-        local expected_g = key == "timer" and 0 or 13/255
-        local expected_b = key == "timer" and 0 or 17/255
-        local alpha = key == "timer" and 0.86 or 0.80
-        local visible = not self._render_failed and (key ~= "timer" or (self._timer_known and self:_is_timer_enabled()))
-        if not panel_alive(p) then
-            local status, created = safe_call(self._root_panel, "rect", {
-                name = "mission_" .. key .. "_bg", x = shape.x, y = shape.y,
-                w = shape.w, h = shape.h, color = Color(expected_r, expected_g, expected_b),
-                alpha = alpha, visible = visible, layer = -1
-            })
-            if status == CALL_OK then p = created; self._backgrounds[key] = p end
+    if self._bg_oblique == nil then
+        self._bg_oblique = polygon_capable(self._root_panel)
+    end
+    if self._bg_oblique then
+        if not self._bg_mesh or not background_mesh_geometry_current(self, g) then
+            self._bg_mesh = build_background_mesh(g)
+            self._bg_mesh_geom = {
+                root_w = g.root_w, root_h = g.root_h,
+                timer_w = g.timer_bg.w,
+                title_x = g.title_bg.x, title_w = g.title_bg.w,
+                bags_x = g.bags_bg.x, bags_w = g.bags_bg.w,
+                gap = g.gap,
+            }
+            for _, name in ipairs(BACKGROUND_KEYS) do
+                local p = self._backgrounds[name]
+                if panel_alive(p) and not apply_background_mesh(self, name, p) then
+                    switch_backgrounds_to_rect(self)
+                    break
+                end
+            end
         end
-        if panel_alive(p) then
-            if not actual_shape_matches(p, shape) then safe_call(p, "set_shape", shape.x, shape.y, shape.w, shape.h) end
-            if not bg_color_matches(p, expected_r, expected_g, expected_b) then
-                safe_call(p, "set_color", Color(expected_r, expected_g, expected_b))
+    end
+    for _, key in ipairs(BACKGROUND_KEYS) do
+        local p = self._backgrounds[key]
+        local visible = background_visible(self, key)
+        if not self._bg_oblique then
+            if not panel_alive(p) then
+                local x, y, w, h = background_expected(self, g, key)
+                local status, created = safe_call(self._root_panel, "rect", {
+                    name = "mission_" .. key .. "_bg", x = x, y = y,
+                    w = w, h = h, color = BACKGROUND_COLOR,
+                    alpha = BACKGROUND_ALPHA, visible = visible, layer = -1
+                })
+                if status == CALL_OK then p = created; self._backgrounds[key] = p end
             end
-            local alpha_status, actual_alpha = safe_call(p, "alpha")
-            if alpha_status ~= CALL_OK or not is_finite_num(actual_alpha)
-                or math.abs(actual_alpha - alpha) >= 0.001 then
-                safe_call(p, "set_alpha", alpha)
+            if panel_alive(p) then
+                sync_background_props(self, p, key, g, visible)
             end
-            local visible_status, actual_visible = safe_call(p, "visible")
-            if visible_status ~= CALL_OK or actual_visible ~= (visible == true) then
-                safe_call(p, "set_visible", visible == true)
+        else
+            if not panel_alive(p) then
+                local x, y, w, h = background_expected(self, g, key)
+                p = create_background_polygon(self, key, x, y, w, h, visible)
+                if p then
+                    self._backgrounds[key] = p
+                else
+                    switch_backgrounds_to_rect(self)
+                    self:_sync_backgrounds()
+                    return
+                end
+            end
+            if panel_alive(p) then
+                if not polygon_api_present(p) then
+                    switch_backgrounds_to_rect(self)
+                    self:_sync_backgrounds()
+                    return
+                end
+                sync_background_props(self, p, key, g, visible)
             end
         end
     end
@@ -535,39 +825,88 @@ end
 
 local function background_matches(self, p, key)
     local c = p:color()
-    local expected = key == "timer" and 0 or 1
-    local visible = not self._render_failed and (key ~= "timer" or (self._timer_known and self:_is_timer_enabled()))
-    return math.abs(c.r - expected * 11/255) < 0.001
-        and math.abs(c.g - expected * 13/255) < 0.001
-        and math.abs(c.b - expected * 17/255) < 0.001
-        and math.abs(p:alpha() - (key == "timer" and 0.86 or 0.80)) < 0.001
+    local visible = background_visible(self, key)
+    return math.abs(c.r - 16/255) < 0.001
+        and math.abs(c.g - 17/255) < 0.001
+        and math.abs(c.b - 20/255) < 0.001
+        and math.abs(p:alpha() - BACKGROUND_ALPHA) < 0.001
         and p:visible() == (visible == true)
+end
+
+local function polygon_mesh_present(self, key)
+    local mesh = self._bg_mesh and self._bg_mesh[key]
+    return type(mesh) == "table" and #mesh == 6
 end
 
 function M:_verify_backgrounds()
     local g = self._layout_cache
     if not g then return false end
+    if self._bg_oblique then
+        if not self._bg_mesh or not background_mesh_geometry_current(self, g) then return false end
+    end
     for _, key in ipairs(BACKGROUND_KEYS) do
         local p = self._backgrounds and self._backgrounds[key]
-        if not panel_alive(p) or not actual_shape_matches(p, g[key .. "_bg"]) then return false end
+        if not p or not panel_alive(p) then return false end
+        local x, y, w, h = background_expected(self, g, key)
+        if not shape_matches_values(p, x, y, w, h) then return false end
+        if self._bg_oblique then
+            if not polygon_api_present(p) or not polygon_mesh_present(self, key) then
+                return false
+            end
+        end
         local ok, valid = pcall(background_matches, self, p, key)
         if not ok or not valid then return false end
     end
     return true
 end
 
-local function label_matches(self, p, shape, text, fs)
+local function label_matches(self, p, shape, text, fs, visible)
     local _,_,w,h = p:text_rect()
-    return p:text() == text and p:visible() == (not self._render_failed)
+    return p:text() == text and p:visible() == (visible == true)
         and math.abs(p:font_size()-fs) <= 0.5
         and is_finite_num(w) and is_finite_num(h)
         and w <= shape.w+0.5 and h <= shape.h+0.5
 end
 
-local function verify_label(self, p, shape, text, fs)
+local function verify_label(self, p, shape, text, fs, visible)
     if not panel_alive(p) or not actual_shape_matches(p, shape) then return false end
-    local ok, valid = pcall(label_matches, self, p, shape, text, fs)
+    local ok, valid = pcall(label_matches, self, p, shape, text, fs, visible)
     return ok and valid
+end
+
+local function icon_texture_matches(prim, descriptor)
+    if not descriptor then return false end
+    local ok_field, name_fn = pcall(read_field, prim, "texture_name")
+    if ok_field and type(name_fn) == "function" then
+        local ok_name, name = pcall(name_fn, prim)
+        if not ok_name or name == nil then return false end
+        if type(name) == "string" then
+            if name ~= descriptor.texture then return false end
+        else
+            if descriptor.texture_key == nil then return false end
+            local ok_key, key = pcall(read_id_key, name)
+            if not ok_key or key ~= descriptor.texture_key then return false end
+        end
+    end
+    local ok_rect_field, rect_fn = pcall(read_field, prim, "texture_rect")
+    if ok_rect_field and type(rect_fn) == "function" then
+        local ok_rect, rx, ry, rw, rh = pcall(rect_fn, prim)
+        if not ok_rect or not is_finite_num(rx) or not is_finite_num(ry)
+            or not is_finite_num(rw) or not is_finite_num(rh) then
+            return false
+        end
+        local r = descriptor.rect
+        if math.abs(rx-r[1]) > 0.5 or math.abs(ry-r[2]) > 0.5
+            or math.abs(rw-r[3]) > 0.5 or math.abs(rh-r[4]) > 0.5 then
+            return false
+        end
+    end
+    return true
+end
+
+local function icon_expected_active(self)
+    return self._bags_icon_descriptor ~= nil
+        and self._bags_icon_disabled_root ~= self._root_panel
 end
 
 function M:_verify_labels(check_timer)
@@ -578,22 +917,60 @@ function M:_verify_labels(check_timer)
         check_timer = self._timer_known and self:_is_timer_enabled() or false
     end
     local fit = self._title_fit
-    -- Snapshot the expected labels before engine calls, not the live readings.
+    local label_fit = self._bags_label_fit
+    local render_ok = not self._render_failed
+    local icon_active = icon_expected_active(self)
     local title, label, bags, timer = self._title_prim, self._bags_label_prim, self._bags_prim, self._timer_prim
-    local title_text, label_text = fit and fit.text, self._bags_label_text
+    local title_text = fit and fit.text
+    local label_source = self._bags_label_text or ""
+    local label_text = label_fit and label_fit.text
     local bags_text = self._bags_known and tostring(self._bags_count) or "--"
-    local timer_text, fs, e = self._timer_text, g.font_size, g.e
+    local timer_text = self._timer_text
     local title_box, label_box, bags_box, timer_box = g.title, g.bags_label, g.bags, g.timer
     if not ink_matches(self._title_prim, TITLE_COLOR)
-        or not ink_matches(self._bags_label_prim, LABEL_COLOR)
-        or not ink_matches(self._bags_prim, LABEL_COLOR) then return false end
+        or not ink_matches(self._bags_label_prim, BAGS_LABEL_COLOR)
+        or not ink_matches(self._bags_prim, BAGS_COUNT_COLOR) then return false end
     if check_timer
         and not ink_matches(self._timer_prim, TIMER_COLOR) then return false end
-    if not fit or fit.source ~= (self._title_text or "") or fit.w ~= g.title.w or fit.fs ~= g.font_size then return false end
-    return verify_label(self, title, title_box, title_text, fs)
-        and verify_label(self, label, label_box, label_text, 14*e)
-        and verify_label(self, bags, bags_box, bags_text, 18*e)
-        and (not check_timer or verify_label(self, timer, timer_box, timer_text, fs))
+    if not fit or fit.source ~= (self._title_text or "") or fit.w ~= g.title.w
+        or fit.fs ~= g.title_font_size then return false end
+    if not label_fit or label_fit.prim ~= label or label_fit.source ~= label_source
+        or label_fit.w ~= label_box.w or label_fit.fs ~= g.label_font_size then return false end
+    if not verify_label(self, title, title_box, title_text, g.title_font_size, render_ok) then return false end
+    if not verify_label(self, label, label_box, label_text, g.label_font_size,
+        render_ok and not icon_active) then return false end
+    if not verify_label(self, bags, bags_box, bags_text, g.bags_font_size, render_ok) then return false end
+    if check_timer and not verify_label(self, timer, timer_box, timer_text, g.timer_font_size, render_ok) then
+        return false
+    end
+    if icon_active then
+        local icon = self._bags_icon_prim
+        if not panel_alive(icon) or not actual_shape_matches(icon, g.bags_icon) then return false end
+        if not ink_matches(icon, BAGS_ICON_COLOR) then return false end
+        local v_status, vis = safe_call(icon, "visible")
+        if v_status ~= CALL_OK or vis ~= render_ok then return false end
+        local a_status, alpha = safe_call(icon, "alpha")
+        if a_status ~= CALL_OK or not is_finite_num(alpha) or math.abs(alpha - 1) > 0.001 then return false end
+        if not icon_texture_matches(icon, self._bags_icon_descriptor) then return false end
+    elseif panel_alive(self._bags_icon_prim) then
+        local v_status, vis = safe_call(self._bags_icon_prim, "visible")
+        if v_status ~= CALL_OK or vis ~= false then return false end
+    end
+    local square = self._bags_square_prim
+    if not panel_alive(square) or not actual_shape_matches(square, g.bags_square) then return false end
+    if not ink_matches(square, BAGS_SQUARE_COLOR) then return false end
+    local sa_status, sa = safe_call(square, "alpha")
+    if sa_status ~= CALL_OK or not is_finite_num(sa) or math.abs(sa - BAGS_SQUARE_BORDER_ALPHA) > 0.001 then return false end
+    local sv_status, sv = safe_call(square, "visible")
+    if sv_status ~= CALL_OK or sv ~= render_ok then return false end
+    local fill = self._bags_square_fill_prim
+    if not panel_alive(fill) or not actual_shape_matches(fill, g.bags_square_fill) then return false end
+    if not ink_matches(fill, BAGS_SQUARE_COLOR) then return false end
+    local fa_status, fa = safe_call(fill, "alpha")
+    if fa_status ~= CALL_OK or not is_finite_num(fa) or math.abs(fa - BAGS_SQUARE_FILL_ALPHA) > 0.001 then return false end
+    local fv_status, fv = safe_call(fill, "visible")
+    if fv_status ~= CALL_OK or fv ~= render_ok then return false end
+    return true
 end
 
 local function trace_native_reject(self, diag, failure, role, stage, depth)
@@ -850,7 +1227,7 @@ function M:_verify_render(restoring_objectives)
         return self:_mission_trace_verdict(false, "timer_missing")
     end
     local geom = self._layout_cache
-    if geom.timer.w <= 0 or geom.timer.h <= 0 or geom.font_size <= 0 then
+    if geom.timer.w <= 0 or geom.timer.h <= 0 or geom.timer_font_size <= 0 then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_geometry")
     end
@@ -875,7 +1252,7 @@ function M:_verify_render(restoring_objectives)
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_font_size")
     end
-    if math.abs(fs - geom.font_size) > 0.5 then
+    if math.abs(fs - geom.timer_font_size) > 0.5 then
         self._render_verified = false
         return self:_mission_trace_verdict(false, "timer_font_size")
     end
@@ -913,6 +1290,18 @@ function M:_handle_render_failure()
     if self._bags_label_prim and panel_alive(self._bags_label_prim) then
         safe_call(self._bags_label_prim, "set_visible", false)
         self._cached_bags_label_visible = false
+    end
+    if self._bags_icon_prim and panel_alive(self._bags_icon_prim) then
+        safe_call(self._bags_icon_prim, "set_visible", false)
+        self._cached_bags_icon_visible = false
+    end
+    if self._bags_square_prim and panel_alive(self._bags_square_prim) then
+        safe_call(self._bags_square_prim, "set_visible", false)
+        self._cached_square_visible = false
+    end
+    if self._bags_square_fill_prim and panel_alive(self._bags_square_fill_prim) then
+        safe_call(self._bags_square_fill_prim, "set_visible", false)
+        self._cached_square_fill_visible = false
     end
     self:_release_native()
 end
@@ -1041,6 +1430,39 @@ function M:_update_title_display()
     end
 end
 
+local function resolve_bags_icon()
+    local ok_td, td = pcall(function() return tweak_data end)
+    if not ok_td or type(td) ~= "table" then return nil end
+    local icons = td.hud_icons
+    if type(icons) ~= "table" then return nil end
+    local texture, rect
+    local ok_get, getter = pcall(function() return icons.get_icon_data end)
+    if ok_get and type(getter) == "function" then
+        local ok_call, tx, r = pcall(getter, icons, "pd2_loot")
+        if ok_call and type(tx) == "string" and type(r) == "table" then
+            texture, rect = tx, r
+        end
+    end
+    if not texture then
+        local data = icons.pd2_loot
+        if type(data) == "table" then
+            texture, rect = data.texture, data.texture_rect
+        end
+    end
+    if type(texture) ~= "string" or texture == "" or type(rect) ~= "table" then return nil end
+    local r = { rect[1], rect[2], rect[3], rect[4] }
+    for i = 1, 4 do
+        if not is_finite_num(r[i]) then return nil end
+    end
+    if r[3] <= 0 or r[4] <= 0 then return nil end
+    if DB ~= nil then
+        local ok_has, has = pcall(db_has_texture, DB, texture)
+        if not ok_has or has ~= true then return nil end
+    end
+    local texture_key = idstring_value(texture, "key") or texture
+    return { texture = texture, rect = r, texture_key = texture_key }
+end
+
 function M:_ensure_timer_prim()
     if self._timer_prim and panel_alive(self._timer_prim) then return end
     if not self._root_panel or not panel_alive(self._root_panel) then return end
@@ -1055,23 +1477,24 @@ function M:_ensure_timer_prim()
         name = TIMER_PRIM_NAME,
         text = self._timer_text or "",
         font = "fonts/font_large_mf",
-        font_size = self._layout_cache.font_size,
+        font_size = self._layout_cache.timer_font_size,
         color = TIMER_COLOR,
         x = geom.x,
         y = geom.y,
         w = geom.w,
         h = geom.h,
-        align = "left",
+        align = "center",
         vertical = "center",
         wrap = false,
         word_wrap = false,
+        layer = 1,
     }
     local status, prim = safe_call(self._root_panel, "text", opts)
     if status == CALL_OK and prim then
         self._timer_prim = prim
         self._cached_timer_text = self._timer_text or ""
         self._cached_font = font
-        self._cached_font_size = self._layout_cache.font_size
+        self._cached_font_size = self._layout_cache.timer_font_size
         if not should_show then
             safe_call(prim, "set_visible", false)
             self._cached_timer_visible = false
@@ -1093,7 +1516,7 @@ function M:_ensure_title_prim()
         name = TITLE_PRIM_NAME,
         text = self._title_text,
         font = font,
-        font_size = self._layout_cache.font_size,
+        font_size = self._layout_cache.title_font_size,
         color = TITLE_COLOR,
         x = geom.x,
         y = geom.y,
@@ -1103,6 +1526,7 @@ function M:_ensure_title_prim()
         vertical = "center",
         wrap = false,
         word_wrap = false,
+        layer = 1,
     }
     local status, prim = safe_call(self._root_panel, "text", opts)
     if status == CALL_OK and prim then
@@ -1123,16 +1547,17 @@ function M:_ensure_bags_prim()
         name = BAGS_PRIM_NAME,
         text = self._bags_known and tostring(self._bags_count) or "--",
         font = font,
-        font_size = 18 * self._layout_cache.e,
-        color = Color(1, 1, 1, 1),
+        font_size = self._layout_cache.bags_font_size,
+        color = BAGS_COUNT_COLOR,
         x = geom.x,
         y = geom.y,
         w = geom.w,
         h = geom.h,
-        align = "right",
+        align = "center",
         vertical = "center",
         wrap = false,
         word_wrap = false,
+        layer = 1,
     }
     local status, prim = safe_call(self._root_panel, "text", opts)
     if status == CALL_OK and prim then
@@ -1167,16 +1592,17 @@ function M:_ensure_bags_label_prim()
         name = BAGS_LABEL_PRIM_NAME,
         text = self._bags_label_text,
         font = font,
-        font_size = 14 * self._layout_cache.e,
-        color = Color(1, 1, 1, 1),
+        font_size = self._layout_cache.label_font_size,
+        color = BAGS_LABEL_COLOR,
         x = geom.x,
         y = geom.y,
         w = geom.w,
         h = geom.h,
-        align = "right",
-        vertical = "top",
+        align = "center",
+        vertical = "center",
         wrap = false,
         word_wrap = false,
+        layer = 1,
     }
     local status, prim = safe_call(self._root_panel, "text", opts)
     if status == CALL_OK and prim then
@@ -1186,12 +1612,76 @@ function M:_ensure_bags_label_prim()
     end
 end
 
+function M:_ensure_bags_icon_prim()
+    if not self._root_panel or not panel_alive(self._root_panel) then return end
+    if not self._layout_cache then return end
+    if not self._bags_icon_resolved then
+        self._bags_icon_resolved = true
+        self._bags_icon_descriptor = resolve_bags_icon()
+    end
+    if not self._bags_icon_descriptor then return end
+    if self._bags_icon_disabled_root == self._root_panel then return end
+    if self._bags_icon_prim and panel_alive(self._bags_icon_prim) then return end
+    local geom = self._layout_cache.bags_icon
+    local desc = self._bags_icon_descriptor
+    local status, prim = safe_call(self._root_panel, "bitmap", {
+        name = BAGS_ICON_PRIM_NAME,
+        texture = desc.texture,
+        texture_rect = desc.rect,
+        x = geom.x, y = geom.y, w = geom.w, h = geom.h,
+        color = BAGS_ICON_COLOR, alpha = 1, visible = true, layer = 0,
+    })
+    if status == CALL_OK and prim then
+        self._bags_icon_prim = prim
+        self._cached_bags_icon_visible = true
+    else
+        self._bags_icon_prim = nil
+        self._bags_icon_disabled_root = self._root_panel
+    end
+end
+
+function M:_ensure_bags_square_prims()
+    if not self._root_panel or not panel_alive(self._root_panel) then return end
+    if not self._layout_cache then return end
+    local geom = self._layout_cache.bags_square
+    local visible = not self._render_failed
+    if not self._bags_square_prim or not panel_alive(self._bags_square_prim) then
+        self._bags_square_prim = nil
+        local status, prim = safe_call(self._root_panel, "rect", {
+            name = BAGS_SQUARE_PRIM_NAME,
+            x = geom.x, y = geom.y, w = geom.w, h = geom.h,
+            color = BAGS_SQUARE_COLOR, alpha = BAGS_SQUARE_BORDER_ALPHA,
+            visible = visible, layer = 0,
+        })
+        if status == CALL_OK and prim then
+            self._bags_square_prim = prim
+            self._cached_square_visible = visible
+        end
+    end
+    local fill = self._layout_cache.bags_square_fill
+    if not self._bags_square_fill_prim or not panel_alive(self._bags_square_fill_prim) then
+        self._bags_square_fill_prim = nil
+        local status, prim = safe_call(self._root_panel, "rect", {
+            name = BAGS_SQUARE_FILL_PRIM_NAME,
+            x = fill.x, y = fill.y, w = fill.w, h = fill.h,
+            color = BAGS_SQUARE_COLOR, alpha = BAGS_SQUARE_FILL_ALPHA,
+            visible = visible, layer = 0,
+        })
+        if status == CALL_OK and prim then
+            self._bags_square_fill_prim = prim
+            self._cached_square_fill_visible = visible
+        end
+    end
+end
+
 function M:_ensure_primitives()
     self:_update_layout()
     self:_ensure_timer_prim()
     self:_ensure_title_prim()
     self:_ensure_bags_label_prim()
     self:_ensure_bags_prim()
+    self:_ensure_bags_icon_prim()
+    self:_ensure_bags_square_prims()
     self:_sync_primitives()
 end
 
@@ -1222,6 +1712,32 @@ function M:_sync_timer_prim()
     end
 end
 
+local function fit_text_to_width(prim, source, max_w, max_h)
+    local ok, _, _, w, h = pcall(read_text_rect, prim)
+    if not ok or not is_finite_num(w) or not is_finite_num(h) then return nil end
+    local text = source
+    if w > max_w then
+        local ends = {0}
+        for pos in source:gmatch("()[%z\1-\127\194-\244][\128-\191]*") do
+            if pos > 1 then ends[#ends+1] = pos-1 end
+        end
+        ends[#ends+1] = #source
+        local lo, hi, best = 1, #ends, ""
+        while lo <= hi do
+            local mid = math.floor((lo+hi)/2)
+            local candidate = source:sub(1, ends[mid]) .. "..."
+            safe_call(prim, "set_text", candidate)
+            local status, _, _, mw, mh = pcall(read_text_rect, prim)
+            if status and is_finite_num(mw) and is_finite_num(mh)
+                and mw <= max_w and mh <= max_h then
+                best = candidate; lo = mid+1
+            else hi = mid-1 end
+        end
+        text = best
+    end
+    return text, w, h
+end
+
 function M:_sync_title_prim()
     if not self._title_prim then return end
     if not panel_alive(self._title_prim) then return end
@@ -1229,32 +1745,12 @@ function M:_sync_title_prim()
     if not geom then return end
     local source = self._title_text or ""
     local fit = self._title_fit
-    if not fit or fit.prim ~= self._title_prim or fit.source ~= source or fit.w ~= geom.title.w or fit.fs ~= geom.font_size then
+    if not fit or fit.prim ~= self._title_prim or fit.source ~= source or fit.w ~= geom.title.w or fit.fs ~= geom.title_font_size then
         local p = self._title_prim
         safe_call(p, "set_text", source)
-        local ok, _, _, w, h = pcall(read_text_rect, p)
-        if not ok or not is_finite_num(w) or not is_finite_num(h) then self._title_fit = nil; return end
-        local text = source
-        if w > geom.title.w then
-            local ends = {0}
-            for pos in source:gmatch("()[%z\1-\127\194-\244][\128-\191]*") do
-                if pos > 1 then ends[#ends+1] = pos-1 end
-            end
-            ends[#ends+1] = #source
-            local lo, hi, best = 1, #ends, ""
-            while lo <= hi do
-                local mid = math.floor((lo+hi)/2)
-                local candidate = source:sub(1, ends[mid]) .. "..."
-                safe_call(p, "set_text", candidate)
-                local status, _, _, mw, mh = pcall(read_text_rect, p)
-                if status and is_finite_num(mw) and is_finite_num(mh)
-                    and mw <= geom.title.w and mh <= geom.title.h then
-                    best = candidate; lo = mid+1
-                else hi = mid-1 end
-            end
-            text = best
-        end
-        self._title_fit = {prim=p, source=source, w=geom.title.w, fs=geom.font_size, natural_w=w, text=text}
+        local text, w = fit_text_to_width(p, source, geom.title.w, geom.title.h)
+        if not text then self._title_fit = nil; return end
+        self._title_fit = {prim=p, source=source, w=geom.title.w, fs=geom.title_font_size, natural_w=w, text=text}
         fit = self._title_fit
         safe_call(p, "set_text", text)
         self._cached_title_text = text
@@ -1311,10 +1807,26 @@ end
 function M:_sync_bags_label_prim()
     if not self._bags_label_prim then return end
     if not panel_alive(self._bags_label_prim) then return end
+    local geom = self._layout_cache
+    if not geom then return end
     if not self._bags_label_text then
         self._bags_label_text = self:_resolve_bags_label()
     end
-    local text = self._bags_label_text
+    local source = self._bags_label_text
+    local fit = self._bags_label_fit
+    if not fit or fit.prim ~= self._bags_label_prim or fit.source ~= source
+        or fit.w ~= geom.bags_label.w or fit.fs ~= geom.label_font_size then
+        local p = self._bags_label_prim
+        safe_call(p, "set_text", source)
+        local text = fit_text_to_width(p, source, geom.bags_label.w, geom.bags_label.h)
+        if not text then self._bags_label_fit = nil; return end
+        self._bags_label_fit = {prim=p, source=source, w=geom.bags_label.w,
+            fs=geom.label_font_size, text=text}
+        fit = self._bags_label_fit
+        safe_call(p, "set_text", text)
+        self._cached_bags_label_text = text
+    end
+    local text = fit.text
     local read_status, actual_text = safe_call(self._bags_label_prim, "text")
     if read_status ~= CALL_OK or actual_text ~= text then
         local status, _ = safe_call(self._bags_label_prim, "set_text", text)
@@ -1326,6 +1838,7 @@ function M:_sync_bags_label_prim()
         end
     end
     local should_show = not self._render_failed
+        and not (icon_expected_active(self) and panel_alive(self._bags_icon_prim))
     if should_show ~= self._cached_bags_label_visible then
         local status, _ = safe_call(self._bags_label_prim, "set_visible", should_show)
         if status == CALL_OK then
@@ -1334,6 +1847,73 @@ function M:_sync_bags_label_prim()
                 self._cached_bags_label_visible = should_show
             end
         end
+    end
+end
+
+local function sync_extra_rect(prim, shape, alpha, visible)
+    if not panel_alive(prim) then return end
+    if not actual_shape_matches(prim, shape) then
+        safe_call(prim, "set_shape", shape.x, shape.y, shape.w, shape.h)
+    end
+    if not bg_color_matches(prim, 255/255, 220/255, 96/255) then
+        safe_call(prim, "set_color", BAGS_SQUARE_COLOR)
+    end
+    local a_status, actual_alpha = safe_call(prim, "alpha")
+    if a_status ~= CALL_OK or not is_finite_num(actual_alpha)
+        or math.abs(actual_alpha - alpha) >= 0.001 then
+        safe_call(prim, "set_alpha", alpha)
+    end
+    local v_status, actual_visible = safe_call(prim, "visible")
+    if v_status ~= CALL_OK or actual_visible ~= (visible == true) then
+        safe_call(prim, "set_visible", visible == true)
+    end
+end
+
+function M:_sync_bags_extras()
+    local g = self._layout_cache
+    if not g or not panel_alive(self._root_panel) then return end
+    local render_ok = not self._render_failed
+    local icon_expected = icon_expected_active(self)
+    local icon_active = icon_expected and panel_alive(self._bags_icon_prim)
+    if panel_alive(self._bags_icon_prim) then
+        if icon_active then
+            local icon = self._bags_icon_prim
+            local shape = g.bags_icon
+            if not actual_shape_matches(icon, shape) then
+                safe_call(icon, "set_shape", shape.x, shape.y, shape.w, shape.h)
+            end
+            local desc = self._bags_icon_descriptor
+            if desc and not icon_texture_matches(icon, desc) then
+                local r = desc.rect
+                local status = safe_call(icon, "set_image",
+                    desc.texture, r[1], r[2], r[3], r[4])
+                if status ~= CALL_OK then
+                    safe_call(icon, "set_texture_rect", r[1], r[2], r[3], r[4])
+                end
+            end
+            local a_status, actual_alpha = safe_call(icon, "alpha")
+            if a_status ~= CALL_OK or not is_finite_num(actual_alpha)
+                or math.abs(actual_alpha - 1) >= 0.001 then
+                safe_call(icon, "set_alpha", 1)
+            end
+            local v_status, actual_visible = safe_call(icon, "visible")
+            if v_status ~= CALL_OK or actual_visible ~= render_ok then
+                safe_call(icon, "set_visible", render_ok)
+            end
+        else
+            local v_status, actual_visible = safe_call(self._bags_icon_prim, "visible")
+            if v_status ~= CALL_OK or actual_visible ~= false then
+                safe_call(self._bags_icon_prim, "set_visible", false)
+            end
+        end
+    end
+    if panel_alive(self._bags_square_prim) then
+        sync_extra_rect(self._bags_square_prim, g.bags_square,
+            BAGS_SQUARE_BORDER_ALPHA, render_ok)
+    end
+    if panel_alive(self._bags_square_fill_prim) then
+        sync_extra_rect(self._bags_square_fill_prim, g.bags_square_fill,
+            BAGS_SQUARE_FILL_ALPHA, render_ok)
     end
 end
 
@@ -1351,9 +1931,14 @@ function M:_sync_primitives()
     self:_sync_bags_prim()
     local wrote = self:_update_layout()
     -- The fit depends on the geometry, so refit only when the layout actually
-    -- wrote. A stable feed therefore performs exactly one title sync.
-    if wrote then self:_sync_title_prim() end
+    -- wrote. A stable feed therefore performs exactly one title sync and one
+    -- label fit check.
+    if wrote then
+        self:_sync_title_prim()
+        self:_sync_bags_label_prim()
+    end
     self:_sync_backgrounds()
+    self:_sync_bags_extras()
     self:_sync_inks()
 end
 
@@ -1460,7 +2045,11 @@ function M:_update_layout()
         cache.root_y ~= new_layout.root_y or
         cache.root_w ~= new_layout.root_w or
         cache.root_h ~= new_layout.root_h or
-        cache.font_size ~= new_layout.font_size
+        cache.font_size ~= new_layout.font_size or
+        cache.timer_font_size ~= new_layout.timer_font_size or
+        cache.title_font_size ~= new_layout.title_font_size or
+        cache.bags_font_size ~= new_layout.bags_font_size or
+        cache.label_font_size ~= new_layout.label_font_size
     if self._render_verified ~= true then
         changed = changed or not self:_verify_labels()
     end
@@ -1477,21 +2066,33 @@ function M:_update_layout()
     end
     if self._timer_prim and panel_alive(self._timer_prim) then
         safe_call(self._timer_prim, "set_shape", new_layout.timer.x, new_layout.timer.y, new_layout.timer.w, new_layout.timer.h)
-        safe_call(self._timer_prim, "set_font_size", new_layout.font_size)
+        safe_call(self._timer_prim, "set_font_size", new_layout.timer_font_size)
     end
     if self._title_prim and panel_alive(self._title_prim) then
         safe_call(self._title_prim, "set_shape", new_layout.title.x, new_layout.title.y, new_layout.title.w, new_layout.title.h)
-        safe_call(self._title_prim, "set_font_size", new_layout.font_size)
+        safe_call(self._title_prim, "set_font_size", new_layout.title_font_size)
     end
     if self._bags_label_prim and panel_alive(self._bags_label_prim) then
         safe_call(self._bags_label_prim, "set_shape", new_layout.bags_label.x, new_layout.bags_label.y, new_layout.bags_label.w, new_layout.bags_label.h)
-        safe_call(self._bags_label_prim, "set_font_size", 14 * new_layout.e)
+        safe_call(self._bags_label_prim, "set_font_size", new_layout.label_font_size)
     end
     if self._bags_prim and panel_alive(self._bags_prim) then
         safe_call(self._bags_prim, "set_shape", new_layout.bags.x, new_layout.bags.y, new_layout.bags.w, new_layout.bags.h)
-        safe_call(self._bags_prim, "set_font_size", 18 * new_layout.e)
+        safe_call(self._bags_prim, "set_font_size", new_layout.bags_font_size)
     end
-    self._cached_font_size = new_layout.font_size
+    if self._bags_icon_prim and panel_alive(self._bags_icon_prim) then
+        local icon = new_layout.bags_icon
+        safe_call(self._bags_icon_prim, "set_shape", icon.x, icon.y, icon.w, icon.h)
+    end
+    if self._bags_square_prim and panel_alive(self._bags_square_prim) then
+        local sq = new_layout.bags_square
+        safe_call(self._bags_square_prim, "set_shape", sq.x, sq.y, sq.w, sq.h)
+    end
+    if self._bags_square_fill_prim and panel_alive(self._bags_square_fill_prim) then
+        local fill = new_layout.bags_square_fill
+        safe_call(self._bags_square_fill_prim, "set_shape", fill.x, fill.y, fill.w, fill.h)
+    end
+    self._cached_font_size = new_layout.title_font_size
     self._layout_cache = new_layout
     return true
 end
@@ -1530,6 +2131,12 @@ function M:mount(manager)
         self._title_prim = nil
         self._bags_prim = nil
         self._bags_label_prim = nil
+        self._bags_icon_prim = nil
+        self._bags_square_prim = nil
+        self._bags_square_fill_prim = nil
+        self._backgrounds = nil
+        self._bg_mesh = nil
+        self._bg_mesh_geom = nil
     end
 
     local status, existing = safe_call(parent, "child", MISSION_ROOT_NAME)
@@ -1592,6 +2199,14 @@ function M:unmount()
     self._title_prim = nil
     self._bags_prim = nil
     self._bags_label_prim = nil
+    self._bags_icon_prim = nil
+    self._bags_square_prim = nil
+    self._bags_square_fill_prim = nil
+    self._backgrounds = nil
+    self._background_root = nil
+    self._bg_oblique = nil
+    self._bg_mesh = nil
+    self._bg_mesh_geom = nil
     self._parent_panel = nil
     self._mounted = false
     self._layout_cache = nil
@@ -1605,6 +2220,11 @@ function M:unmount()
     self._cached_title_visible = nil
     self._cached_bags_visible = nil
     self._cached_bags_label_visible = nil
+    self._cached_bags_icon_visible = nil
+    self._cached_square_visible = nil
+    self._cached_square_fill_visible = nil
+    self._bags_label_fit = nil
+    self._bg_mesh_geom = nil
     return true
 end
 
@@ -1744,6 +2364,14 @@ function M:update(manager, t, dt)
         self._title_prim = nil
         self._bags_prim = nil
         self._bags_label_prim = nil
+        self._bags_icon_prim = nil
+        self._bags_square_prim = nil
+        self._bags_square_fill_prim = nil
+        self._backgrounds = nil
+        self._background_root = nil
+        self._bg_oblique = nil
+        self._bg_mesh = nil
+        self._bg_mesh_geom = nil
         self._mounted = false
         self._layout_cache = nil
         self._render_verified = false

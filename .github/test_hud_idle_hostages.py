@@ -1,0 +1,209 @@
+"""R7: replace only the visible stock hostage counter in quiet play."""
+import unittest
+
+from test_hud_assault_render import _lua_with_assault_state
+
+
+class IdleHostages(unittest.TestCase):
+    def idle(self, count=4):
+        lua, ok = _lua_with_assault_state(assault_mode=False, assault_number=0, hostages=count)
+        self.assertTrue(ok)
+        lua.execute('''
+            rt, a, nv = kyohud.hud.runtime, kyohud.hud.assault, kyohud.hud.native_visibility
+            _na.num_hostages:set_text(tostring(managers.groupai:state():hostage_count()))
+            assert(_na.hostages_panel:visible() and _na.num_hostages:visible())
+            rt:mount(managers.hud)
+            a:update(managers.hud, 10, .05)
+            assert(not a._state.presenting and not a._root_panel:visible())
+            function covered(n)
+                assert(not _na.num_hostages:visible(), 'stock counter still visible')
+                assert(_na.hostages_panel:visible() and _na.hostages_bg_box:visible())
+                assert(_na.icon_assaultbox:visible() and _na.bg_leaf:visible())
+                assert(_na.text_panel:alpha() == .37 and _na.third_party:visible())
+                local owned = a._idle_hostages
+                assert(owned and owned._root_panel:visible() and owned._hostages_icon:visible())
+                assert(owned._hostages_prim:visible() and owned._hostages_prim:text() == n)
+                assert(owned._hostages_bg:visible() and not owned._converted_prim)
+                local count = 0
+                for _, e in ipairs(nv._entries) do
+                    if e.owner == 'assault' then count = count + 1 end
+                end
+                assert(count == 7)
+            end
+        ''')
+        return lua
+
+    def test_idle_only_then_disable(self):
+        self.idle().execute('''
+            covered('4')
+            local root = a._idle_hostages._root_panel
+            managers.groupai:state()._hostage_count = 12
+            _na.num_hostages:set_text('12')
+            a:update(managers.hud, 11, .05)
+            covered('12')
+            assert(root == a._idle_hostages._root_panel)
+            kyohud.settings.enable_assault = false
+            a:refresh_settings(managers.hud)
+            assert(_na.num_hostages:visible() and _na.hostages_icon:visible())
+            assert(not alive(root) or not root:visible())
+        ''')
+
+    def test_hidden_native_and_alerts_win(self):
+        self.idle(0).execute('''
+            covered('0')
+            local root = a._idle_hostages._root_panel
+            _na.hostages_panel:set_visible(false)
+            a:update(managers.hud, 10.1, .05)
+            assert(not root:visible() and _na.num_hostages:visible())
+            _na.hostages_panel:set_visible(true)
+            managers.hud._hud_assault_corner._point_of_no_return = true
+            a:update(managers.hud, 10.2, .05)
+            assert(not root:visible() and _na.hostages_icon:visible())
+            managers.hud._hud_assault_corner._point_of_no_return = false
+            a:update(managers.hud, 10.3, .05)
+            covered('0')
+        ''')
+
+    def test_handoff_and_resize_preserve_two_digits(self):
+        self.idle(12).execute('''
+            covered('12')
+            local root = a._idle_hostages._root_panel
+            managers.groupai:state()._assault_mode = true
+            a:update(managers.hud, 11, .05)
+            assert(a._root_panel:visible() and not root:visible(), 'handoff')
+            assert(a._hostages_prim:text() == '12' and not _na.num_hostages:visible())
+            for _, scale in ipairs({.95, 1.05, 1}) do
+                kyohud.settings.hud_scale = scale
+                a:refresh_settings(managers.hud)
+                assert(a._root_panel:visible() and a:_verify_render(), 'scaled counter')
+                local _, _, w = a._hostages_prim:text_rect()
+                assert(math.abs(a._hostages_prim:w() - w) < .5)
+            end
+        ''')
+
+    def test_actual_readback_before_mask_and_probe_stop(self):
+        self.idle().execute('''
+            covered('4')
+            local row = a._idle_hostages
+            local old = row._hostages_prim.set_text
+            _na.num_hostages:set_text('7')
+            row._hostages_prim.set_text = function() end
+            a:update(managers.hud, 10.1, .05)
+            assert(_na.num_hostages:visible() and not row._root_panel:visible())
+            row._hostages_prim.set_text = old
+            local open = io.open
+            io.open = function(path)
+                if path:find('KYO_RESIDUAL_PERF') then return {close=function() end} end
+            end
+            rt:_residual_load();io.open = open
+            local p = rt._residual_probe
+            assert(p and not p.active and p.phases.assault_idle.count == 0)
+            p.active = true
+            a:update(managers.hud, 10.2, .05)
+            covered('7')
+            assert(p.phases.assault_idle.count == 1)
+            p.done = true
+            a:update(managers.hud, 10.3, .05)
+            assert(p.phases.assault_idle.count == 1)
+        ''')
+
+    def test_failed_mesh_on_resize_does_not_cover_native(self):
+        lua, ok = _lua_with_assault_state()
+        self.assertTrue(ok)
+        lua.execute('''
+            kyohud.hud.runtime:mount(managers.hud)
+            local a = kyohud.hud.assault
+            a:update(managers.hud, 1, .05)
+            assert(a._native_acquired and a._bg_poly)
+            local plate = a._bg_rect
+            local add = plate.add_triangles
+            function plate:add_triangles() error('mesh rejected') end
+            kyohud.settings.hud_scale = .95
+            a:refresh_settings(managers.hud)
+            assert(not a._native_acquired and _na.num_hostages:visible(), 'incomplete plate')
+            plate.add_triangles = add
+            a:update(managers.hud, 2, .05)
+            assert(a._native_acquired and #plate._triangles == 6)
+        ''')
+
+    def test_independent_plate_alpha_handoff(self):
+        self.idle(0).execute("""
+            covered('0')
+            local p = a._status_bg
+            local set = p.set_color
+            function p:set_color(c)
+                local alpha = self:alpha()
+                set(self,c)
+                self:set_alpha(alpha)
+            end
+            p:set_alpha(1)
+            managers.groupai:state()._assault_mode = true
+            a:update(managers.hud, 99, .01)
+            assert(a._native_acquired and a._root_panel:visible(), 'status alpha fallback')
+            assert(math.abs(p:alpha()-237/255)<.001)
+        """)
+
+    def test_optional_refusal_trace(self):
+        for enabled in (False, True):
+            lua, ok = _lua_with_assault_state()
+            self.assertTrue(ok)
+            lua.globals().enabled = enabled
+            lua.execute("""
+                local orig = io.open
+                function io.open(path, ...)
+                    if path:find('KYO_R7_TRACE') then
+                        if enabled then return {close=function() end} end
+                        return nil
+                    end
+                    return orig(path, ...)
+                end
+                local messages = {}
+                function log(s)
+                    if s:find('[R7]',1,true) then messages[#messages+1]=s end
+                end
+                local a = kyohud.hud.assault
+                kyohud.hud.runtime:mount(managers.hud)
+                io.open = orig
+                a:update(managers.hud, 1, .01)
+                assert(a._native_acquired)
+                local icon = a._converted_icon
+                local getter = icon.texture_name
+                function icon:texture_name() return 'wrong' end
+                for n=2,22 do a:update(managers.hud,n,.01) end
+                assert(not a._native_acquired and _na.num_hostages:visible())
+                assert(#messages == (enabled and 1 or 0), 'trace budget')
+                if enabled then assert(messages[1]:find('converted_icon_texture_mismatch')) end
+                icon.texture_name = getter
+                a:update(managers.hud,23,.01)
+                assert(a._native_acquired)
+            """)
+
+    def test_callable_vector_handoff(self):
+        lua, ok = _lua_with_assault_state(assault_mode=False, assault_number=0, hostages=0, converted_alive=0)
+        self.assertTrue(ok)
+        lua.execute("""
+            local vector = Vector3
+            Vector3 = setmetatable({}, {__call=function(_, ...) return vector(...) end})
+            _init_fp._w, _init_fp._h = 1280, 720
+            local a = kyohud.hud.assault
+            kyohud.hud.runtime:mount(managers.hud)
+            a:update(managers.hud, 20, .01)
+            assert(a._native_targets.idle)
+            local plate = a._idle_hostages._layout_cache.counter_hostages
+            assert(plate.x0t > plate.x0b and plate.bx == 0, 'idle left cut')
+            managers.groupai:state()._assault_mode = true
+            a:update(managers.hud, 99, .01)
+            assert(a._native_acquired and a._root_panel:visible())
+            assert(a._bg_poly and a._status_bg_poly, 'rectangular assault')
+            assert(a._hostages_bg_poly and a._converted_bg_poly)
+        """)
+
+    def test_ownership_conflict_does_not_rehide(self):
+        self.idle().execute('''
+            covered('4')
+            _na.hostages_icon:set_visible(true)
+            a:update(managers.hud, 10.1, .05)
+            a:update(managers.hud, 11, .05)
+            assert(_na.num_hostages:visible() and _na.hostages_icon:visible())
+            assert(not a._idle_hostages._root_panel:visible())
+        ''')

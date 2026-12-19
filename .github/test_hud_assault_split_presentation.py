@@ -37,7 +37,7 @@ class SplitPresentationTests(unittest.TestCase):
         lua.execute('''
             _title=A._title_a
             _state=A._ticker_a
-            _logo_x=A._glyph_prim:x()
+            assert(A._glyph_prim==nil, "R7 V3 removes the owned status glyph")
             local x,y,w,h=_state:text_rect()
             _prep_ink=w
             _prep_width=A._ticker_panel:w()
@@ -59,14 +59,18 @@ class SplitPresentationTests(unittest.TestCase):
             _build_width=A._ticker_panel:w()
             _build_title_width=A._title_panel:w()
             _same=A._title_a==_title and A._ticker_a==_state
-                and A._glyph_prim:x()==_logo_x
+                and A._glyph_prim==nil
         ''')
         es=lua.eval('A._layout_cache.es')
         for phase in ('prep','build'):
             self.assertGreaterEqual(lua.eval('_'+phase+'_width'),lua.eval('_'+phase+'_ink'))
-            self.assertLessEqual(lua.eval('_'+phase+'_width')-lua.eval('_'+phase+'_ink'),3*es)
-        self.assertLess(lua.eval('_build_width'),lua.eval('_prep_width'))
-        self.assertGreater(lua.eval('_build_title_width'),lua.eval('_prep_title_width'))
+            self.assertGreater(lua.eval('_'+phase+'_width'),0)
+        self.assertLessEqual(lua.eval('_prep_width')-lua.eval('_prep_ink'),3*es+1e-6)
+        # R7 V3 uses a fixed 121es state cell and a fixed 219es title cell.
+        self.assertAlmostEqual(lua.eval('_prep_width'), 121*es)
+        self.assertAlmostEqual(lua.eval('_build_width'), 121*es)
+        self.assertAlmostEqual(lua.eval('_prep_title_width'), 219*es)
+        self.assertAlmostEqual(lua.eval('_build_title_width'), 219*es)
         self.assertGreaterEqual(lua.eval('_transition_width'),lua.eval('_prep_ink'))
         for flag in ('_start_cert','_mid_cert','_settle_cert','_same'):
             self.assertTrue(lua.eval(flag),flag)
@@ -90,6 +94,25 @@ class SplitPresentationTests(unittest.TestCase):
         self.assertNotIn('DIFFICILE',lua.eval('A._title_a:text()'))
         self.assertTrue(lua.eval('A:_verify_render() and A._native_acquired'))
 
+    def test_lowercase_difficulty_localization_is_uppercased_with_utf8_accents(self):
+        lua=make_banner()
+        lua.execute('''
+            local base_text=managers.localization.text
+            function managers.localization:text(k)
+                if k=='menu_difficulty_hard' then return 'très difficile' end
+                return base_text(k)
+            end
+            local state=managers.groupai:state()
+            state._task_data.assault.phase='build'
+            state._assault_mode=true
+            managers.hud._hud_assault_corner._assault=true
+            managers.hud:sync_start_assault(1)
+            A:update(managers.hud,2,.1)
+        ''')
+        self.assertEqual(lua.eval('A._ticker_a:text()'),'TRÈS DIFFICILE')
+        self.assertNotIn('TRÈS DIFFICILE',lua.eval('A._title_a:text()'))
+        self.assertTrue(lua.eval('A:_verify_render() and A._native_acquired'))
+
     def test_split_geometry_workspace_and_scale_matrix(self):
         for width,height in ((1920,1080),(1280,720),(1680,1050)):
             for scale in (.95,1,1.05):
@@ -101,10 +124,43 @@ class SplitPresentationTests(unittest.TestCase):
                     lua.execute('local x,y,w,h=A._ticker_a:text_rect(); _state_ink=w')
                     ink=lua.eval('_state_ink')
                     self.assertGreaterEqual(lua.eval('A._ticker_panel:w()'),ink)
-                    self.assertLessEqual(lua.eval('A._ticker_panel:w()')-ink,3*expected+1e-6)
-                    self.assertAlmostEqual(lua.eval('A._title_panel:w()+A._ticker_panel:w()'),316*expected)
+                    self.assertAlmostEqual(lua.eval('A._ticker_panel:w()'),121*expected)
+                    self.assertAlmostEqual(lua.eval('A._title_panel:w()'),219*expected)
+                    self.assertAlmostEqual(lua.eval('A._title_panel:w()+A._ticker_panel:w()'),340*expected)
                     self.assertTrue(lua.eval('A:_verify_render() and A._native_acquired'))
+                    self.assertAlmostEqual(lua.eval('A._ticker_a:x()'), 0)
                     self.assertTrue(lua.eval('A._ticker_b:x() > A._ticker_panel:w()'))
+
+    def test_larger_cells_and_v3_plate_geometry(self):
+        lua=make_banner(width=1920,height=1080,scale=1)
+        lua.execute('''
+            local g=A._layout_cache
+            assert(math.abs(g.root_w-383)<1e-6 and math.abs(g.root_h-78)<1e-6)
+            assert(math.abs(g.counter_w-66)<1e-6 and math.abs(g.counter_h-34)<1e-6)
+            assert(math.abs(g.counter_gap-5)<1e-6 and math.abs(g.counter_y-44)<1e-6)
+            assert(g.counter_font==22 and math.abs(g.icon_size-24)<1e-6)
+            assert(math.abs(g.icon_gap-6)<1e-6 and math.abs(g.cell_pad-10)<1e-6)
+            assert(math.abs(g.ticker_font-20)<1e-6)
+            local function near(a,b) assert(math.abs(a-b)<1e-6, a..' ~= '..b) end
+            near(g.title_plate.w,241); near(g.title_plate.h,40)
+            near(g.status_plate.x,246); near(g.status_plate.w,137)
+            near(g.counter_hostages.x,246); near(g.counter_converted.x,317)
+            near(g.counter_hostages.h,34); near(g.counter_converted.h,34)
+            assert(g.title_plate.slant_r and not g.title_plate.slant_l)
+            assert(g.status_plate.slant_l and not g.status_plate.slant_r)
+            assert(g.counter_hostages.slant_r and g.counter_converted.slant_l)
+            -- larger cells are realized by rendered counter primitives
+            near(A._hostages_bg:y(),44); near(A._hostages_bg:h(),34)
+            near(A._hostages_bg:x(),g.counter_hostages.bx)
+            near(A._hostages_bg:w(),g.counter_hostages.bw)
+            near(A._hostages_icon:w(),24); near(A._hostages_icon:h(),24)
+            near(A._converted_icon:w(),24); near(A._converted_icon:h(),24)
+            near(A._hostages_prim:font_size(),22)
+            near(A._converted_prim:font_size(),22)
+            near(A._hostages_prim:y(),44); near(A._hostages_prim:h(),34)
+            assert(A._glyph_prim==nil)
+            assert(A:_verify_render() and A._native_acquired)
+        ''')
 
     def test_main_scrolls_and_localized_state_stays_fixed(self):
         for language,title,state,difficulty in (
@@ -125,7 +181,8 @@ class SplitPresentationTests(unittest.TestCase):
                     _same=_title==A._title_a and _state==A._ticker_a
                     local tp,sp=_title:parent(),_state:parent()
                     _separated=tp:parent()==A._root_panel and sp:parent()==A._root_panel
-                        and tp:x()+tp:w()<=sp:x() and sp:x()+sp:w()<=A._glyph_prim:x()
+                        and tp:x()+tp:w()<=sp:x() and sp:x()+sp:w()<=A._root_panel:w()
+                        and A._glyph_prim==nil
                     local x,y,w,h=_state:text_rect()
                     _fits=w<=sp:w() and h<=sp:h()
                 ''')
@@ -194,7 +251,7 @@ class SplitPresentationTests(unittest.TestCase):
             'A._title_a:set_alpha(.2)',
             'A._title_a:set_layer(9)',
             'A._title_a:set_color(Color(1,.8,.1,.3))',
-            'A._title_divider:set_x(A._title_divider:x()+8)',
+            'A._title_b:set_x(A._title_b:x()+8)',
             'A._title_panel:set_shape(99,0,20,20)',
         )
         for mutation in mutations:

@@ -1142,5 +1142,75 @@ class CasingCloseCoroutineTests(unittest.TestCase):
         ''')
 
 
+class CasingIdleAfterCloseTests(unittest.TestCase):
+    """Idle updates after a completed close keep native restoration stable."""
+
+    def test_idle_after_close_keeps_native_restored_and_no_reacquire(self):
+        lua, ok = _lua_with_casing_close_fixture()
+        self.assertTrue(ok, "fixture prerequisite must exist")
+        lua.execute(r'''
+            local RT = kyohud.hud.runtime
+            local AL = kyohud.hud.alerts
+            local nv = kyohud.hud.native_visibility
+
+            RT:mount(managers.hud)
+            managers.hud:show_casing(nil)
+            RT:update(managers.hud, 1.0, 0.05)
+            assert(AL._casing_native_acquired == true, "prereq: acquired")
+
+            managers.hud:hide_casing()
+            for i = 1, 30 do
+                _resume_coroutines(0.05)
+            end
+            RT:update(managers.hud, 1.05, 0.05)
+
+            local function count_alerts()
+                local n = 0
+                for _, e in ipairs(nv._entries or {}) do
+                    if e.owner == "alerts" then n = n + 1 end
+                end
+                return n
+            end
+            local function assert_idle_native()
+                assert(_na.casing_panel:visible() == true)
+                assert(_na.casing_bg_box:visible() == false)
+                assert(_na.icon_casingbox:visible() == true
+                    and math.abs(_na.icon_casingbox:alpha() - 0) < 0.001)
+                for _, leaf in ipairs({_na.cas_bg, _na.cas_lt, _na.cas_lb, _na.cas_rt}) do
+                    assert(leaf:visible() == true
+                        and math.abs(leaf:alpha() - 0.43) < 0.001)
+                end
+                assert(_na.cas_rb:visible() == false
+                    and math.abs(_na.cas_rb:alpha() - 0.43) < 0.001)
+                assert(math.abs(_na.cas_text_panel:alpha() - 0.43) < 0.001)
+                assert(_na.decoy_tp:visible() == true
+                    and math.abs(_na.decoy_tp:alpha() - 0.55) < 0.001)
+                assert(_na.cas_third_party:visible() == true
+                    and math.abs(_na.cas_third_party:alpha() - 0.59) < 0.001)
+            end
+
+            assert(AL._casing_closing == false, "close must be complete")
+            assert(AL._casing_active == false and AL._casing_mode == nil,
+                "completed close clears captured casing mode")
+            assert(count_alerts() == 0, "completed close releases native")
+            assert(AL._casing_root_panel == nil
+                or AL._casing_root_panel:visible() == false,
+                "owned casing root stays hidden after close")
+            assert_idle_native()
+
+            local pid = _panel_id
+            for i = 1, 6 do
+                RT:update(managers.hud, 2.0 + i * 0.6, 0.05)
+                _resume_coroutines(0.05)
+            end
+            assert(count_alerts() == 0, "idle updates must not reacquire casing")
+            assert(AL._casing_root_panel == nil
+                or AL._casing_root_panel:visible() == false,
+                "idle updates must not re-show owned casing")
+            assert(_panel_id == pid, "idle updates must not allocate primitives")
+            assert_idle_native()
+        ''')
+
+
 if __name__ == '__main__':
     unittest.main()

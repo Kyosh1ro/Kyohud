@@ -89,7 +89,7 @@ class AssaultCallCostTests(unittest.TestCase):
         lua.execute('''
             local a=kyohud.hud.assault
             for _,check in ipairs({a._verify_render_light,a._verify_render}) do
-                for _,p in ipairs({a._title_panel,a._title_a,a._title_b,a._title_divider}) do
+                for _,p in ipairs({a._title_panel,a._title_a,a._title_b}) do
                     local alpha,n=p.alpha,0
                     function p:alpha() n=n+1; return alpha(self) end
                     assert(check(a) and n==1, 'title alpha reads: '..n)
@@ -131,13 +131,14 @@ class AssaultCallCostTests(unittest.TestCase):
             local a=kyohud.hud.assault
             assert(a:_verify_render() and a._native_acquired)
             local parts={a._root_panel,a._bg_rect,a._ticker_panel,a._ticker_a,a._ticker_b,
-                a._hostages_prim,a._converted_prim,a._hostages_bg,a._converted_bg,a._hostages_icon,a._converted_icon}
+                a._hostages_prim,a._converted_prim,a._hostages_bg,a._converted_bg,a._hostages_icon,a._converted_icon,
+                a._title_panel,a._title_a,a._title_b}
             local rects,shapes=0,0
             local function shape(p)
                 shapes=shapes+1
                 return p._x,p._y,p._w,p._h
             end
-            for i=1,11 do parts[i].shape=shape end
+            for i=1,#parts do parts[i].shape=shape end
             for i=6,7 do
                 local read=parts[i].text_rect
                 parts[i].text_rect=function(p) rects=rects+1; return read(p) end
@@ -161,7 +162,7 @@ class AssaultCallCostTests(unittest.TestCase):
             p.shape=shape; assert(a:_verify_render())
             return reads,boxes,n-first,drift
         ''')
-        self.assertEqual(result, (20*2, 20*11, 0, False))
+        self.assertEqual(result, (20*2, 20*14, 0, False))
 
     def test_replaced_frame_leaf_cannot_validate_the_previous_native_set(self):
         lua, ok = _lua_with_assault_state()
@@ -242,18 +243,18 @@ class AssaultCallCostTests(unittest.TestCase):
         lua.execute('''
             local a=kyohud.hud.assault
             local parts={a._root_panel,a._ticker_panel,a._ticker_a,a._ticker_b,
-                a._title_panel,a._title_a,a._title_b,a._title_divider}
+                a._title_panel,a._title_a,a._title_b}
             local function shape(p)
                 p.reads=p.reads+1
                 return p._x,p._y,p._w,p._h
             end
-            for i=1,8 do parts[i].reads=0; parts[i].shape=shape end
+            for i=1,7 do parts[i].reads=0; parts[i].shape=shape end
             assert(a:_verify_render_light())
-            for i=1,8 do
+            for i=1,7 do
                 local p=parts[i]
                 assert(p.reads==1,'missing compound read '..i)
             end
-            for i=1,8 do
+            for i=1,7 do
                 local p=parts[i]
                 p.shape=function() return p._x,p._y,nil,p._h end
                 assert(not a:_verify_render_light())

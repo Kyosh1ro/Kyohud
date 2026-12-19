@@ -64,13 +64,11 @@ class AlertsLateEnableNilTweakTests(unittest.TestCase):
             assert(pnr_timer:text() == "00:12",
                 "RED: pnr_timer text for 12.9s must be '00:12', got " .. tostring(pnr_timer:text()))
 
-            local status_text = pnr_status:text()
-            assert(type(status_text) == "string" and #status_text > 0,
-                "RED: pnr_status must be nonempty")
-            assert(not status_text:find("^LOC:"),
-                "RED: pnr_status must not be raw LOC fallback, got " .. tostring(status_text))
-            assert(status_text:upper():find("OUTSIDE") ~= nil,
-                "RED: pnr_status when is_inside=false must contain OUTSIDE, got " .. tostring(status_text))
+            assert(pnr_status == nil,
+                "R7: PNR must not render inside/outside status")
+            local title_text = AL._root_panel:child("pnr_title"):text()
+            assert(type(title_text) == "string" and #title_text > 0 and not title_text:find("^LOC:"),
+                "RED: pnr_title must be nonempty and not raw LOC fallback")
 
             local alerts_nv = 0
             for _, e in ipairs(nv._entries or {}) do
@@ -191,12 +189,10 @@ class AlertsCoroutineAbortAndRecoveryTests(unittest.TestCase):
             assert(new_pnr_timer:text() == "00:45",
                 "RED: new pnr_timer text for 45s must be '00:45', got " .. tostring(new_pnr_timer:text()))
 
-            local new_status_text = new_pnr_status:text()
-            assert(type(new_status_text) == "string" and #new_status_text > 0,
-                "RED: new pnr_status must be nonempty")
-            assert(new_status_text:upper():find("INSIDE") ~= nil,
-                "RED: new pnr_status when is_inside=true must contain INSIDE, got "
-                .. tostring(new_status_text))
+            assert(new_pnr_status == nil,
+                "R7: recovered PNR must not create inside/outside status")
+            assert(type(AL._root_panel:child("pnr_title")) == "table",
+                "R7: recovered PNR must keep its title")
 
             local new_alerts_nv = 0
             for _, e in ipairs(nv._entries or {}) do
