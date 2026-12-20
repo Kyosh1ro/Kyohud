@@ -2069,6 +2069,19 @@ function KH.compute_buff_row_layout(
 end
 
 
+-- Keep the foreground metrics and horizontal footprint, including split values.
+-- Stack counts already sit on an opaque badge and need no second glyph.
+local function buff_text(panel, p)
+    local face = panel:text(p)
+    local shadow = panel:text({
+        text = p.text, font = p.font, font_size = p.font_size,
+        align = p.align, vertical = p.vertical, color = Color.black,
+        x = p.x, y = p.y + 1, w = p.w, h = p.h,
+        layer = p.layer - 1, alpha = p.alpha,
+    })
+    return face, shadow
+end
+
 -- Only permanent, non-animated frames can join the retained face. The
 -- time-varying frame and its two perimeter strokes stay in paint order.
 local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alpha, font,
@@ -2155,19 +2168,19 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             local reduction_w = #reduction_part * seg_adv
             local total_w = bonus_w + sep_adv + reduction_w
             local seg_x = frame_x + (frame_w - total_w) * 0.5
-            panel:text({
+            buff_text(panel, {
                 text = bonus_part, font = vt_font, font_size = vt_font_size,
                 color = RENDER_CACHES.underdog_bonus_color, align = "left",
                 vertical = "center", x = seg_x, y = vt_y,
                 w = bonus_w, h = buff_text_h, layer = 102, alpha = buff_alpha,
             })
-            panel:text({
+            buff_text(panel, {
                 text = sep, font = vt_font, font_size = vt_font_size,
                 color = Color.white, align = "center",
                 vertical = "center", x = seg_x + bonus_w, y = vt_y,
                 w = sep_adv, h = buff_text_h, layer = 102, alpha = buff_alpha,
             })
-            panel:text({
+            buff_text(panel, {
                 text = reduction_part, font = vt_font, font_size = vt_font_size,
                 color = RENDER_CACHES.underdog_reduction_color, align = "left",
                 vertical = "center", x = seg_x + bonus_w + sep_adv, y = vt_y,
@@ -2179,7 +2192,7 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             local lone_color = string.sub(buff.value_text, 1, 1) == "-"
                 and RENDER_CACHES.underdog_reduction_color
                 or RENDER_CACHES.underdog_bonus_color
-            panel:text({
+            buff_text(panel, {
                 text = buff.value_text, font = vt_font, font_size = vt_font_size,
                 color = lone_color, align = "center", vertical = "center",
                 x = frame_x, y = vt_y, w = frame_w, h = buff_text_h,
@@ -2187,7 +2200,7 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             })
         end
     elseif buff.value_text then
-        panel:text({
+        buff_text(panel, {
             text      = buff.value_text,
             font      = font,
             font_size = math.max(8, clamp(size * 0.38, 11, 15) * buff_text_scale),
@@ -2203,11 +2216,19 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
         })
     end
 
+    -- Keep long translations at their original size. The short captions can
+    -- use more of the existing line height without changing row reservations.
+    local label_size
+    if top_label or timer_label then
+        local short = #(top_label or timer_label) <= 7
+        local em = short and math.min(14, size * 0.36) or clamp(size * 0.3, 9, 12)
+        label_size = math.max(8, em * buff_text_scale)
+    end
     if top_label then
-        panel:text({
+        buff_text(panel, {
             text      = top_label,
             font      = font,
-            font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
+            font_size = label_size,
             color     = HUD_ACCENT_COLOR,
             align     = "center",
             vertical  = "center",
@@ -2256,10 +2277,10 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
     -- contributes nothing to these composite indicators. Otherwise, timer
     -- text is tinted by the emergency state.
     if timer_label then
-        panel:text({
+        buff_text(panel, {
             text      = timer_label,
             font      = font,
-            font_size = math.max(8, clamp(size * 0.3, 9, 12) * buff_text_scale),
+            font_size = label_size,
             color     = HUD_ACCENT_COLOR,
             align     = "center",
             vertical  = "center",
@@ -2271,7 +2292,7 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             alpha     = buff_alpha,
         })
     elseif timer_text then
-        local timer = panel:text({
+        local timer, shadow = buff_text(panel, {
             text      = timer_text,
             font      = font,
             font_size = math.max(8, 14 * buff_text_scale),
@@ -2284,7 +2305,7 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             layer     = 102,
             alpha     = timer_alpha,
         })
-        if view then view.timer = timer end
+        if view then view.timer, view.timer_shadow = timer, shadow end
     end
 end
 
@@ -2292,7 +2313,8 @@ local function update_face(view, alpha, text, color, timer_alpha)
     if view.buff_alpha ~= alpha then
         for i = view.first, #view do
             local leaf = view[i]
-            if leaf ~= view.timer and leaf:set_alpha(leaf == view.badge and alpha * 0.78 or alpha) == false then
+            if leaf ~= view.timer and leaf ~= view.timer_shadow
+                    and leaf:set_alpha(leaf == view.badge and alpha * 0.78 or alpha) == false then
                 error("HUD buff alpha refused")
             end
         end
@@ -2301,7 +2323,9 @@ local function update_face(view, alpha, text, color, timer_alpha)
     local timer = view.timer
     if timer then
         if view.timer_text ~= text then
-            if timer:set_text(text) == false then error("HUD timer text refused") end
+            if timer:set_text(text) == false or view.timer_shadow:set_text(text) == false then
+                error("HUD timer text refused")
+            end
             view.timer_text = text
         end
         if view.timer_color ~= color then
@@ -2309,7 +2333,9 @@ local function update_face(view, alpha, text, color, timer_alpha)
             view.timer_color = color
         end
         if view.timer_alpha ~= timer_alpha then
-            if timer:set_alpha(timer_alpha) == false then error("HUD timer alpha refused") end
+            if timer:set_alpha(timer_alpha) == false or view.timer_shadow:set_alpha(timer_alpha) == false then
+                error("HUD timer alpha refused")
+            end
             view.timer_alpha = timer_alpha
         end
     end
@@ -2485,7 +2511,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
             views[idx] = view
         end
         if view then
-            view.badge, view.timer = nil, nil
+            view.badge, view.timer, view.timer_shadow = nil, nil, nil
             if view:translate(offset) and (#view == 0 or pcall(view.reset, view)) and pcall(paint_cell, view, view, buff, pos, layout,
                     size, alpha, buff_alpha, font, dynamic, label, placement, timer_text, timer_color, timer_alpha) then
                 view.layout, view.alpha, view.font = layout.revision, alpha, font
@@ -2519,7 +2545,7 @@ end
 -- ══════════════════════════════════════════════════
 -- Dessin du HUD
 -- ═══════════════════════════════════════════════════
-local function draw_unprofiled(self)
+local function draw_unprofiled(self, capture)
     if not (self._panel and alive(self._panel)) then return end
 
     local s = self.settings
@@ -2708,6 +2734,7 @@ local function draw_unprofiled(self)
     KH:render_killfeed(self._panel, w, h, size, alpha, radius)
 
     if #buff_list > 0 then
+        local cell_start = capture and capture:_residual_stamp()
         local frame_pad_x = layout.frame_pad_x
         local frame_pad_y = layout.frame_pad_y
         for idx = 1, layout.visible_count do
@@ -2741,6 +2768,7 @@ local function draw_unprofiled(self)
             if self._buff_views then drop_timer(self._buff_views, layout.slot_count) end
             present_cell(self, layout.slot_count, nil, layout.positions[layout.slot_count], layout, size, alpha)
         end
+        if cell_start then capture:_residual_record("buff_cells", cell_start) end
     else
         if self._buff_views then self:TrimBuffViews(0) end
         if self._placement then
@@ -2767,7 +2795,7 @@ function KH:draw()
         return draw_unprofiled(self)
     end
     local start = rt:_residual_stamp()
-    local result = draw_unprofiled(self)
+    local result = draw_unprofiled(self, rt)
     rt:_residual_record("combat_draw", start)
     return result
 end

@@ -127,7 +127,7 @@ class DesktopSubtitleTests(unittest.TestCase):
             local shifted=cell:y(); u.frame(.06)
             assert(cell:y()==shifted and kh._buff_views[1].panel==cell,'placement drift')
             u.surface:hide(); u.frame(.001)
-            assert(cell:y()==idle and notice_gui.count_in(notice_gui.combat(),'+10%')==1)
+            assert(cell:y()==idle and notice_gui.count_in(notice_gui.combat(),'+10%')==2) -- face + shadow
         """)
 
     def test_replacement_presenter_uses_classic_projection_without_stock_events(self):

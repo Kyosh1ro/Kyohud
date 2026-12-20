@@ -202,23 +202,23 @@ class BuffEdgeCacheCollisionTests(unittest.TestCase):
             assert(edge_a ~= edge_b,
                 "edge gradient tables must be distinct for colliding pairs")
 
-            assert(math.abs(edge_a[2].a - 0.8 * 0.34) < 1e-9,
-                "edge_a[2].a expected " .. tostring(0.8*0.34)
+            assert(math.abs(edge_a[2].a - 0.8 * 0.46) < 1e-9,
+                "edge_a[2].a expected " .. tostring(0.8*0.46)
                 .. " got " .. tostring(edge_a[2].a))
-            assert(math.abs(edge_a[4].a - 0.8 * 0.66) < 1e-9,
-                "edge_a[4].a expected " .. tostring(0.8*0.66)
+            assert(math.abs(edge_a[4].a - 0.8 * 0.54) < 1e-9,
+                "edge_a[4].a expected " .. tostring(0.8*0.54)
                 .. " got " .. tostring(edge_a[4].a))
-            assert(math.abs(edge_a[6].a - 0.8) < 1e-9,
-                "edge_a[6].a expected 0.8 got " .. tostring(edge_a[6].a))
+            assert(math.abs(edge_a[6].a - 0.8 * 0.62) < 1e-9,
+                "edge_a[6].a expected " .. tostring(0.8*0.62) .. " got " .. tostring(edge_a[6].a))
 
-            assert(math.abs(edge_b[2].a - 0.2 * 0.34) < 1e-9,
-                "edge_b[2].a expected " .. tostring(0.2*0.34)
+            assert(math.abs(edge_b[2].a - 0.2 * 0.46) < 1e-9,
+                "edge_b[2].a expected " .. tostring(0.2*0.46)
                 .. " got " .. tostring(edge_b[2].a))
-            assert(math.abs(edge_b[4].a - 0.2 * 0.66) < 1e-9,
-                "edge_b[4].a expected " .. tostring(0.2*0.66)
+            assert(math.abs(edge_b[4].a - 0.2 * 0.54) < 1e-9,
+                "edge_b[4].a expected " .. tostring(0.2*0.54)
                 .. " got " .. tostring(edge_b[4].a))
-            assert(math.abs(edge_b[6].a - 0.2) < 1e-9,
-                "edge_b[6].a expected 0.2 got " .. tostring(edge_b[6].a))
+            assert(math.abs(edge_b[6].a - 0.2 * 0.62) < 1e-9,
+                "edge_b[6].a expected " .. tostring(0.2*0.62) .. " got " .. tostring(edge_b[6].a))
 
             assert(edge_b[2].b > 0.5,
                 "edge_b color must carry blue; got b=" .. tostring(edge_b[2].b))
@@ -243,11 +243,11 @@ class BuffEdgeCacheCollisionTests(unittest.TestCase):
             assert(footer_a ~= footer_b,
                 "footer gradient tables must be distinct for colliding pairs")
 
-            assert(math.abs(footer_a[2].a - 0.8 * 0.8) < 1e-9,
-                "footer_a[2].a expected " .. tostring(0.8*0.8)
+            assert(math.abs(footer_a[2].a - 0.8 * 0.56) < 1e-9,
+                "footer_a[2].a expected " .. tostring(0.8*0.56)
                 .. " got " .. tostring(footer_a[2].a))
-            assert(math.abs(footer_b[2].a - 0.2 * 0.8) < 1e-9,
-                "footer_b[2].a expected " .. tostring(0.2*0.8)
+            assert(math.abs(footer_b[2].a - 0.2 * 0.56) < 1e-9,
+                "footer_b[2].a expected " .. tostring(0.2*0.56)
                 .. " got " .. tostring(footer_b[2].a))
         ''')
 
@@ -374,7 +374,7 @@ class BuffCacheReuseTests(unittest.TestCase):
                 "0.6 and 0.6001 share quantized bucket; must reuse cached footer")
             assert(first_outline == second_outline,
                 "0.6 and 0.6001 share quantized bucket; must reuse cached outline")
-            assert(math.abs(first_edge_alpha - 0.6 * 0.34) < 1e-9,
+            assert(math.abs(first_edge_alpha - 0.6 * 0.46) < 1e-9,
                 "first-use alpha must be retained; got " .. tostring(first_edge_alpha))
 
             panel.gradients = {}

@@ -228,7 +228,11 @@ class DamageViewTests(unittest.TestCase):
     def test_rendered_transitions_hidden_preview_and_new_heist(self):
         self.vm.execute('''
             local draw, texts=kh._panel.text, {}
-            function kh._panel:text(s) texts[#texts+1]=s.text;return draw(self,s) end
+            function kh._panel:text(s)
+                if s.layer==102 then texts[#texts+1]=s.text
+                else assert(s.layer==101 and s.color==Color.black and texts[#texts]==s.text) end
+                return draw(self,s)
+            end
             local function step(expected, count)
                 texts={};Hooks.callbacks.KH_UpdateHUD(hud,100,.5)
                 assert(table.concat(texts,'|')==expected,table.concat(texts,'|'))

@@ -31,13 +31,14 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
         -- ── Cell frame geometry ──
         BUFF_CELL_LINE_WIDTH = 1,
+        BUFF_PROGRESS_SHADOW_ALPHA = 0.38,
         -- Risers reinforce gently from top to bottom, following the background
         -- gradient. The bottom bar lightens only at its ends: the base remains
         -- anchored and both junctions with the risers stay visible.
-        BUFF_CELL_EDGE_ALPHA_TOP    = 0.34,
-        BUFF_CELL_EDGE_ALPHA_MID    = 0.66,
-        BUFF_CELL_EDGE_ALPHA_BOTTOM = 1,
-        BUFF_CELL_FOOTER_ALPHA_END  = 0.8,
+        BUFF_CELL_EDGE_ALPHA_TOP    = 0.46,
+        BUFF_CELL_EDGE_ALPHA_MID    = 0.54,
+        BUFF_CELL_EDGE_ALPHA_BOTTOM = 0.62,
+        BUFF_CELL_FOOTER_ALPHA_END  = 0.56,
 
         -- ── Adaptive visual state thresholds ──
         BUFF_WARNING_RATIO        = 0.35,
@@ -143,9 +144,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         local bg_gradient = RENDER_CACHES.buff_cell_bg[bg_key]
         if not bg_gradient then
             bg_gradient = {
-                0, Color.black:with_alpha(0),
-                0.45, Color.black:with_alpha(alpha * 0.3),
-                1, Color.black:with_alpha(alpha * 0.82),
+                0, Color(0.05, 0.09, 0.13):with_alpha(math.min(1, alpha * 1.04)),
+                0.45, Color(0.04, 0.07, 0.10):with_alpha(math.min(1, alpha * 1.13)),
+                1, Color(0.02, 0.04, 0.06):with_alpha(math.min(1, alpha * 1.22)),
             }
             RENDER_CACHES.buff_cell_bg[bg_key] = bg_gradient
         end
@@ -223,7 +224,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         })
 
         if has_custom_outline then
-            local stroke = 2
+            local stroke = C.BUFF_CELL_LINE_WIDTH
             local outline_color = color_alpha_get(RENDER_CACHES.buff_cell_outline, color, bg_key)
             if not outline_color then
                 outline_color = color:with_alpha(math.min(1, alpha * 1.15))
@@ -340,10 +341,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             local halo, stroke = reuse[5], reuse[6]
             if halo:set_points(points) == false or stroke:set_points(points) == false then return false end
             if reuse.tint ~= color then
-                if halo:set_color(color) == false or stroke:set_color(color) == false then return false end
+                if stroke:set_color(color) == false then return false end
             end
             if reuse.tint ~= color or reuse.opacity ~= alpha then
-                if halo:set_alpha(alpha * 0.2) == false or stroke:set_alpha(alpha) == false then return false end
+                if halo:set_alpha(alpha * C.BUFF_PROGRESS_SHADOW_ALPHA) == false or stroke:set_alpha(alpha) == false then return false end
             end
             return true
         end
@@ -351,8 +352,8 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             x = origin_x, y = origin_y, w = w + 2 * padding, h = h + 2 * padding,
             points = points,
             line_width = line_width + 2,
-            color = color,
-            alpha = alpha * 0.2,
+            color = Color.black,
+            alpha = alpha * C.BUFF_PROGRESS_SHADOW_ALPHA,
             layer = layer,
         })
         panel:polyline({

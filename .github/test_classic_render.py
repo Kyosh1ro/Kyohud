@@ -150,9 +150,9 @@ class ClassicRenderTests(unittest.TestCase):
             kh:add_buff('a',{texture='a'},nil,nil,true,false,'new')
             kh:_record_heist_score(8); tick(100)
             assert(#other.kids==0 and violations==0 and label('new').parent==kh._panel)
-            assert(label('+8').parent==kh._panel and #leaves()==14)
+            assert(label('+8').parent==kh._panel and #leaves()==15)
             root.panel=nil; tick(100.1)
-            assert(#other.kids==0 and #leaves(nil,kh._panel)==0 and #leaves()==14)
+            assert(#other.kids==0 and #leaves(nil,kh._panel)==0 and #leaves()==15)
         """)
 
     def test_mid_build_failure_leaves_one_complete_copy_then_recovers(self):
@@ -165,9 +165,9 @@ class ClassicRenderTests(unittest.TestCase):
                 return child
             end
             kh:add_buff('a',{texture='a'},nil,nil,true,false,'new'); kh:_record_heist_score(8)
-            tick(100); assert(#leaves()==14 and #leaves(nil,kh._panel)==14 and #root.kids==1)
+            tick(100); assert(#leaves()==15 and #leaves(nil,kh._panel)==15 and #root.kids==1)
             root.panel=nil; tick(100.1)
-            assert(label('new') and label('+8') and #leaves()==14 and #leaves(nil,kh._panel)==0)
+            assert(label('new') and label('+8') and #leaves()==15 and #leaves(nil,kh._panel)==0)
         """)
 
     def test_tab_visibility_contract_preserves_score_buffs_and_live_cards(self):
@@ -332,6 +332,58 @@ class ClassicRenderTests(unittest.TestCase):
             kh:ResetHeistCombatState(); assert(#leaves()==0)
         """)
 
+    def test_buff_frame_stays_dark_under_the_clock_without_retinting_the_icon(self):
+        runtime().execute(r"""
+            local node=getmetatable(native)
+            function node:set_points(points) self.points={unpack(points)} end
+            function node:set_gradient_points(points) self.gradient_points=points end
+            init(); kh:add_buff('timed',{texture='a'},20,nil,false,true)
+            tick(100)
+            local icon=assert(leaves('bitmap')[1]); local tint=icon.color
+            local halo,stroke=unpack(leaves('polyline'))
+            local fill=leaves('gradient')[1].gradient_points
+            assert(fill[2].a>.4 and fill[2].a<fill[4].a and fill[4].a<fill[6].a)
+            assert(leaves('gradient')[2].gradient_points[6].a<fill[2].a)
+            assert(halo.color==Color.black and stroke.color==tint)
+            for _,at in ipairs({115,118}) do
+                tick(at)
+                assert(leaves('bitmap')[1]==icon and icon.color==tint)
+                assert(leaves('polyline')[1]==halo and halo.color==Color.black)
+                assert(leaves('polyline')[2]==stroke and stroke.color==label(at==115 and '5.0' or '2.0').color)
+                assert(stroke.color~=tint and math.abs(halo.alpha-stroke.alpha*.38)<1e-8)
+            end
+        """)
+
+    def test_buff_shadows_follow_split_values_labels_and_timer_in_both_styles(self):
+        for style in (1, 2):
+            lua = runtime()
+            lua.globals().style = style
+            lua.execute(r"""
+                init(); kh.settings.combat_style=style
+                kh:add_buff('timed',{texture='a'},20,nil,false,false,'+15%|-10%','x2')
+                local buff=kh._buffs.timed
+                buff.value_text_split=true; buff.label_text='Boost+'
+                local function pair(s)
+                    local face,shadow
+                    for _,leaf in ipairs(leaves('text')) do
+                        if leaf.label==s then
+                            if leaf.layer==102 then assert(not face); face=leaf
+                            else assert(not shadow); shadow=leaf end
+                        end
+                    end
+                    assert(face and shadow and shadow.color==Color.black, s)
+                    assert(shadow.layer<face.layer and shadow.x==face.x and shadow.y==face.y+1)
+                    assert(shadow.alpha==face.alpha and shadow.font_size==face.font_size)
+                    return shadow
+                end
+                tick(100); local clock=pair('20.0')
+                pair('+15%'); pair('|'); pair('-10%'); pair('Boost+')
+                assert(#leaves('text')==11 and label('x2'))
+                tick(118); assert(pair('2.0')==clock and not label('20.0'))
+                pair('Boost+'); pair('-10%')
+                tick(120); assert(not alive(clock) and #leaves()==0)
+            """)
+
     def test_live_timer_keeps_face_and_changes_perimeter_and_alpha(self):
         runtime().execute(r"""
             init(); kh:add_buff('timed',{texture='a'},10,nil,false,false,'bonus','x2')
@@ -350,6 +402,30 @@ class ClassicRenderTests(unittest.TestCase):
             tick(110); assert(#leaves()==0 and not alive(icon) and not alive(text))
         """)
 
+    def test_buff_contrast_keeps_thin_animated_edges_and_label_footprint(self):
+        runtime().execute(r"""
+            init(); kh:add_buff('sixth_sense',{texture='sense'},nil,nil,true,false,'25%')
+            local b=kh._buffs.sixth_sense
+            b.label_text='HP+'; b.label_placement=kh.BUFF_LABEL_TIMER
+            tick(100)
+            local hp=assert(label('HP+')); local icon=leaves('bitmap')[1]
+            local frame=leaves('gradient')[1]; local fill=frame.gradient_points
+            assert(hp.font_size>=11 and hp.font_size<=hp.height and math.abs(hp.width-frame.width)<1)
+            assert(fill[2].a>.65 and fill[6].a>.75 and fill[6].a<=1)
+            for i,edge in ipairs(leaves('rect')) do
+                assert((i<=2 and edge.height==1) or (i>2 and edge.width==1))
+            end
+            for i,name in ipairs({'Dodge','Esquive','M.Dgts+'}) do
+                b.label_text=name; tick(100+i*.1)
+                local next_label=assert(label(name)); local next_icon=leaves('bitmap')[1]
+                assert(next_label.x==hp.x and next_label.y==hp.y and next_label.width==hp.width)
+                assert(next_icon.x==icon.x and next_icon.y==icon.y and next_icon.width==icon.width)
+                assert(next_label.font_size>=11 and next_label.font_size<=next_label.height)
+            end
+            kh.settings.opacity=.1; kh:RefreshHUD()
+            assert(leaves('gradient')[1].gradient_points[6].a<.1)
+        """)
+
     def test_frame_animation_does_not_rebuild_the_icon(self):
         runtime().execute(r"""
             init(); kh:add_buff('sixth_sense',{texture='sense'},nil,nil,true,false,'value')
@@ -362,7 +438,8 @@ class ClassicRenderTests(unittest.TestCase):
         runtime().execute(r"""
             init(); kh:add_buff('a',{texture='a'},nil,nil,true,false,'value'); tick(100)
             local txt=assert(label('value')); txt.parent:remove(txt); tick(100.1)
-            local bmp=assert(leaves('bitmap')[1]); assert(label('value') and #leaves('text')==1)
+            local bmp=assert(leaves('bitmap')[1]); assert(label('value') and #leaves('text')==2)
+            assert(leaves('text')[2].color==Color.black and leaves('text')[2].label=='value')
             assert(bmp.parent~=kh._panel); local owner=bmp.parent
             owner.parent:remove(owner); reject=function() return true end
             tick(100.2); assert(label('value').parent==kh._panel and #leaves('bitmap')==1)

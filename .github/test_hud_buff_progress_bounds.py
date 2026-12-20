@@ -37,7 +37,7 @@ class DrawTimedBuffProgressBoundsTest(unittest.TestCase):
         - Half stroke padding >= line_width/2
         - All points lie inside bounds
         - World points (origin + local) match expected perimeter trace
-        - Widths 4 (halo) and 2 (stroke), alpha .16 and .8, layers 99 and 100
+        - Widths 4 (halo) and 2 (stroke), alpha .304 and .8, layers 99 and 100
         """
         lua = make_runtime()
 
@@ -262,10 +262,10 @@ class DrawTimedBuffProgressBoundsTest(unittest.TestCase):
             self.assertAlmostEqual(world_x, exp_x, places=5, msg=f"polyline 2 point {i} world x={world_x} != expected {exp_x}")
             self.assertAlmostEqual(world_y, exp_y, places=5, msg=f"polyline 2 point {i} world y={world_y} != expected {exp_y}")
 
-        # Widths 4 and 2, alpha .16 and .8, layers 99/100
+        # Widths 4 and 2, alpha .304 and .8, layers 99/100
         self.assertAlmostEqual(pl1_line_width, 4.0, places=5, msg=f"polyline 1 line_width must be 4, got {pl1_line_width}")
         self.assertAlmostEqual(pl2_line_width, 2.0, places=5, msg=f"polyline 2 line_width must be 2, got {pl2_line_width}")
-        self.assertAlmostEqual(float(g._pl1_alpha), 0.16, places=5, msg=f"polyline 1 alpha must be .16, got {g._pl1_alpha}")
+        self.assertAlmostEqual(float(g._pl1_alpha), 0.304, places=5, msg=f"polyline 1 alpha must be .304, got {g._pl1_alpha}")
         self.assertAlmostEqual(float(g._pl2_alpha), 0.8, places=5, msg=f"polyline 2 alpha must be .8, got {g._pl2_alpha}")
         self.assertEqual(int(g._pl1_layer), 99, msg=f"polyline 1 layer must be 99, got {g._pl1_layer}")
         self.assertEqual(int(g._pl2_layer), 100, msg=f"polyline 2 layer must be 100, got {g._pl2_layer}")
@@ -286,6 +286,8 @@ class RuntimeIntegrationBuffProgressCrewConflictTest(unittest.TestCase):
         lua = mounted()
 
         lua.execute('''
+            local rgb = Color
+            Color = setmetatable({black=rgb(0,0,0)}, {__call=function(_, ...) return rgb(...) end})
             kyohud.clamp = function(v, lo, hi)
                 return math.min(math.max(v, lo), hi)
             end
