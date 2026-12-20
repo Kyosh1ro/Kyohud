@@ -27,6 +27,7 @@ KH._defaults = {
     language        = 1,
     enable_killfeed = true,
     killfeed_size   = 3,
+    combat_style    = 2, -- 1: Classic, 2: Facets
     enable_buffs    = true,
     circle_radius   = 250,
     buff_position_x = 50,
@@ -187,6 +188,11 @@ function KH.Save()
     return true
 end
 
+local function combat_style(value)
+    if value == 1 or value == 2 then return value end
+    return KH._defaults.combat_style
+end
+
 function KH.Load()
     local f = io.open(KH._settings_path, "r")
     local loaded_legacy_settings = false
@@ -210,6 +216,14 @@ function KH.Load()
                 else
                     KH.settings[k] = dv
                 end
+            end
+
+            -- Pre-R8 saves keep the original look, including backup and legacy imports.
+            -- Persist it on the next normal save, without rewriting a healthy file here.
+            if data.combat_style == nil then
+                KH.settings.combat_style = 1
+            else
+                KH.settings.combat_style = combat_style(data.combat_style)
             end
 
             -- The old range 100-500 was visually bounded to 70-160 px.
@@ -310,6 +324,11 @@ MenuCallbackHandler.KY_ToggleTotalScore = function(self, item)
     KH.Save(); if KH.RefreshHUD then KH:RefreshHUD() end
 end
 MenuCallbackHandler.KY_ToggleBestStreak = make_toggle_cb("show_best_streak")
+MenuCallbackHandler.KY_SetCombatStyle = function(self, item)
+    KH.settings.combat_style = combat_style(tonumber(item:value()))
+    KH.Save()
+    if KH.RefreshHUD then KH:RefreshHUD() end
+end
 MenuCallbackHandler.KY_SetLanguage = function(self, item)
     local value = math.floor(tonumber(item:value()) or KH._defaults.language)
     KH.settings.language = math.max(1, math.min(3, value))

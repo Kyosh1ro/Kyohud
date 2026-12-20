@@ -34,6 +34,18 @@
       "default_value": true
     },
     {
+      "type": "multiple_choice",
+      "id": "ky_combat_style",
+      "title": "ky_opt_combat_style",
+      "description": "ky_opt_combat_style_desc",
+      "callback": "KY_SetCombatStyle",
+      "items": ["ky_opt_combat_style_classic", "ky_opt_combat_style_facets"],
+      "item_values": [1, 2],
+      "value": "combat_style",
+      "default_value": 2,
+      "localized_items": true
+    },
+    {
       "type": "toggle",
       "id": "ky_show_total_score",
       "title": "ky_opt_show_total_score",

@@ -1777,12 +1777,24 @@ local function remove_child(parent, name, child, unindexed)
     return true
 end
 
+-- Width includes the slant. Match the triangles used by the combat canvas.
+function KH.DrawCombatFacet(panel, x, y, w, h, slant, color, alpha, layer)
+    if slant == 0 then
+        panel:rect({x=x, y=y, w=w, h=h, color=color, alpha=alpha, layer=layer})
+        return
+    end
+    local a, b = Vector3(slant, 0, 0), Vector3(w, 0, 0)
+    local c, d = Vector3(w - slant, h, 0), Vector3(0, h, 0)
+    panel:polygon({x=x, y=y, w=w, h=h, triangles={a,b,c,a,c,d},
+        color=color, alpha=alpha, layer=layer})
+end
+
 -- Short-lived construction adapter for retained cells and the total score.
 -- Keep actual handles (not their parameter tables) so a dead leaf invalidates
 -- its slot. Immediate mode still calls the same painters on the canvas itself.
 local View = {}
 View.__index = View
-for _, kind in ipairs({"gradient", "rect", "bitmap", "text", "polyline"}) do
+for _, kind in ipairs({"gradient", "rect", "bitmap", "text", "polyline", "polygon"}) do
     View[kind] = function(self, params)
         local leaf = self.panel[kind](self.panel, params)
         if not leaf or not alive(leaf) then error("HUD primitive refused") end
@@ -2688,12 +2700,14 @@ local function draw_unprofiled(self)
     end
     local buff_size = layout.effective_size
 
+    -- Reserve the actual buff cells before placing any combat surface.
+    if #buff_list > 0 then
+        layout.offset = buff_offset(self, buff_list, layout, w, h)
+    end
     -- Killfeed rendering delegated to ky_killfeed_render.lua
-    -- Resolve the feed first, then move only the groups that intersect it.
     KH:render_killfeed(self._panel, w, h, size, alpha, radius)
 
     if #buff_list > 0 then
-        layout.offset = buff_offset(self, buff_list, layout, w, h)
         local frame_pad_x = layout.frame_pad_x
         local frame_pad_y = layout.frame_pad_y
         for idx = 1, layout.visible_count do

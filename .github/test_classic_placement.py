@@ -52,6 +52,113 @@ class RetainedGeometryTests(unittest.TestCase):
             kh.settings.circle_radius=250;tick(100.4);close(top(a),y);close(top(m),z)
         """)
 
+    def test_combat_style_switch_repaints_medal_and_banner_without_restarting(self):
+        play().execute(r"""
+            kh.settings.combat_style=1; announcements()
+            kh._special_kill_banner.multikill_style=false
+            local card=kh._medal_card; card.icon.rotation=135
+            local deadline=card.t_end; tick(100.2)
+            local old,banner=assert(label('Award')),assert(label('Alert'))
+            local special=kh._special_kill_banner; local expires=special.t_end
+            kh.settings.combat_style=2; tick(100.3)
+            local new_banner=assert(label('ALERT'))
+            assert(not alive(banner) and new_banner.color==Color.white)
+            assert(#leaves('text',new_banner.parent)==1 and #leaves('gradient',new_banner.parent)==0)
+            local arrows=0
+            for _,p in ipairs(leaves('polygon',new_banner.parent)) do
+                if #p.triangles==3 then arrows=arrows+1 end
+            end
+            assert(arrows==6)
+            local view=kh._feed_medal_view; local title=view.title
+            assert(not alive(old) and title.label=='AWARD' and title.color==Color.white)
+            local plates=leaves('polygon',view.panel); local icon=assert(bitmap('mark'))
+            assert(#plates==2 and #leaves('text',view.panel)==1)
+            assert(icon.rotation==135 and icon.rect[3]==20 and icon.x+icon.width<=title.x)
+            assert(title.x+title.width<=view.x+view.w and plates[1].color==kh.HUD_ACCENT_COLOR)
+            assert(card.label=='Award' and card==kh._medal_card and card.t_end==deadline)
+            reset_counts(); tick(100.4); assert(builds==0 and title==label('AWARD'))
+            kh.settings.combat_style=1; tick(100.5)
+            assert(not alive(title) and label('Award') and not alive(new_banner) and label('Alert'))
+            assert(kh._special_kill_banner==special and special.t_end==expires)
+            assert(card==kh._medal_card and card.t_end==deadline and violations==0)
+        """)
+
+    def test_facets_multikill_progress_and_special_priority(self):
+        play().execute(r"""
+            kh.settings.combat_style=2
+            for i=1,3 do kh:add_kill('Guard',5,true) end
+            local combo=kh._kill_combo
+            local function filled()
+                local view=kh._feed_banner_view
+                local count=0
+                for _,p in ipairs(leaves('polygon',view.panel)) do
+                    if p.width==6 and p.height==12 and p.alpha>.7 and p.color~=Color.black then
+                        count=count+1
+                        assert(p.x+p.width<=view.title.x or p.x>=view.title.x+view.title.width)
+                    end
+                end
+                return count
+            end
+            tick(100.2); assert(kh._feed_banner_view.title.label==combo.label:upper())
+            assert(filled()==4 and combo.count==3)
+            kh:_start_special_banner(clock,{label='Priority',multikill_style=true},false)
+            tick(100.4); assert(label('PRIORITY') and filled()==6)
+            assert(kh._kill_combo==combo and combo.count==3)
+            kh.settings.combat_style=1; tick(100.5)
+            assert(label('Priority') and not label('PRIORITY') and filled()==10 and violations==0)
+        """)
+    def test_multikill_facets_keep_three_slots_inside_each_bevel(self):
+        play().execute(r"""
+            kh.settings.combat_style=2
+            for i=1,6 do
+                kh:add_kill('Guard',5,true)
+                if i>=2 then
+                    tick(clock+.2)
+                    local view=assert(kh._feed_banner_view)
+                    local left,right,lit=0,0,0
+                    for _,p in ipairs(leaves('polygon',view.panel)) do
+                        if p.height==12 or p.height==14 then
+                            -- Include unlit outlines and the glow around filled slots.
+                            assert(p.x>=view.x+16 and p.x+p.width<=view.x+view.w-16,'edge clearance')
+                            if p.width==6 and p.height==12 and p.color~=Color.black then
+                                if p.x+p.width<=view.title.x then left=left+1
+                                elseif p.x>=view.title.x+view.title.width then right=right+1
+                                else error('arrow over title') end
+                                if p.alpha>.7 then lit=lit+1 end
+                            end
+                        end
+                    end
+                    assert(left==3 and right==3 and lit==2*math.min(i-1,3))
+                    assert(kh._kill_combo.count==i and view.title.label==kh._kill_combo.label:upper())
+                end
+            end
+        """)
+
+    def test_medal_facets_fit_long_titles_and_keep_weapon_chevrons(self):
+        play().execute(r"""
+            kh.settings.combat_style=2
+            local mt=getmetatable(native)
+            function mt:text_rect() return 0,0,#self.label*self.font_size*.7,self.font_size end
+            function mt:set_font_size(v) self.font_size=v end
+            local card={label='Through the Shield x12',icon={texture='shield'},color=Color.red}
+            kh:_start_medal_card(clock,card,false); tick(100.05)
+            local title=assert(label('THROUGH THE SHIELD X12'))
+            assert(title.parent==kh._panel and title.x>=bitmap('shield').x+bitmap('shield').width)
+            tick(100.2); title=kh._feed_medal_view.title
+            local _,_,width=title:text_rect(); assert(width<=title.width+.01)
+            card.kind=kh.MEDAL_KIND_WEAPON_STREAK; card.icon=nil; card.label='Streak'
+            tick(100.3); local view=kh._feed_medal_view
+            assert(not bitmap('shield') and view.title.label=='STREAK')
+            local arrows=0
+            for _,p in ipairs(leaves('polygon',view.panel)) do
+                if #p.triangles==3 then
+                    arrows=arrows+1
+                    assert(p.x+p.width<=view.title.x or p.x>=view.title.x+view.title.width)
+                end
+            end
+            assert(arrows==6 and violations==0)
+        """)
+
     def test_icon_data_are_value_keys(self):
         play().execute(r"""
             local mt=getmetatable(native);local make=mt.bitmap
@@ -92,40 +199,108 @@ class RetainedGeometryTests(unittest.TestCase):
 
 
 class SmallSurfaceTests(unittest.TestCase):
-    def test_long_cards_keep_their_score_and_fit_during_entry(self):
+    def test_facets_row_switch_preserves_order_and_continuous_total(self):
+        for limit in range(1, 6):
+            with self.subTest(limit=limit):
+                vm = play()
+                vm.globals().limit = limit
+                vm.execute(r"""
+                    kh.settings.killfeed_size=limit; kh.settings.combat_style=1
+                    for i=1,6 do kh:add_kill('Guard'..i,i,false) end
+                    tick(100.2); local old=kh._killfeed_row
+                    assert(#leaves('gradient',old.score)==2)
+                    kh.settings.combat_style=2; tick(100.3)
+                    local row=kh._killfeed_row
+                    assert(not alive(old.panel) and row.count==limit and row.score_text=='+21')
+                    local sum=leaves('polygon',row.score)
+                    assert(#sum==1 and sum[1].color==kh.KILLFEED_SCORE_COLOR)
+                    assert(label('+21').color~=sum[1].color and #leaves('gradient',row.panel)==0)
+                    local edge=row.score.x+row.score.width
+                    for slot=1,limit do
+                        local card=row[slot]; local i=6-limit+slot
+                        assert(card.kill==kh._kills[slot] and card.label=='Guard'..i)
+                        assert(card.panel.x>=edge and label('+'..i).parent==card.panel)
+                        local plates=leaves('polygon',card.panel)
+                        assert(#plates==2 and plates[2].color==kh.HUD_ACCENT_COLOR)
+                        assert(label(card.label).x>=plates[2].width)
+                        edge=card.panel.x+card.panel.width
+                    end
+                    reset_counts(); tick(100.4); assert(builds==0 and row==kh._killfeed_row)
+                    kh.settings.combat_style=1; tick(100.5)
+                    assert(not alive(row.panel) and #leaves('gradient',kh._killfeed_row.score)==2)
+                    assert(kh._killfeed_score_total==21 and kh._heist_score_total==21 and violations==0)
+                """)
+
+    def test_facets_action_sentry_and_penalty_on_transient_canvas(self):
         play().execute(r"""
-            kh.settings.killfeed_size=5
-            for i=1,5 do kh:add_kill('Éclaireur '..string.rep('W',30)..i,-1234567,false) end
-            tick(100.05)
-            local names,scores=0,0
-            for _,p in ipairs(leaves()) do
-                local x=world(p);assert(x>=0 and x+p.width<=native.width+.001,'entry outside HUD')
-                if p.label=='-1234567' then scores=scores+1 end
-                if p.label and p.label:find('Éclaireur') then
-                    names=names+1
-                    local _,_,w=p:text_rect();assert(w<=p.width and p.label:sub(-3)=='...','name not fitted')
-                end
-            end
-            assert(names==5 and scores==5);reset_counts();tick(100.2);assert(builds==0)
-            native.width=2400;tick(100.3);assert(label('Éclaireur '..string.rep('W',30)..'5'))
+            kh.settings.combat_style=2; kh.settings.killfeed_size=5
+            reject=function(name) return name=='kyohud_cards' end
+            kh:AddActionEntry('pager_answered','Radio',5,{texture='radio',rotation=25})
+            kh:add_kill('Guard',6,false,nil,nil,nil,nil,'sentry')
+            kh:add_kill('Civilian',-1000,false); tick(100.05)
+            assert(not kh._killfeed_row and bitmap('radio').rotation==25)
+            assert(label('+5').color==kh.STEALTH_KILLFEED_COLOR and label('+6').color==Color.white)
+            assert(label('-1000').color==kh.RENDER_CACHES.killfeed_negative_score_color)
+            local sum=assert(label('-989')); local plate=leaves('polygon',kh._panel)[1]
+            assert(plate.color==kh.KILLFEED_SCORE_PENALTY_COLOR and sum.color~=plate.color)
+            reject=nil; tick(100.3)
+            assert(kh._killfeed_row.count==3 and #leaves('polygon',kh._panel)==0)
+            assert(label('-989').parent==kh._killfeed_row.score and violations==0)
         """)
 
+    def test_long_cards_keep_their_score_and_fit_during_entry(self):
+        for style in (1, 2):
+            with self.subTest(style=style):
+                vm = play()
+                vm.globals().style = style
+                vm.execute(r"""
+                    kh.settings.combat_style=style
+                    kh.settings.killfeed_size=5
+                    for i=1,5 do kh:add_kill('Éclaireur '..string.rep('W',30)..i,-1234567,false) end
+                    tick(100.05)
+                    if style==2 then
+                        for slot=1,5 do
+                            local card=kh._killfeed_row[slot].panel
+                            local faces=leaves('polygon',card)
+                            assert(#faces==2, 'wide clipped card lost its bevel')
+                            local name,score=unpack(leaves('text',card))
+                            assert(name.x>=faces[2].width and score.x+score.width<=card.width-faces[1].triangles[1][1])
+                        end
+                    end
+                    local names,scores=0,0
+                    for _,p in ipairs(leaves()) do
+                        local x=world(p);assert(x>=0 and x+p.width<=native.width+.001,'entry outside HUD')
+                        if p.label=='-1234567' then scores=scores+1 end
+                        if p.label and p.label:find('Éclaireur') then
+                            names=names+1
+                            local _,_,w=p:text_rect();assert(w<=p.width and p.label:sub(-3)=='...','name not fitted')
+                        end
+                    end
+                    assert(names==5 and scores==5);reset_counts();tick(100.2);assert(builds==0)
+                    native.width=2400;tick(100.3);assert(label('Éclaireur '..string.rep('W',30)..'5'))
+                """)
+
     def test_tiny_viewport_never_submits_negative_geometry(self):
-        play().execute(r"""
-            kh.settings.icon_size=40;kh.settings.killfeed_size=5;kh.settings.circle_radius=291
-            for i=1,5 do kh:add_kill('Guard'..i,-1234567,false) end
-            announcements()
-            for i,wh in ipairs({{90,72},{174,140},{320,180},{640,360}}) do
-                native.width,native.height=unpack(wh);tick(100+i*.08)
-                assert(#leaves()>10 and #kh._kills==5)
-                for _,p in ipairs(leaves()) do
-                    local x,y=world(p)
-                    assert(p.width>=0 and p.height>=0 and x>=-.001 and y>=-.001 and
-                        x+p.width<=native.width+.001 and y+p.height<=native.height+.001,
-                        p.kind..' '..x..','..y..' '..p.width..'x'..p.height)
-                end
-            end
-        """)
+        for style in (1, 2):
+            with self.subTest(style=style):
+                vm = play()
+                vm.globals().style = style
+                vm.execute(r"""
+                    kh.settings.combat_style=style
+                    kh.settings.icon_size=40;kh.settings.killfeed_size=5;kh.settings.circle_radius=291
+                    for i=1,5 do kh:add_kill('Guard'..i,-1234567,false) end
+                    announcements()
+                    for i,wh in ipairs({{90,72},{174,140},{320,180},{640,360}}) do
+                        native.width,native.height=unpack(wh);tick(100+i*.08)
+                        assert(#leaves()>10 and #kh._kills==5)
+                        for _,p in ipairs(leaves()) do
+                            local x,y=world(p)
+                            assert(p.width>=0 and p.height>=0 and x>=-.001 and y>=-.001 and
+                                x+p.width<=native.width+.001 and y+p.height<=native.height+.001,
+                                p.kind..' '..x..','..y..' '..p.width..'x'..p.height)
+                        end
+                    end
+                """)
 
 
 NATIVE = r"""
@@ -480,8 +655,87 @@ class IndependentBlocksTests(unittest.TestCase):
             assert(builds==0 and layouts==0 and kh.settings.buff_position_y==83)
             caption.value='';settle(100.7);close(top(p),y);assert(p==label('v3'))
             feed();announcements();settle(101.1);local c=label('Card')
-            close(top(c),561.4775);assert(top(p)>=top(c)+c.height+3.99,'buff over medal')
+            close(top(p),y)
+            assert(y>=top(c)+c.height+3.99 or top(c)>=top(bitmap('a3'))+38.55,'buff over cards')
             kh.settings.enable_killfeed=false;settle(101.5);close(top(p),y)
+        """)
+
+    def test_fixed_timed_buffs_during_burst_and_medal_exit(self):
+        for style in (1, 2):
+            for size in (32, 34):
+                vm = mounted()
+                vm.globals().style, vm.globals().size = style, size
+                vm.execute(r"""
+                    kh.settings.combat_style=style;kh.settings.icon_size=size
+                    kh.settings.killfeed_size=5
+                    for i=1,5 do kh:add_buff('a'..i,{texture='a'..i},10,nil,false,false,'v'..i) end
+                    tick(100.2);local y=top(label('v3'));local icon=top(bitmap('a3'))
+                    for i=1,5 do kh:add_kill('Zeal heavy swat',1,false) end
+                    announcements()
+                    local before_exit
+                    for i=0,30 do
+                        if i==12 then
+                            before_exit=top(label('Zeal heavy swat'));kh._medal_card=nil
+                        end
+                        tick(100.3+i/60,i==0 and .05 or 1/60)
+                        close(top(label('v3')),y);close(top(bitmap('a3')),icon)
+                        for _,name in ipairs({'Zeal heavy swat','+5','Alert','Award'}) do
+                            local q=label(name)
+                            if q then
+                                assert(top(q)+q.height<=y-3.99 or top(q)>=icon+size+21.99,name..' over buffs')
+                            end
+                        end
+                        assert(label('Zeal heavy swat') and label('+5'))
+                        if before_exit then close(top(label('Zeal heavy swat')),before_exit) end
+                    end
+                """)
+
+    def test_tight_center_keeps_notices_off_buffs_and_caption(self):
+        mounted().execute(r"""
+            kh.settings.icon_size=38;kh.settings.buff_position_y=80
+            for i=1,5 do kh:add_buff('a'..i,{texture='a'..i},10,nil,false,false,'v'..i) end
+            feed();announcements()
+            for _,words in ipairs({'','Two lines',''}) do
+                caption.value=words;tick(clock+.2)
+                local p=kh._placement
+                for i=1,p.count do
+                    local q=p[i]
+                    if q.kind=='banner' or q.kind=='medal' or q.kind=='cards' then
+                        assert(q.left>=0 and q.right<=p.w and q.top>=p.h/2+64)
+                        for j=1,p.count do
+                            local r=p[j]
+                            if r.kind=='buffs' or r.kind=='caption' then
+                                assert(q.right<=r.left or q.left>=r.right or q.top>=r.bottom
+                                    or q.bottom<=r.top,q.kind..' overlaps '..r.kind)
+                            end
+                        end
+                    end
+                end
+            end
+        """)
+
+    def test_scaled_intro_with_two_lines_and_wide_feed(self):
+        mounted().execute(r"""
+            kh.settings.icon_size=40;kh.settings.killfeed_size=5;caption.value='Two lines'
+            for i=1,5 do
+                kh:add_buff('a'..i,{texture='a'..i},10,nil,false,false,'v'..i)
+                kh:add_kill('Zeal heavy swat',1,false)
+            end
+            announcements()
+            for i=0,6 do
+                tick(100.01+i*.05)
+                local p=kh._placement
+                for j=1,p.count do
+                    local q=p[j]
+                    if q.kind=='banner' or q.kind=='medal' or q.kind=='cards' then
+                        assert(q.top>=p.h/2+64 or q.left>=p.w/2+64 or q.right<=p.w/2-64)
+                        for _,r in ipairs({p[1],p.buff_box}) do
+                            assert(q.right<=r.left or q.left>=r.right or q.top>=r.bottom
+                                or q.bottom<=r.top,q.kind..' overlaps '..r.kind)
+                        end
+                    end
+                end
+            end
         """)
 
     def test_dynamic_frames_move_with_face_and_timer_on_both_paths(self):

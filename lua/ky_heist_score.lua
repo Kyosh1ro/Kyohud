@@ -20,7 +20,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     -- Heist score constants grouped into one module table to keep top-level locals low.
     local C = {
-        HEIST_SCORE_LABEL_COLOR = Color(0.86, 0.96, 1),
+        HEIST_SCORE_LABEL_COLOR = Color(0.96, 0.98, 1),
+        CLASSIC_LABEL_COLOR = Color(0.86, 0.96, 1),
+        LABEL_BG = Color(0.035, 0.06, 0.085),
+        VALUE_BG = Color(0.025, 0.04, 0.065),
         HEIST_SCORE_BEST_VALUE_COLOR = Color(1, 1, 1),
         HEIST_SCORE_EDGE_MARGIN = 6,
     }
@@ -75,7 +78,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     -- Draws the heist score widget frame: background gradient, left accent bar,
     -- and top/bottom edge gradients.
-    local function draw_heist_score_frame(panel, x, y, w, h, color, alpha, layer)
+    local function draw_classic_frame(panel, x, y, w, h, color, alpha, layer)
         panel:gradient({
             x = x,
             y = y + 1,
@@ -110,9 +113,28 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         })
     end
 
-    local function score_offset(hud, w, h, x, y, width, height)
+    local facet = KH.DrawCombatFacet
+
+    local function draw_heist_score_frame(panel, x, y, w, h, seam, color, alpha)
+        local canvas = panel == KH._heist_score_view and panel.panel or panel
+        local slant = canvas.polygon and Vector3 and 7 or 0
+        if seam <= x or seam + slant + 3 >= x + w then
+            -- On a very narrow surface keep the signed total, not a seam over it.
+            panel:rect({x=x, y=y, w=w, h=h, color=C.VALUE_BG, alpha=alpha, layer=101})
+            return
+        end
+        facet(panel, x, y, seam - x + slant, h, slant, C.LABEL_BG, alpha * 0.94, 101)
+        facet(panel, seam, y, x + w - seam, h, slant, C.VALUE_BG, alpha, 101)
+        facet(panel, seam, y, slant + 3, h, slant, color, alpha, 102)
+        -- Fine highlight confined to the flat top of the value facet.
+        local start = seam + slant + 3
+        panel:rect({x=start, y=y, w=x+w-start, h=1, color=color, alpha=alpha*0.24, layer=102})
+    end
+
+    local function score_offset(hud, w, h, x, y, width, height, style)
         if not hud.ClassicOffset then return 0 end
-        return hud:ClassicOffset("score", w, h, x, y + 1, width, height - 2)
+        if style == 1 then y, height = y + 1, height - 2 end
+        return hud:ClassicOffset("score", w, h, x, y, width, height)
     end
 
     -- Renders the full heist score widget: total score, best streak (if enabled),
@@ -125,16 +147,19 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         local total_text = format_kill_score(total)
         local best_streak_text = format_kill_score(best_streak)
         local font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf"
-        local label_font_size = clamp(size * 0.34, 11, 14)
-        local value_font_size = 20
-        local best_label_font_size = math.max(9, label_font_size - 1)
-        local best_value_font_size = label_font_size
-        local row_h = math.ceil(value_font_size + 6)
-        local pad_x = clamp(size * 0.3, 9, 14)
-        local pad_y = 2
-        local label_gap = clamp(size * 0.3, 8, 12)
+        local classic = settings.combat_style == 1
+        local label_color = classic and C.CLASSIC_LABEL_COLOR or C.HEIST_SCORE_LABEL_COLOR
+        local label_font_size = classic and clamp(size * 0.34, 11, 14) or clamp(size * 0.4, 12, 15)
+        local value_font_size = classic and 20 or 22
+        local best_label_font_size = label_font_size - (classic and 1 or 2)
+        local best_value_font_size = classic and label_font_size or label_font_size + 1
+        -- Preserve the classic text bounds when returning from subtitle avoidance.
+        local row_h = 26
+        local pad_x = classic and clamp(size * 0.3, 9, 14) or 12
+        local pad_y = classic and 2 or 3
+        local label_gap = classic and clamp(size * 0.3, 8, 12) or (show_best_streak and 10 or 18)
         local best_group_gap = 3
-        local value_gap = clamp(size * 0.16, 5, 7)
+        local value_gap = classic and clamp(size * 0.16, 5, 7) or 18
         local label_w = approximate_text_width(labels.total, label_font_size)
         local value_w = approximate_text_width(total_text, value_font_size)
         local best_label_w = show_best_streak
@@ -168,7 +193,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             C.HEIST_SCORE_EDGE_MARGIN,
             math.max(C.HEIST_SCORE_EDGE_MARGIN, panel_h - C.HEIST_SCORE_EDGE_MARGIN - block_h)
         )
-        local offset = score_offset(hud, panel_w, panel_h, x, y, block_w, block_h)
+        local offset = score_offset(hud, panel_w, panel_h, x, y, block_w, block_h, settings.combat_style)
         if panel == hud._heist_score_view then
             panel.left, panel.top, panel.width, panel.height = x, y, block_w, block_h
             if not panel:translate(offset) then error("HUD score translation refused") end
@@ -179,8 +204,6 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             and KILLFEED_SCORE_PENALTY_COLOR
             or KILLFEED_SCORE_COLOR
 
-        draw_heist_score_frame(panel, x, y, block_w, block_h, total_color, alpha, 101)
-
         -- When the panel is narrower than the block's natural width,
         -- reduce right-to-left text areas rather than letting them
         -- overlap or exit the frame.
@@ -190,6 +213,11 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
         value_w = math.min(value_w, math.max(0, content_right - content_left))
         local value_x = content_right - value_w
+        if classic then
+            draw_classic_frame(panel, x, y, block_w, block_h, total_color, alpha, 101)
+        else
+            draw_heist_score_frame(panel, x, y, block_w, block_h, value_x - 14, total_color, alpha)
+        end
         local cursor_x = value_x
         local best_value_x = cursor_x
         local best_label_x = cursor_x
@@ -214,7 +242,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             text = labels.total,
             font = font,
             font_size = label_font_size,
-            color = C.HEIST_SCORE_LABEL_COLOR,
+            color = label_color,
             align = "left",
             vertical = "center",
             x = label_x,
@@ -222,7 +250,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             w = label_w,
             h = row_h,
             layer = 103,
-            alpha = alpha * 0.85,
+            alpha = classic and alpha * 0.85 or alpha,
         })
         panel:text({
             text = total_text,
@@ -244,7 +272,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 text = labels.best_short,
                 font = font,
                 font_size = best_label_font_size,
-                color = C.HEIST_SCORE_LABEL_COLOR,
+                color = label_color,
                 align = "right",
                 vertical = "center",
                 x = best_label_x,
@@ -252,7 +280,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 w = best_label_w,
                 h = row_h,
                 layer = 103,
-                alpha = alpha * 0.6,
+                alpha = alpha * (classic and 0.6 or 0.78),
             })
             panel:text({
                 text = best_streak_text,
@@ -266,7 +294,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 w = best_value_w,
                 h = row_h,
                 layer = 103,
-                alpha = alpha * 0.85,
+                alpha = classic and alpha * 0.85 or alpha,
             })
         end
     end
@@ -279,12 +307,13 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             local best = settings.show_best_streak ~= false and (hud._heist_score_best_streak or 0)
             local font = tweak_data.menu.pd2_small_font
             local loc = managers and managers.localization
-            if view and view.total == hud._heist_score_total and view.best == best
+            if view and view.style == settings.combat_style
+                    and view.total == hud._heist_score_total and view.best == best
                     and view.w == w and view.h == h and view.size == size and view.alpha == alpha
                     and view.x == settings.score_position_x and view.y == settings.score_position_y
                     and view.loc == loc and view.language == settings.language and view.font == font
                     and view:intact() and view:translate(score_offset(hud, w, h,
-                        view.left, view.top, view.width, view.height)) then return end
+                        view.left, view.top, view.width, view.height, view.style)) then return end
             if not view or not alive(view.panel) then
                 view = hud:CreateCombatView("kyohud_heist_score")
                 hud._heist_score_view = view
@@ -292,6 +321,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             if view then
                 if (#view == 0 or pcall(view.reset, view))
                         and pcall(paint_widget, hud, view, w, h, size, alpha, settings) then
+                    view.style = settings.combat_style
                     view.total, view.best = hud._heist_score_total, best
                     view.w, view.h, view.size, view.alpha = w, h, size, alpha
                     view.x, view.y = settings.score_position_x, settings.score_position_y

@@ -73,6 +73,32 @@ class SettingsPersistenceTests(unittest.TestCase):
             )
         return lua
 
+    def test_combat_style_migration_and_menu_selection(self):
+        with tempfile.TemporaryDirectory() as save_dir:
+            lua = self.load_options(save_dir)
+            self.assertEqual(lua.eval("kyohud.settings.combat_style"), 2)
+            path = Path(save_dir) / "kyohud_settings.json"
+            path.write_text("language=2", encoding="utf-8")
+            lua = self.load_options(save_dir)
+            self.assertEqual(lua.eval("kyohud.settings.combat_style"), 1)
+            lua.execute(r"""
+                function json.encode(data) return tostring(data.combat_style) end
+                function json.decode(raw) return {combat_style=tonumber(raw)} end
+                function choose(value)
+                    MenuCallbackHandler:KY_SetCombatStyle({value=function() return value end})
+                end
+            """)
+            for choice in (2, 1):
+                lua.execute(f"choose('{choice}')")
+                self.assertEqual(path.read_text(encoding="utf-8"), str(choice))
+                lua.execute("kyohud.settings.combat_style=nil; kyohud.Load()")
+                self.assertEqual(lua.eval("kyohud.settings.combat_style"), choice)
+            path.write_text("99", encoding="utf-8")
+            lua.execute("kyohud.Load()")
+            self.assertEqual(lua.eval("kyohud.settings.combat_style"), 2)
+            lua.execute("choose('1'); kyohud.ResetDefaults()")
+            self.assertEqual(lua.eval("kyohud.settings.combat_style"), 2)
+
     def test_global_buff_options_do_not_require_the_local_catalog(self):
         with tempfile.TemporaryDirectory() as save_dir:
             lua = LuaRuntime(unpack_returned_tuples=True)

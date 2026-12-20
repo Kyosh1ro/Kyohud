@@ -73,7 +73,7 @@ for _, kind in ipairs({'panel','text','bitmap','rect','gradient','polygon','poly
             x=p.x or 0,y=p.y or 0,width=p.w or self.width,height=p.h or self.height,
             alpha=p.alpha or 1,color=p.color,texture=p.texture,rotation=p.rotation,
             rect=p.texture_rect,layer=p.layer,font=p.font,font_size=p.font_size,
-            gradient_points=p.gradient_points},node)
+            gradient_points=p.gradient_points,triangles=p.triangles},node)
         if p.points then child.points={unpack(p.points)} end
         self.kids[#self.kids+1]=child
         return child
@@ -222,6 +222,52 @@ class ClassicRenderTests(unittest.TestCase):
                 end
                 assert(math.abs(distance-i)<1e-8)
             end
+        """)
+
+    def test_score_facets_keep_signed_total_separate_from_record(self):
+        runtime().execute(r"""
+            managers.localization={text=function(_,id)
+                return id=='ky_hud_score_total' and 'SCORE TOTAL' or 'RECORD'
+            end}
+            init(); kh:_record_heist_score(128764.5); kh._heist_score_best_streak=2460
+            tick(100.1)
+            local function check(text, tint)
+                local plates=leaves('polygon')
+                assert(#plates==3 and #leaves('gradient')==0, 'missing score facets')
+                local left, right, seam=unpack(plates)
+                local title, value=assert(label('SCORE TOTAL')), assert(label(text))
+                assert(value.color==tint and seam.color==tint)
+                assert(title.font_size<value.font_size and value.font_size>20)
+                assert(title.x>=left.x+left.triangles[1][1])
+                assert(value.x>=seam.x+seam.width)
+                assert(value.x+value.width<=right.x+right.width-right.triangles[1][1]+.001)
+                for _,p in ipairs(plates) do
+                    assert(#p.triangles==6 and p.triangles[1][1]>0 and p.alpha>0)
+                    assert(p.x>=6 and p.x+p.width<=native.width-6+.001)
+                end
+                return seam.x
+            end
+            local seam=check('+128764.5',kh.KILLFEED_SCORE_COLOR)
+            local record=assert(label('+2460'))
+            assert(label('RECORD') and record.x+record.width<=seam)
+            kh.settings.show_best_streak=false; kh:_record_heist_score(-128765)
+            tick(100.2); check('-0.5',kh.KILLFEED_SCORE_PENALTY_COLOR)
+            assert(not label('RECORD') and not label('+2460'))
+        """)
+
+    def test_combat_style_switch_repaints_without_changing_scores(self):
+        runtime().execute(r"""
+            init(); kh:_record_heist_score(-25); kh._heist_score_best_streak=350
+            kh.settings.combat_style=2; tick(100.1)
+            local first=assert(label('-25')); assert(#leaves('polygon')==3)
+            kh.settings.combat_style=1; tick(100.2)
+            local old=assert(label('-25'))
+            assert(not alive(first) and old.font_size==20 and old.color==kh.KILLFEED_SCORE_PENALTY_COLOR)
+            assert(#leaves('gradient')==3 and #leaves('polygon')==0 and label('+350'))
+            reset_counts(); tick(100.3); assert(label('-25')==old and builds==0)
+            kh.settings.combat_style=2; tick(100.4)
+            assert(not alive(old) and #leaves('polygon')==3 and #leaves('gradient')==0)
+            assert(label('+350') and label('-25').font_size==22 and violations==0)
         """)
 
     def test_score_is_retained_and_invalidation_preserves_heist(self):
