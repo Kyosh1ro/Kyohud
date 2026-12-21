@@ -222,18 +222,32 @@ end
 local function finite(v)
     return type(v) == "number" and v == v and v > -math.huge and v < math.huge
 end
-local function snapshot(radial, kind)
-    local out = {}
+local function read_rgba(color)
+    return color.r, color.g, color.b, color.a
+end
+local SNAPSHOT_CHANNELS = {"alpha", "r", "g", "b", "a"}
+-- Transient checks need identities and alpha only. Still read and validate
+-- every channel, but materialize tables only for independent publications.
+local function inspect_leaves(radial, kind, retain)
+    local out = retain and {} or nil
+    local first, second, alpha1, alpha2
     for i, name in ipairs(LEAVES[kind]) do
         local leaf = read(radial, "child", name)
         if not leaf or read(leaf, "parent") ~= radial then return nil end
         local alpha, visible = read(leaf, "alpha"), read(leaf, "visible")
         local color = read(leaf, "color")
         if not finite(alpha) or type(visible) ~= "boolean" or not color then return nil end
-        local ok, r, g, b, a = pcall(function() return color.r, color.g, color.b, color.a end)
+        local ok, r, g, b, a = pcall(read_rgba, color)
         if not ok or not finite(r) or not finite(g) or not finite(b) or not finite(a) then return nil end
-        out[i] = {leaf = leaf, alpha = alpha, visible = visible, r = r, g = g, b = b, a = a}
+        if out then
+            out[i] = {leaf = leaf, alpha = alpha, visible = visible, r = r, g = g, b = b, a = a}
+        end
+        if i == 1 then first, alpha1 = leaf, alpha else second, alpha2 = leaf, alpha end
     end
+    return first, second, alpha1, alpha2, out
+end
+local function snapshot(radial, kind)
+    local _, _, _, _, out = inspect_leaves(radial, kind, true)
     return out
 end
 local function same(a, b)
@@ -241,7 +255,7 @@ local function same(a, b)
     for i, v in ipairs(a) do
         local w = b[i]
         if v.leaf ~= w.leaf or v.visible ~= w.visible then return false end
-        for _, k in ipairs({"alpha", "r", "g", "b", "a"}) do
+        for _, k in ipairs(SNAPSHOT_CHANNELS) do
             if math.abs(v[k] - w[k]) > 0.00001 then return false end
         end
     end
@@ -264,21 +278,20 @@ local function context(rt, entry, radial, kind)
     if read(player, "child", "radial_health_panel") ~= radial then return nil end
     rt._perk_native_records = rt._perk_native_records or {}
     local rec = rt._perk_native_records[kind]
-    local leaves = {}
-    for i, name in ipairs(LEAVES[kind]) do leaves[i] = read(radial, "child", name) end
-    local same = rec ~= nil and type(rec.leaves) == "table" and #rec.leaves == #leaves
-    if same then
-        for i = 1, #leaves do
-            if rec.leaves[i] ~= leaves[i] then same = false; break end
-        end
-    end
+    -- At most two leaves per kind. Keep the identities local until the
+    -- binding changes; never reuse a pending publication or its values.
+    local names = LEAVES[kind]
+    local first = read(radial, "child", names[1])
+    local second
+    if names[2] then second = read(radial, "child", names[2]) end
     local changed = not rec or rec.radial ~= radial or rec.generation ~= rt._generation
         or rec.entry ~= entry or rec.manager ~= rt._manager
-        or not same
+        or type(rec.leaves) ~= "table" or rec.leaves[1] ~= first or rec.leaves[2] ~= second
+        or #rec.leaves > #names
     if changed then
         if rec and not rt:_h5_release_group(GROUPS[kind]) then return nil end
         if kind == "maniac" then clear_maniac_publication(rt) end
-        rec = {entry = entry, radial = radial, kind = kind, leaves = leaves,
+        rec = {entry = entry, radial = radial, kind = kind, leaves = {first, second},
             generation = rt._generation, manager = rt._manager}
         rt._perk_native_records[kind] = rec
     end
@@ -299,22 +312,19 @@ local function invalidate(rt, rec)
         binding.certified = false
     end
 end
-local function ready(rt, rec)
+local function check_ready(rt, rec)
     if rec.blocked then return false end
-    local now = snapshot(rec.radial, rec.kind)
-    if not now then invalidate(rt, rec); return false end
+    local first, second, a1, a2, now = inspect_leaves(rec.radial, rec.kind, rec.pending ~= nil)
+    if not first then invalidate(rt, rec); return false end
     local state = rt._h5_groups and rt._h5_groups[GROUPS[rec.kind]]
     if state then
         local nv = H.native_visibility
         if state._release_pending or state.manager ~= rt._manager
             or state.root_gen ~= rt._generation or state.entry_panel ~= rec.entry._panel
-            or #state.targets ~= #now then
+            or #state.targets ~= #LEAVES[rec.kind]
+            or state.targets[1] ~= first or math.abs(a1) > 0.00001
+            or (second and (state.targets[2] ~= second or math.abs(a2) > 0.00001)) then
             invalidate(rt, rec); return false
-        end
-        for i, v in ipairs(now) do
-            if state.targets[i] ~= v.leaf or math.abs(v.alpha) > 0.00001 then
-                invalidate(rt, rec); return false
-            end
         end
         if not nv or nv:acquire(state.owner, state.generation, state.requests) ~= true then
             invalidate(rt, rec); return false
@@ -323,6 +333,14 @@ local function ready(rt, rec)
         invalidate(rt, rec); return false
     end
     return true
+end
+local function ready(rt, rec)
+    local probe = rt._residual_probe
+    if not probe or not probe.peak or not probe.active or probe.done then return check_ready(rt, rec) end
+    local stamp = rt:_residual_stamp()
+    local ok = check_ready(rt, rec)
+    if stamp then rt:_residual_record("perk_ready", stamp) end
+    return ok
 end
 local function binding_for(rt, kind)
     if kind == "maniac" then return rt._maniac_binding end
@@ -428,13 +446,9 @@ local function enter_txn(rt, rec, leaf)
     end
     if not ready(rt, rec) then return false end
     if not stable_source(rt, rec) then return false end
-    local values = snapshot(rec.radial, rec.kind)
-    if not values then invalidate(rt, rec); return false end
-    local found = false
-    for _, v in ipairs(values) do
-        if v.leaf == leaf then found = true; break end
-    end
-    if not found then return false end
+    local first, second = inspect_leaves(rec.radial, rec.kind)
+    if not first then invalidate(rt, rec); return false end
+    if leaf ~= first and leaf ~= second then return false end
     -- Strict validation precedes release: an external write is never
     -- laundered into a native publication by the next animation resume.
     if not rt:_h5_release_group(GROUPS[rec.kind]) then
@@ -1161,9 +1175,9 @@ function S:attach(rt)
             self:_release_local_absorption()
             return
         end
-        local values = snapshot(radial, "absorption")
-        if not values then self:_release_local_absorption(); return end
-        local targets = {values[1].leaf, values[2].leaf}
+        local shield, health = inspect_leaves(radial, "absorption")
+        if not shield then self:_release_local_absorption(); return end
+        local targets = {shield, health}
         local held = self._h5_groups and self._h5_groups[key]
         if held and not held._release_pending then
             local publish_ok, published = pcall(publish_sync_receipt, self, key, held, "alpha")

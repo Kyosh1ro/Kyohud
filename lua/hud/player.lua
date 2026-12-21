@@ -159,22 +159,7 @@ local function maniac_depth_diag(root)
     maniac_diag("perk", "ancestor_depth", "predicate", true, false, nil, detail)
 end
 
-local function chk_prim_geometry(prim, desired)
-    if not prim or not desired then return false end
-    local s1, ax = safe_call(prim, "x")
-    if s1 ~= CALL_OK or not is_finite(ax) then return false end
-    local s2, ay = safe_call(prim, "y")
-    if s2 ~= CALL_OK or not is_finite(ay) then return false end
-    local s3, aw = safe_call(prim, "w")
-    if s3 ~= CALL_OK or not is_finite(aw) then return false end
-    local s4, ah = safe_call(prim, "h")
-    if s4 ~= CALL_OK or not is_finite(ah) then return false end
-    if math.abs(ax - desired.x) > 0.5 then return false end
-    if math.abs(ay - desired.y) > 0.5 then return false end
-    if math.abs(aw - desired.w) > 0.5 then return false end
-    if math.abs(ah - desired.h) > 0.5 then return false end
-    return true
-end
+
 
 local function loc_text(key)
     local ok, mgr = pcall(function() return managers.localization end)
@@ -561,6 +546,12 @@ end
 -- Keep the per-axis exception diagnostics when tracing. Otherwise the four
 -- consecutive reads can share one protected call, not a geometry snapshot.
 local function live_geometry(prim)
+    local shape = prim.shape
+    if shape ~= nil then
+        local x, y, w, h = shape(prim)
+        if is_finite(x) and is_finite(y) and is_finite(w) and is_finite(h) then return x, y, w, h end
+        return
+    end
     local x = live_scalar(prim, "x")
     if not is_finite(x) then return end
     local y = live_scalar(prim, "y")
@@ -874,7 +865,7 @@ local function prove_saferect_true_root(self, candidate, previous_ancestor, kind
     return true
 end
 
-function P:verify_perk(kind)
+function P:verify_perk(kind, exposure_depth)
     if not PERK_KINDS[kind] then if kind == "maniac" then maniac_diag("perk", "perk_kind", "predicate", true, false) end; return false end
     if self._mounted ~= true then if kind == "maniac" then maniac_diag("perk", "player_mounted", "predicate", true, false) end; return false end
     if self._manager == nil then if kind == "maniac" then maniac_diag("perk", "player_manager_present", "predicate", true, false) end; return false end
@@ -887,6 +878,7 @@ function P:verify_perk(kind)
     local ancestor = root
     local previous_ancestor = nil
     local reached_top = false
+    local cumulative = 1
     for diag_hop = 1, 32 do
         local vs, visible = safe_call(ancestor, "visible")
         local als, alpha = safe_call(ancestor, "alpha")
@@ -894,6 +886,12 @@ function P:verify_perk(kind)
             or not is_finite(alpha) or alpha <= 0 then
             if kind == "maniac" then maniac_diag("perk", "ancestor_exposure", "visible_alpha", "true_positive", visible, diag_hop, alpha) end
             return false
+        end
+        -- Runtime's exposure guard multiplies the first depth + 1 alphas.
+        -- This is a live walk, not a certificate shared across acquisitions.
+        if exposure_depth and diag_hop <= exposure_depth + 1 then
+            cumulative = cumulative * alpha
+            if not is_finite(cumulative) or cumulative <= 0 then return false end
         end
         -- même invocation relue telle quelle : lecture seule, aucune mutation depuis le garde root-parent
         local ps, next_parent
@@ -904,7 +902,26 @@ function P:verify_perk(kind)
         end
         if ps ~= CALL_OK then if kind == "maniac" then maniac_diag("perk", "ancestor_parent_readable", "predicate", true, false) end; return false end
         if next_parent == nil then reached_top = true; break end
-        if next_parent == ancestor and prove_saferect_true_root(self, ancestor, previous_ancestor, kind) then reached_top = true; break end
+        if next_parent == ancestor and prove_saferect_true_root(self, ancestor, previous_ancestor, kind) then
+            -- Diesel's self-parent workspace still occupies every remaining
+            -- hop of root_exposed. Preserve its reads and underflow check.
+            if exposure_depth then
+                for hop = diag_hop + 1, exposure_depth + 1 do
+                    if not panel_alive(ancestor) then return false end
+                    local sv, v = safe_call(ancestor, "visible")
+                    local sa, a = safe_call(ancestor, "alpha")
+                    if sv ~= CALL_OK or v ~= true or sa ~= CALL_OK or not is_finite(a) or a <= 0 then return false end
+                    cumulative = cumulative * a
+                    if not is_finite(cumulative) or cumulative <= 0 then return false end
+                    if hop <= exposure_depth then
+                        local sp, p = safe_call(ancestor, "parent")
+                        if sp ~= CALL_OK or p ~= ancestor then return false end
+                    end
+                end
+            end
+            reached_top = true
+            break
+        end
         if not panel_alive(next_parent) then if kind == "maniac" then maniac_diag("perk", "ancestor_alive", "predicate", true, false) end; return false end
         previous_ancestor = ancestor
         ancestor = next_parent
@@ -913,7 +930,7 @@ function P:verify_perk(kind)
     if not self._layout_cache then if kind == "maniac" then maniac_diag("perk", "layout_cache", "predicate", true, false) end; return false end
     local dl = self:_desired_layout(VERIFY_LAYOUT_TOKEN)
     if not dl then if kind == "maniac" then maniac_diag("perk", "desired_layout", "predicate", true, false) end; return false end
-    if not chk_prim_geometry(root, dl.root) then if kind == "maniac" then maniac_diag("perk", "player_root_geometry", "predicate", true, false) end; return false end
+    if not dl.root or not chk_geom(root, dl.root) then if kind == "maniac" then maniac_diag("perk", "player_root_geometry", "predicate", true, false) end; return false end
     local gauge = self._gauge
     if not gauge or type(gauge.verify_perk) ~= "function" then if kind == "maniac" then maniac_diag("perk", "gauge_verifier_present", "predicate", true, false) end; return false end
     if gauge._parent ~= self._root then if kind == "maniac" then maniac_diag("perk", "gauge_owner_parent", "predicate", true, false) end; return false end
@@ -923,6 +940,7 @@ function P:verify_perk(kind)
     if gauge:verify_perk(kind) ~= true then return false end
     return true
 end
+P._exposure_verifier = P.verify_perk
 
 local function stats_multiplier()
     local gui = tweak_data and tweak_data.gui

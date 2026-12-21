@@ -174,6 +174,12 @@ function C:_refresh_pixel_mapping()
     if ok then self._pixel_mapping = mapping end
 end
 
+local function read_shape(p)
+    local shape = p.shape
+    if shape ~= nil then return shape(p) end
+    return p:x(), p:y(), p:w(), p:h()
+end
+
 function C:_apply_layout()
     if not self._layout_cache then return end
     local lc = self._layout_cache
@@ -181,11 +187,8 @@ function C:_apply_layout()
     local y = self._clearance_y or lc.y
     if self._root and panel_alive(self._root) then
         local tx, ty, tw, th = lc.x, y - state_h, lc.total_w, lc.card_h + state_h
-        local xok, rx = safe_call(self._root, "x")
-        local yok, ry = safe_call(self._root, "y")
-        local wok, rw = safe_call(self._root, "w")
-        local hok, rh = safe_call(self._root, "h")
-        if xok ~= CALL_OK or yok ~= CALL_OK or wok ~= CALL_OK or hok ~= CALL_OK
+        local ok, rx, ry, rw, rh = pcall(read_shape, self._root)
+        if not ok
             or rx ~= tx or ry ~= ty or rw ~= tw or rh ~= th then
             safe_call(self._root, "set_shape", tx, ty, tw, th)
         end
@@ -721,8 +724,9 @@ local function verify_cards(self)
     if not self._root:visible() or self._root:alpha() ~= 1 then return false end
     local state_h = (lc.state_h or 0) + (lc.carry_h or 0) + (lc.pickup_h or 0)
     local y = self._clearance_y or lc.y
-    if not close(self._root:x(), lc.x) or not close(self._root:y(), y - state_h)
-        or not close(self._root:w(), lc.total_w) or not close(self._root:h(), lc.card_h + state_h) then return false end
+    local rx, ry, rw, rh = read_shape(self._root)
+    if not close(rx, lc.x) or not close(ry, y - state_h)
+        or not close(rw, lc.total_w) or not close(rh, lc.card_h + state_h) then return false end
     local any = false
     for i = 1, MAX_CARDS do
         local card = self._cards[i]

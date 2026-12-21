@@ -205,37 +205,48 @@ local function al_panel_alive(p)
     return p ~= nil
 end
 
-local function al_safe_call(obj, method_name, ...)
-    if obj == nil then return CALL_MISSING, nil end
-    local ok_get, method_or_err = pcall(function() return obj[method_name] end)
-    if not ok_get then return CALL_ERROR, nil end
-    if type(method_or_err) ~= "function" then return CALL_MISSING, nil end
-    local ok_call, result = pcall(method_or_err, obj, ...)
-    if not ok_call then return CALL_ERROR, nil end
+local function al_invoke(obj, name, ...)
+    local method = obj[name]
+    if type(method) ~= "function" then return CALL_MISSING, nil end
+    local result = method(obj, ...)
     return CALL_OK, result
 end
 
-local function al_read_color(prim)
-    if not prim or not al_panel_alive(prim) then return nil end
-    local ok_c, c = pcall(function() return prim:color() end)
-    if not ok_c or c == nil then return nil end
-    local ok_r, r = pcall(function() return c.r end)
-    local ok_g, g = pcall(function() return c.g end)
-    local ok_b, b = pcall(function() return c.b end)
-    local ok_a, a = pcall(function() return c.a end)
-    local ok_alpha, alpha = pcall(function() return prim:alpha() end)
-    if not ok_r or not ok_g or not ok_b or not ok_a or not ok_alpha
-        or not al_is_finite(r) or not al_is_finite(g) or not al_is_finite(b)
+local function al_safe_call(obj, method_name, ...)
+    if obj == nil then return CALL_MISSING, nil end
+    local ok, status, result = pcall(al_invoke, obj, method_name, ...)
+    if not ok then return CALL_ERROR, nil end
+    return status, result
+end
+
+local function al_live_color(prim)
+    local c = prim:color()
+    if c == nil then return nil end
+    local r, g, b, a, alpha = c.r, c.g, c.b, c.a, prim:alpha()
+    if not al_is_finite(r) or not al_is_finite(g) or not al_is_finite(b)
         or not al_is_finite(a) or not al_is_finite(alpha) then return nil end
     return c
 end
 
+local function al_read_color(prim)
+    if not prim or not al_panel_alive(prim) then return nil end
+    local ok, color = pcall(al_live_color, prim)
+    if ok then return color end
+end
+
+local function read_shape(p)
+    local shape = p.shape
+    if shape ~= nil then
+        if type(shape) ~= "function" then return end
+        return shape(p)
+    end
+    return p:x(), p:y(), p:w(), p:h()
+end
+
 local function al_shape(p, x, y, w, h)
     if not p or not al_panel_alive(p) then return end
-    local ok, same = pcall(function()
-        return p:x() == x and p:y() == y and p:w() == w and p:h() == h
-    end)
-    if not ok or not same then al_safe_call(p, "set_shape", x, y, w, h) end
+    local ok, px, py, pw, ph = pcall(read_shape, p)
+    if not ok or px ~= x or py ~= y or pw ~= w or ph ~= h then al_safe_call(p, "set_shape", x, y, w, h) end
 end
 
 local function al_style_matches(p, r, g, b, a, layer, expected_color_alpha)
@@ -922,11 +933,8 @@ local function al_verify_pnr_body(self)
         end
     end
     local tol = 0.5
-    local ox_s, ox = al_safe_call(self._root_panel, "x")
-    local oy_s, oy = al_safe_call(self._root_panel, "y")
-    local ow_s, ow = al_safe_call(self._root_panel, "w")
-    local oh_s, oh = al_safe_call(self._root_panel, "h")
-    if ox_s ~= CALL_OK or oy_s ~= CALL_OK or ow_s ~= CALL_OK or oh_s ~= CALL_OK then
+    local ok_shape, ox, oy, ow, oh = pcall(read_shape, self._root_panel)
+    if not ok_shape then
         self._render_verified = false
         return false
     end
@@ -974,13 +982,8 @@ local function al_verify_pnr_body(self)
         if not ok_fs or not al_is_finite(fs) or fs <= 0 then return false end
         local ref_fs = expected_font_size or geom.font_size
         if math.abs(fs - ref_fs) > tol then return false end
-        local s_px, px = al_safe_call(prim, "x")
-        local s_py, py = al_safe_call(prim, "y")
-        local s_pw, pw = al_safe_call(prim, "w")
-        local s_ph, ph = al_safe_call(prim, "h")
-        if s_px ~= CALL_OK or s_py ~= CALL_OK or s_pw ~= CALL_OK or s_ph ~= CALL_OK then
-            return false
-        end
+        local ok_shape, px, py, pw, ph = pcall(read_shape, prim)
+        if not ok_shape then return false end
         if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then
             return false
         end
@@ -1036,13 +1039,8 @@ function AL:_verify_decoration(prim, child_name, region, er, eg, eb, ea)
     local ok_v, v = pcall(function() return prim:visible() end)
     if not ok_v or v ~= true then return false end
     local tol = 0.5
-    local s_px, px = al_safe_call(prim, "x")
-    local s_py, py = al_safe_call(prim, "y")
-    local s_pw, pw = al_safe_call(prim, "w")
-    local s_ph, ph = al_safe_call(prim, "h")
-    if s_px ~= CALL_OK or s_py ~= CALL_OK or s_pw ~= CALL_OK or s_ph ~= CALL_OK then
-        return false
-    end
+    local ok_shape, px, py, pw, ph = pcall(read_shape, prim)
+    if not ok_shape then return false end
     if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then
         return false
     end
@@ -1888,11 +1886,8 @@ local function al_verify_casing_body(self)
         return false
     end
     local tol = 0.5
-    local ox_s, ox = al_safe_call(self._casing_root_panel, "x")
-    local oy_s, oy = al_safe_call(self._casing_root_panel, "y")
-    local ow_s, ow = al_safe_call(self._casing_root_panel, "w")
-    local oh_s, oh = al_safe_call(self._casing_root_panel, "h")
-    if ox_s ~= CALL_OK or oy_s ~= CALL_OK or ow_s ~= CALL_OK or oh_s ~= CALL_OK then
+    local ok_shape, ox, oy, ow, oh = pcall(read_shape, self._casing_root_panel)
+    if not ok_shape then
         self._casing_render_verified = false
         return false
     end
@@ -1948,7 +1943,7 @@ local function al_verify_casing_body(self)
     local ok_geometry, geometry = pcall(function()
         local p, t = self._casing_ticker_panel, geom.ticker
         if p:parent() ~= self._casing_root_panel then return false end
-        local px, py, pw, ph = p:x(), p:y(), p:w(), p:h()
+        local px, py, pw, ph = read_shape(p)
         if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then return false end
         if math.abs(px - t.x) > tol or math.abs(py - t.y) > tol
             or math.abs(pw - t.w) > tol or math.abs(ph - t.h) > tol then return false end
@@ -1979,13 +1974,8 @@ local function al_verify_casing_body(self)
         local ok_fs, fs = pcall(function() return prim:font_size() end)
         if not ok_fs or not al_is_finite(fs) or fs <= 0 then return false end
         if math.abs(fs - geom.font_size) > 0.5 then return false end
-        local s_px, px = al_safe_call(prim, "x")
-        local s_py, py = al_safe_call(prim, "y")
-        local s_pw, pw = al_safe_call(prim, "w")
-        local s_ph, ph = al_safe_call(prim, "h")
-        if s_px ~= CALL_OK or s_py ~= CALL_OK or s_pw ~= CALL_OK or s_ph ~= CALL_OK then
-            return false
-        end
+        local ok_shape, px, py, pw, ph = pcall(read_shape, prim)
+        if not ok_shape then return false end
         if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then
             return false
         end
@@ -2032,13 +2022,8 @@ function AL:_verify_casing_decoration(prim, child_name, region, er, eg, eb, ea, 
     local ok_v, v = pcall(function() return prim:visible() end)
     if not ok_v or v ~= true then return false end
     local tol = 0.5
-    local s_px, px = al_safe_call(prim, "x")
-    local s_py, py = al_safe_call(prim, "y")
-    local s_pw, pw = al_safe_call(prim, "w")
-    local s_ph, ph = al_safe_call(prim, "h")
-    if s_px ~= CALL_OK or s_py ~= CALL_OK or s_pw ~= CALL_OK or s_ph ~= CALL_OK then
-        return false
-    end
+    local ok_shape, px, py, pw, ph = pcall(read_shape, prim)
+    if not ok_shape then return false end
     if not al_is_finite(px) or not al_is_finite(py) or not al_is_finite(pw) or not al_is_finite(ph) then
         return false
     end

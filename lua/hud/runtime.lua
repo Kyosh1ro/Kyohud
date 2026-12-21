@@ -101,6 +101,8 @@ end
 -- instead of the general warmup. There is no option, manifest or native field.
 local detail_phases = {
     "player_actor", "objective_snapshot", "reserve_sync", "reserve_post", "objective_verify",
+    "reserve_precheck", "reserve_final", "reserve_idle",
+    "perk_exposure_fused", "h5_crew_source_reuse", "perk_ready", "perk_dodge_idle",
     "h5_proof", "h5_local", "h5_crew", "harmony_local_sync",
     "harmony_local_post", "harmony_crew_sync", "eq_cooldown", "eq_radial",
     "eq_kingpin", "eq_terminal", "eq_source", "eq_rows",
@@ -2691,6 +2693,15 @@ local function _backdrop_coverage(certifications)
     return true
 end
 
+local function read_shape(p)
+    local shape = p.shape
+    if shape ~= nil then
+        if type(shape) ~= "function" then return end
+        return shape(p)
+    end
+    return p:x(), p:y(), p:w(), p:h()
+end
+
 do
 -- Capture the hook's path now: ModPath is not stable during HUD updates.
 local asset_root = type(ModPath) == "string" and ModPath ~= "" and ModPath .. "assets/"
@@ -2946,6 +2957,18 @@ local function owned(parent, name, p)
     return ps == CALL_OK and owner == parent and cs == CALL_OK and child == p
 end
 
+local function chk_geom(prim, dx, dy, dw, dh)
+    local ok, ax, ay, aw, ah = pcall(read_shape, prim)
+    if not ok then return false end
+    if not finite(ax) or not finite(ay) or not finite(aw) or not finite(ah) then return false end
+    if not finite(dx) or not finite(dy) or not finite(dw) or not finite(dh) then return false end
+    if math.abs(ax - dx) > 0.5 then return false end
+    if math.abs(ay - dy) > 0.5 then return false end
+    if math.abs(aw - dw) > 0.5 then return false end
+    if math.abs(ah - dh) > 0.5 then return false end
+    return true
+end
+
 local function verify_parts(self)
     local bg = self._local_bg_panel
     if not bg or not panel_alive(bg) then return false end
@@ -2961,20 +2984,6 @@ local function verify_parts(self)
     local geom = self:_local_backdrop_geometry()
     local dds = self._local_bg_dds
     if not geom or (not dds and not same_mesh(self._local_bg_verts_cache, geom)) then return false end
-    local function chk_geom(prim, dx, dy, dw, dh)
-        local sx, ax = safe_call(prim, "x")
-        local sy, ay = safe_call(prim, "y")
-        local sw, aw = safe_call(prim, "w")
-        local sh, ah = safe_call(prim, "h")
-        if sx ~= CALL_OK or sy ~= CALL_OK or sw ~= CALL_OK or sh ~= CALL_OK then return false end
-        if not finite(ax) or not finite(ay) or not finite(aw) or not finite(ah) then return false end
-        if not finite(dx) or not finite(dy) or not finite(dw) or not finite(dh) then return false end
-        if math.abs(ax - dx) > 0.5 then return false end
-        if math.abs(ay - dy) > 0.5 then return false end
-        if math.abs(aw - dw) > 0.5 then return false end
-        if math.abs(ah - dh) > 0.5 then return false end
-        return true
-    end
     if not chk_geom(bg, geom.x, geom.y, geom.w, geom.h) then return false end
     for _, part in ipairs(parts) do
         local p = self[part.key]
@@ -4720,11 +4729,8 @@ local function h5_cooldown_handoff_keep(rt, E, mgr, entry_panel, e_ok, e_vis, fl
 end
 
 local function h5_flash_bounds(panel)
-    local xs, x = safe_call(panel, "x")
-    local ys, y = safe_call(panel, "y")
-    local ws, w = safe_call(panel, "w")
-    local hs, h = safe_call(panel, "h")
-    if xs ~= CALL_OK or ys ~= CALL_OK or ws ~= CALL_OK or hs ~= CALL_OK then return nil end
+    local ok, x, y, w, h = pcall(read_shape, panel)
+    if not ok then return nil end
     if not finite(x) or not finite(y) or not finite(w) or not finite(h) then return nil end
     return x, y, w, h
 end
@@ -5119,13 +5125,9 @@ local function live_scalar(obj, key)
     return (method(obj))
 end
 
-local function df_read_bounds(prim)
-    return live_scalar(prim, "x"), live_scalar(prim, "y"), live_scalar(prim, "w"), (live_scalar(prim, "h"))
-end
-
 local function df_bounds(prim)
     if not prim or not panel_alive(prim) then return nil end
-    local ok, x, y, w, h = pcall(df_read_bounds, prim)
+    local ok, x, y, w, h = pcall(read_shape, prim)
     if not ok then return nil end
     if not finite(x) or not finite(y) or not finite(w) or not finite(h) then return nil end
     return x, y, w, h
@@ -6217,9 +6219,20 @@ function RT:_coordinate_h5_native_duplicates_unprofiled(crew_receipt, timeline)
                                     end
                                     if s0 then self:_residual_record("harmony_duplicates_collect", s0, detail and "h5_crew_targets") end
                                     if #targets > 0 then
-                                        self:_h5_acquire_group(key, targets, {
-                                            entry_panel = entry_panel, manager = mgr, root_gen = self._generation,
-                                        })
+                                        -- Only the canonical acquisition copies these scalar
+                                        -- fields. Detach across callbacks and never pool targets.
+                                        local canonical = self._h5_acquire_group == self._residual_h5_acquire_wrapper
+                                        local source = canonical and self._h5_crew_source_scratch
+                                        local reuse = source and detail and self:_residual_stamp()
+                                        if canonical then self._h5_crew_source_scratch = nil end
+                                        source = source or {}
+                                        source.entry_panel, source.manager, source.root_gen = entry_panel, mgr, self._generation
+                                        self:_h5_acquire_group(key, targets, source)
+                                        if canonical then
+                                            source.entry_panel, source.manager, source.root_gen = nil, nil, nil
+                                            self._h5_crew_source_scratch = source
+                                        end
+                                        if reuse then self:_residual_record("h5_crew_source_reuse", reuse) end
                                         scratch = recycle_targets(self, key, targets)
                                     else
                                         self:_h5_release_group(key)
@@ -6743,8 +6756,16 @@ end
 -- Keep short-circuit order, including for a failing Diesel getter. No per-leaf
 -- method list, and no sharing the result with later exposure/lease checks.
 local function dr_read_leaf(leaf)
-    if not finite(live_scalar(leaf, "x")) or not finite(live_scalar(leaf, "y")) or not finite(live_scalar(leaf, "w"))
-        or not finite(live_scalar(leaf, "h")) or not finite(live_scalar(leaf, "alpha")) then return false end
+    local shape = leaf.shape
+    if shape ~= nil then
+        if type(shape) ~= "function" then return false end
+        local x, y, w, h = shape(leaf)
+        if not finite(x) or not finite(y) or not finite(w) or not finite(h)
+            or not finite(live_scalar(leaf, "alpha")) then return false end
+    else
+        if not finite(live_scalar(leaf, "x")) or not finite(live_scalar(leaf, "y")) or not finite(live_scalar(leaf, "w"))
+            or not finite(live_scalar(leaf, "h")) or not finite(live_scalar(leaf, "alpha")) then return false end
+    end
     local visible = live_scalar(leaf, "visible")
     return visible == true or visible == false
 end
@@ -7609,7 +7630,7 @@ function RT:_reserve_acquire(binding)
     return false
 end
 
-function RT:_sync_reserve_replacement_unprofiled(mgr)
+function RT:_sync_reserve_replacement_unprofiled(mgr, probe_start)
     local P = kyohud.hud.player
     local settings = kyohud.settings
     if not mgr or kyohud.settings.enable_hud_foundation ~= true
@@ -7658,6 +7679,14 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
     if not fresh_ok then
         local stock, capacity = reserve_live_source(P, mgr)
         local stale = stock ~= nil and reserve_receipt_stale(P, stock, capacity)
+        -- No replacement to protect on this throttled pass. A stale receipt
+        -- still needs repair (including a capacity drop); an existing binding
+        -- must always go through release/restore. Never skip for zero stock
+        -- alone: a positive capacity still owns the empty track.
+        if not binding and not stale and (stock == nil or capacity == 0) then
+            if probe_start then self:_residual_record("reserve_idle", probe_start) end
+            return
+        end
         local hidden = not dr_root_visible(P)
         if stale then
             local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr)
@@ -7666,7 +7695,10 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
                 return
             end
         elseif not (hidden and P._render_verified == true) then
+            local probe = self._residual_probe
+            local stamp = probe and probe.peak and self:_residual_stamp()
             local verify_ok, verified = pcall(P.verify, P)
+            if stamp then self:_residual_record("reserve_precheck", stamp) end
             if not verify_ok or verified ~= true then
                 if binding then self:_release_reserve_replacement(false) end
                 return
@@ -7709,7 +7741,10 @@ function RT:_sync_reserve_replacement_unprofiled(mgr)
     end
     -- The lease is only authorized for a render that still certifies after the
     -- native alpha writes; otherwise fail closed and let priority take over.
+    local probe = self._residual_probe
+    local stamp = probe and probe.peak and self:_residual_stamp()
     local verify_ok, verified = pcall(P.verify, P)
+    if stamp then self:_residual_record("reserve_final", stamp) end
     if not verify_ok or verified ~= true then
         self:_release_reserve_replacement(false)
     end
@@ -8324,7 +8359,11 @@ end
 local LOCAL_DECK_PERK_KINDS = {maniac = true, absorption = true, dodge = true}
 
 local function local_deck_owned_verified(P, kind)
-    if not local_deck_root_exposed(P) then
+    -- Only the installed player verifier implements the cumulative exposure
+    -- test. Interposed methods and first-refusal diagnostics keep both walks.
+    local fused = P and LOCAL_DECK_PERK_KINDS[kind] and type(P.verify_perk) == "function"
+        and P.verify_perk == P._exposure_verifier and not RT:_maniac_diag_live()
+    if not fused and not local_deck_root_exposed(P) then
         if kind == "maniac" and RT:_maniac_diag_live() then
             -- Read only the failing owned ancestry, before priority can hide it.
             local ancestor = P and P._root
@@ -8351,8 +8390,13 @@ local function local_deck_owned_verified(P, kind)
         if LOCAL_DECK_PERK_KINDS[kind] ~= true then return false end
         if type(P.verify_perk) ~= "function" then return false end
         local stamp = RT:_residual_stamp()
-        local ok, verified = pcall(P.verify_perk, P, kind)
-        if stamp then RT:_residual_record("perk_owned_verify", stamp) end
+        local ok, verified
+        if fused then
+            ok, verified = pcall(P.verify_perk, P, kind, NATIVE_DEPTH)
+        else
+            ok, verified = pcall(P.verify_perk, P, kind)
+        end
+        if stamp then RT:_residual_record("perk_owned_verify", stamp, fused and "perk_exposure_fused" or nil) end
         return ok and verified == true
     end
     if P._update_ran_now == true then
@@ -8450,8 +8494,7 @@ local function local_dodge_fresh(fresh)
     return {known = true, current = current, total = total, ratio = ratio}
 end
 
-local function local_dodge_data(P, fresh)
-    local f = local_dodge_fresh(fresh)
+local function local_dodge_data(P, f)
     if f then return f end
     local gauge = P and P._gauge
     local effects = gauge and gauge._health_effects
@@ -8471,22 +8514,19 @@ end
 -- Read the native radial_custom leaf without mutating it. Visibility, alpha and
 -- the shader progress color are the only dodge source the runtime needs once
 -- the captured custom_radial channel is unavailable.
-local function local_dodge_leaf_state(leaf)
+local function local_dodge_leaf_state(leaf, held)
     if not leaf or not panel_alive(leaf) then return nil end
     local vs, visible = safe_call(leaf, "visible")
     local as, alpha = safe_call(leaf, "alpha")
     if vs ~= CALL_OK or as ~= CALL_OK then return nil end
+    if visible ~= true or (not held and (not finite(alpha) or alpha <= 0.0001)) then return false end
     local ratio
     local cs, color = safe_call(leaf, "color")
     if cs == CALL_OK and color ~= nil then
         local ok, r = pcall(function() return color.r end)
         if ok and finite(r) and r >= 0 and r <= 1 then ratio = r end
     end
-    return {
-        visible = visible == true,
-        alpha = finite(alpha) and alpha or 0,
-        ratio = ratio,
-    }
+    return true, ratio
 end
 
 function RT:_release_local_maniac()
@@ -8697,7 +8737,8 @@ function RT:_sync_local_dodge(fresh)
         self:_release_local_dodge()
         return
     end
-    local leaves = {custom}
+    local probe = self._residual_probe
+    local stamp = probe and probe.peak and self:_residual_stamp()
     -- Validate the previous lease before rendering anything: a stale binding is
     -- dropped here so a later harness/render change cannot hide the owned bar
     -- after it was already applied for this frame.
@@ -8705,22 +8746,15 @@ function RT:_sync_local_dodge(fresh)
     if binding and (binding.manager ~= mgr or binding.entry ~= entry
         or binding.entry_panel ~= entry_panel or binding.radial ~= radial
         or binding.root_gen ~= self._generation
-        or not h5_same_targets(binding.leaves, leaves)) then
+        or type(binding.leaves) ~= "table" or #binding.leaves ~= 1 or binding.leaves[1] ~= custom) then
         self:_release_local_dodge()
         binding = nil
     end
     local held = binding ~= nil and binding.leased == true
-    local state = local_dodge_leaf_state(custom)
-    if type(state) ~= "table" then
-        self:_release_local_dodge()
-        return
-    end
-    -- A visible leaf with a positive alpha, or one our current lease already
-    -- holds at alpha 0, is active. Anything else is not a dodge source.
-    local active = state.visible == true
-        and (state.alpha > 0.0001 or held == true)
+    local active, shader_ratio = local_dodge_leaf_state(custom, held)
     if not active then
         self:_release_local_dodge()
+        if stamp then self:_residual_record("perk_dodge_idle", stamp) end
         return
     end
     local gauge = P._gauge
@@ -8740,7 +8774,7 @@ function RT:_sync_local_dodge(fresh)
     -- Prefer the fresh managed channel; otherwise the live captured ratio. A
     -- validated zero shader source releases the owned bar instead of falling
     -- back to the last held ratio.
-    local cr = local_dodge_data(P, fresh)
+    local cr = local_dodge_data(P, fresh_data)
     if cr ~= nil and finite(cr.ratio) and cr.ratio <= 0 then
         self:_release_local_dodge()
         return
@@ -8748,8 +8782,8 @@ function RT:_sync_local_dodge(fresh)
     local ratio = 1
     if cr ~= nil and finite(cr.ratio) and cr.ratio > 0 then
         ratio = cr.ratio
-    elseif finite(state.ratio) and state.ratio > 0 then
-        ratio = state.ratio
+    elseif finite(shader_ratio) and shader_ratio > 0 then
+        ratio = shader_ratio
     elseif held and finite(binding.ratio) and binding.ratio > 0 then
         ratio = binding.ratio
     end
@@ -8770,6 +8804,7 @@ function RT:_sync_local_dodge(fresh)
         self:_release_local_dodge()
         return
     end
+    local leaves = {custom}
     if not binding then
         binding = {
             manager = mgr,
@@ -10484,7 +10519,7 @@ function RT:_sync_reserve_replacement(mgr)
         return self:_sync_reserve_replacement_unprofiled(mgr)
     end
     local start = self:_residual_stamp()
-    self:_sync_reserve_replacement_unprofiled(mgr)
+    self:_sync_reserve_replacement_unprofiled(mgr, probe.peak and start)
     self:_residual_record("reserve", start, "reserve_sync")
 end
 

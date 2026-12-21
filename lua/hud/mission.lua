@@ -512,15 +512,19 @@ function M:_check_native_leaf()
     self._render_verified = false
 end
 
+local function read_shape(p)
+    local shape = p.shape
+    if shape ~= nil then
+        if type(shape) ~= "function" then return end
+        return shape(p)
+    end
+    return p:x(), p:y(), p:w(), p:h()
+end
+
 local function actual_shape_matches(obj, desired)
     if not obj or not desired then return false end
-    local ox_s, ox = safe_call(obj, "x")
-    local oy_s, oy = safe_call(obj, "y")
-    local ow_s, ow = safe_call(obj, "w")
-    local oh_s, oh = safe_call(obj, "h")
-    if ox_s ~= CALL_OK or oy_s ~= CALL_OK or ow_s ~= CALL_OK or oh_s ~= CALL_OK then
-        return false
-    end
+    local ok, ox, oy, ow, oh = pcall(read_shape, obj)
+    if not ok then return false end
     if not is_finite_num(ox) or not is_finite_num(oy)
         or not is_finite_num(ow) or not is_finite_num(oh) then
         return false
@@ -622,13 +626,8 @@ local function shape_matches_values(prim, x, y, w, h)
     if not panel_alive(prim) then return false end
     if not is_finite_num(x) or not is_finite_num(y)
         or not is_finite_num(w) or not is_finite_num(h) then return false end
-    local xs, ox = safe_call(prim, "x")
-    local ys, oy = safe_call(prim, "y")
-    local ws, ow = safe_call(prim, "w")
-    local hs, oh = safe_call(prim, "h")
-    if xs ~= CALL_OK or ys ~= CALL_OK or ws ~= CALL_OK or hs ~= CALL_OK then
-        return false
-    end
+    local ok, ox, oy, ow, oh = pcall(read_shape, prim)
+    if not ok then return false end
     if not is_finite_num(ox) or not is_finite_num(oy)
         or not is_finite_num(ow) or not is_finite_num(oh) then
         return false
