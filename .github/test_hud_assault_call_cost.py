@@ -200,42 +200,6 @@ class AssaultCallCostTests(unittest.TestCase):
             end
         ''')
 
-    def test_optional_assault_capture_waits_for_a_live_wave_and_stops_once(self):
-        lua, ok = _lua_with_assault_state(assault_mode=False)
-        self.assertTrue(ok)
-        lua.execute(MOUNT_WARM)
-        from test_hud_residual_probe import INSTALL_REPORT_LOG
-        lua.execute(INSTALL_REPORT_LOG + '''
-            local rt,a,m=kyohud.hud.runtime,kyohud.hud.assault,managers.hud
-            local reads,reports=0,log_texts
-            function os.clock() reads=reads+1; return reads*.001 end
-            local player={_alive=true}
-            managers.player=managers.player or {}
-            function managers.player:player_unit() return player end
-            local open=io.open
-            function io.open(path)
-                if path==ModPath..'KYO_RESIDUAL_PERF' or path==ModPath..'KYO_ASSAULT_PERF' then
-                    return {close=function() end}
-                end
-            end
-            rt:_residual_load(); io.open=open
-            local p=rt._residual_probe
-            assert(p and p.mode=='assault' and rt:_residual_player_alive())
-            rt:update(m,2,.01); rt:update(m,33,.01); rt:update(m,200,.01)
-            assert(not a._state.active and not p.active and not p.done and reads==0 and #reports==0)
-            managers.groupai:state()._assault_mode=true
-            m:sync_start_assault(7)
-            assert(a._state.active)
-            rt:update(m,201,.01); rt:update(m,201.01,.01)
-            assert(p.active and p.capture_start==201 and a._render_verified and a._native_acquired)
-            assert(p.phases.assault_verify_full.count>0 and p.phases.assault_verify_light.count>0)
-            assert(p.phases.assault_native.count==2 and p.phases.runtime.count==2 and reads>0)
-            rt:update(m,221,.01)
-            assert(p.done and #reports==1 and reports[1]:find('mode=assault',1,true))
-            local stop=reads
-            rt:update(m,250,.01); assert(reads==stop and #reports==1)
-        ''')
-
     def test_light_geometry_takes_one_fresh_shape_per_object_and_rejects_bad_results(self):
         lua, ok = _lua_with_assault_state()
         self.assertTrue(ok)

@@ -490,12 +490,11 @@ end
 
 -- A view owns its scratch space for one press. Public callers without a
 -- buffer still get detached snapshots. Never reuse an occupant's values.
-function D:rows(hud, report, stamp, buffer)
+function D:rows(hud, buffer)
     local net, stats = source()
     local me = net and net:local_peer()
     local list = managers and get(managers.criminals, "characters")
     if not net or not me or type(list) ~= "table" then
-        if report then report(not net and "roster.session" or not me and "roster.local_peer" or "roster.characters") end
         return nil
     end
     local my_id, now = me:id(), get(Application, "time")
@@ -561,11 +560,8 @@ function D:rows(hud, report, stamp, buffer)
                     local profile = type(peer) == "table" and rawget(peer, "_profile")
                     local hint = type(profile) == "table" and rawget(profile, "outfit_string")
                     if refresh or hint ~= r.raw_outfit then
-                        local rt, start
-                        if stamp then rt, start = stamp() end
                         read_build(r, peer, now)
                         r.raw_outfit = hint
-                        if start then rt:_residual_record("team_tab_profile", start) end
                     end
                     skills, perk, ping = r.skills, r.perk, peer == me and 0 or latency(r, peer, now)
                 end
@@ -573,13 +569,10 @@ function D:rows(hud, report, stamp, buffer)
                 if showing then
                     if ai then
                         if not bot then
-                            local rt, start
-                            if stamp then rt, start = stamp() end
                             bot = {rec=rec, data=data, unit=rec.unit, character=rec.name,
                                 upgrades=tweak_data.upgrades, weapons=tweak_data.weapon}
                             bot.primary, bot.factory, bot.ability, bot.boost = bot_loadout(rec.unit)
                             bots[slot] = bot
-                            if start then rt:_residual_record("team_tab_bot_read", start) end
                         end
                         primary_weapon, row.bot_factory = bot.primary, bot.factory
                         row.bot_ability, row.bot_boost = bot.ability, bot.boost
@@ -596,8 +589,6 @@ function D:rows(hud, report, stamp, buffer)
                         else
                             primary_weapon, secondary_weapon = row.primary_weapon, row.secondary_weapon
                         end
-                        local rt, start
-                        if stamp then rt, start = stamp() end
                         -- A quick reopen may reuse a complete published reading, never a
                         -- fallback or a retry. The full outfit/bonus key still has to match.
                         if r.reopening then
@@ -606,7 +597,6 @@ function D:rows(hud, report, stamp, buffer)
                                 or now - r.armor_sample >= (peer == me and 1 or 3) then r.armor_market = nil end
                         end
                         armor, risk = protection(r, peer, me, primary_weapon, secondary_weapon, team_bonus, lerp, now)
-                        if start then rt:_residual_record("team_tab_armor_read", start) end
                     end
                 end
                 if buffer then

@@ -462,7 +462,9 @@ class BuffRowLayoutTests(unittest.TestCase):
         self.assertIn("KH:render_killfeed(self._panel, w, h, size, alpha, radius)", later_block)
         self.assertIn("KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s)", later_block)
         self.assertIn("local item_h = clamp(size * 0.72 + 6, 28, 42)", module_source)
-        self.assertIn("local font_size = clamp(size * 0.48, 15, 21)", module_source)
+        self.assertIn("local notice_scale = clamp(unit, .60, 1) * (size - 1) / 31", module_source)
+        self.assertIn("local medal_h = snap(39 * notice_scale)", module_source)
+        self.assertIn("local font_size = snap(math.max(15, 20 * medal_h / 39))", module_source)
 
 
 if __name__ == "__main__":

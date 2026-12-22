@@ -1,13 +1,11 @@
-local function build_team_tab_layout(root, ntracked, report, preferred_width)
+local function build_team_tab_layout(root, ntracked, preferred_width)
 	local rh = root:h()
 	if rh < 680 then
-		if report then report("layout.height", "size=%g min=680", rh) end
 		return nil
 	end
 
 	local available = root:w() - 72
 	if available < 920 then
-		if report then report("layout.width", "size=%g min=920", available) end
 		return nil
 	end
 

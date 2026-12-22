@@ -37,32 +37,19 @@ def scene():
 
 @unittest.skipUnless(SOURCE, 'requires PD2 Lua checkout')
 class DamageQueryTests(unittest.TestCase):
-    def test_timeline_damage_paths_and_same_query_costs(self):
-        import test_hud_residual_probe as probe
-        vm = scene()
-        vm.execute((Path(__file__).resolve().parents[1] / 'lua/hud/runtime.lua').read_text('utf-8-sig'))
-        vm.execute(probe.INSTALL_REPORT_LOG + probe.SENTINEL_INSTALL.replace('local handle = {',
-                   'local handle = {read=function() return "timeline" end,'))
-        vm.execute('rt=kh.hud.runtime;rt:_residual_load()')
-        vm.execute(probe.SENTINEL_RESTORE + """
-            kh.settings.enable_hud_foundation=true
-            rt._residual_player_alive=function() return true end
-            local timeline=rt._timeline
-            timeline:tick(rt,10);timeline:tick(rt,15)
-            function player:movement() cpu=cpu+.003;return self end
-            sample('+20%')
-            parts.a.adds={'b'};sample('+20%')
-            base.damage_multiplier=function() cpu=cpu+.012;return 1.5 end
-            kh:RefreshCalculatedBuffValues();assert(shown()=='+50%')
+    def test_live_damage_query_switches_paths_without_caching_a_shadow(self):
+        scene().execute("""
+            local calls=0
+            sample('+20%');assert(assembly==0 and market_reads==1)
+            parts.a.adds={'b'};sample('+20%');assert(assembly>0 and market_reads==2)
+            local assembled=assembly
+            base.damage_multiplier=function(self)
+                assert(self==base);calls=calls+1;return 1.5
+            end
+            kh:RefreshCalculatedBuffValues()
+            assert(shown()=='+50%' and calls==1 and market_reads==2)
             base.damage_multiplier=nil;parts.a.adds=nil;sample('+20%')
-            assert(#log_texts==0)
-            timeline:tick(rt,195)
-            local line=table.concat(log_texts,' ')
-            assert(line:find('damage=4 plain=2 assembly=1 native=1',1,true),line)
-            assert(line:find('shadow:1=1',1,true) and line:find('dslow=1',1,true),line)
-            assert(line:find('dpeak=native:12.00',1,true) and line:find('native_ms=12.00',1,true),line)
-            assert(line:find('other_ms=0.00',1,true) and not rt._timeline,line)
-            local before=clocks;sample('+20%');assert(clocks==before)
+            assert(assembly==assembled and calls==1 and market_reads==3)
         """)
 
     def test_plain_parts_bypass_assembly_without_caching_ammo(self):
@@ -79,22 +66,6 @@ class DamageQueryTests(unittest.TestCase):
             sample('-')
             parts.a.adds=nil;spec.adds={a={'b'}};sample('-')
             spec.adds=nil;sample('+20%');assert(market_reads==8)
-        """)
-
-    def test_detailed_probe_separates_plain_assembly_and_native(self):
-        scene().execute("""
-            local counts={}
-            kh.hud={runtime={_residual_probe={active=true},
-                _residual_stamp=function() return 1 end,
-                _residual_record=function(_,key) counts[key]=(counts[key] or 0)+1 end}}
-            sample('+20%')
-            parts.a.adds={'b'};sample('+20%')
-            base.damage_multiplier=function() return 1.5 end
-            kh:RefreshCalculatedBuffValues();assert(shown()=='+50%')
-            assert(counts.buff_damage_plain==1 and counts.buff_damage_assembly==1
-                and counts.buff_damage_fallback==1,'damage probe paths')
-            kh.hud.runtime._residual_probe.done=true
-            kh:RefreshCalculatedBuffValues();assert(counts.buff_damage_fallback==1)
         """)
 
     def test_multiple_ammo_and_override_transitions(self):

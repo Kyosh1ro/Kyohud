@@ -66,10 +66,6 @@ local function stock_slot(slot, remote)
     end
     return true
 end
-local function stamp(rt)
-    local probe = rt and rt._residual_probe
-    return probe and probe.active and not probe.done and rt:_residual_stamp()
-end
 local function near(a,b) return math.abs(a-b) < .51 end
 local function attached(r)
     local rt = H.runtime
@@ -207,9 +203,7 @@ local function layout(p, r, hidden)
         or p._manager ~= r.manager or p._parent_panel ~= rt._root_panel then return false end
     if hidden then
         if r.hidden then return true end
-        local start = stamp(rt)
         local ok, off = pcall(hide_row, r)
-        if start then rt:_residual_record("mission_pickup_layout", start) end
         if ok and off then r.hidden, r.dirty = true, true; return true end
         return false
     end
@@ -217,9 +211,7 @@ local function layout(p, r, hidden)
     r.hidden = nil
     local anchor, wy, ey = H.carry:stack_inputs(p, rt._root_panel)
     if not r.dirty and r.lc == lc and r.anchor == anchor and r.wy == wy and r.ey == ey then return true end
-    local start = stamp(rt)
     local ok, shown = pcall(place, p, r, lc, anchor, wy, ey)
-    if start then rt:_residual_record("mission_pickup_layout", start) end
     return ok and shown
 end
 function M:sync(p, hidden)
@@ -259,12 +251,10 @@ local function place_peer(c, r)
 end
 
 function M:sync_crew(c)
-    local start = stamp(H.runtime)
     for _, r in pairs(c._pickup_rows) do
         local ok, shown = pcall(place_peer, c, r)
         if not ok or not shown then release_row(c, r) end
     end
-    if start then H.runtime:_residual_record("crew_pickup_layout", start) end
 end
 
 local function index_of(r, id)
@@ -356,7 +346,6 @@ local function update_item(slot, id, amount, removing)
     local p, r = slot_row(slot)
     local i = r and same_carrier(r) and index_of(r, id)
     if not i then return end
-    local start = stamp(H.runtime)
     if removing then
         table.remove(r.items, i)
         if #r.items == 0 then release_row(p, r, false, true)
@@ -371,7 +360,6 @@ local function update_item(slot, id, amount, removing)
     else
         set_amount(p, r, i, amount)
     end
-    if start then H.runtime:_residual_record(r.index and "crew_pickup_event" or "mission_pickup_event", start) end
 end
 
 -- A PostHook on add would leave an existing stock icon underneath. Only that
@@ -385,9 +373,7 @@ Hooks:OverrideFunction(HUDTeammate, ADD, function(slot, d, ...)
         and managers and p._manager and p._manager == managers.hud and p._manager._teammate_panels
         and ((remote and s.enable_crew == true) or (not remote and s.enable_player == true and H.carry
             and p._manager._teammate_panels[HUDManager.PLAYER_PANEL] == slot)) then
-        local start = stamp(H.runtime)
         local shown = add(p, slot, d, remote)
-        if start then H.runtime:_residual_record(remote and "crew_pickup_event" or "mission_pickup_event", start) end
         if shown then return end
     end
     return stock[ADD](slot, d, ...)

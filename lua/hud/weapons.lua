@@ -578,8 +578,6 @@ end
 
 function weapons:_apply()
     if not self._root or not check_alive(self._root) then return end
-    local rt = kyohud.hud.runtime
-    local start = rt and rt._residual_probe and rt._residual_stamp and rt:_residual_stamp()
     local g = self:_geom()
     if not g then self._layout_cache = nil; return end
     local _, x = safe_method(self._root, "x")
@@ -663,7 +661,6 @@ function weapons:_apply()
         -- render still reads and repairs the actual widget bounds each pass.
         if c._x~=left or c._y~=top or c._w~=widths[i] or c._h~=h then c:layout(left,top,widths[i],h) end
     end
-    if start and rt._residual_record then rt:_residual_record("counter_layout",start) end
 end
 
 local function sync_visibility(root, valid)
@@ -773,20 +770,12 @@ function weapons:update(manager, t, dt)
     -- quality split approved 2026-11-10: main block ran, not a throttle return.
     self._update_ran_now = true
     if type(t) ~= "number" or t ~= t then return end
-    local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    local measure = probe and probe.active and not probe.done and probe.mode == nil
-        and type(rt._residual_stamp) == "function" and type(rt._residual_record) == "function"
     if self._last_poll == nil or t < self._last_poll or t - self._last_poll >= 0.5 then
         self._last_poll = t
-        local start = measure and rt:_residual_stamp()
         self:refresh(manager or self._manager)
-        if start then rt:_residual_record("weapon_poll", start) end
     end
     if self._root and check_alive(self._root) and self._parent and check_alive(self._parent) then
         self:_apply()
-        local start = measure and rt:_residual_stamp()
         self:_render()
-        if start then rt:_residual_record("weapon_render", start) end
     end
 end

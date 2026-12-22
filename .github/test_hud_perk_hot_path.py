@@ -277,27 +277,3 @@ class PerkHotPathTests(unittest.TestCase):
         row:_hide_grenade_flash(); assert(row:verify())
         flash:set_visible(true); assert(not row:verify())
         ''')
-
-    def test_probe_counts_actual_timer_work_not_just_throttle_entry(self):
-        import test_hud_residual_probe as probe
-        for projectile in ('tag_team', 'copr_ability'):
-            with self.subTest(projectile=projectile):
-                lua = perks.LocalActivities.runtime(projectile)
-                lua.execute(probe.INSTALL_CLOCK_AND_LOG_COUNTERS)
-                probe._rearm_with_sentinel(lua)
-                lua.execute(r'''
-                actions.tag_team={arg={{},player_unit}}
-                pm._temporary_upgrades.temporary.copr_ability={expire_time=81}
-                _R:update(_m,10,.05); _R:update(_m,15,.05)
-                local probe=_R._residual_probe
-                local phase=probe.phases.perk_timer
-                assert(probe.active and phase, 'missing timer phase')
-                _R:update(_m,15.005,.005); assert(phase.count==0)
-                publish(6,6); covered(...,6,6)
-                _R:update(_m,15.01,.005); assert(phase.count==1); covered(...,6,6)
-                _R:update(_m,15.1,.09); assert(phase.count==1)
-                _R:update(_m,35.1,.05)
-                assert(probe.done and table.concat(log_texts):find('perk_timer 1 ',1,true))
-                local reads=clock_reads
-                _R:update(_m,35.11,.01); assert(clock_reads==reads and phase.count==1)
-                ''', projectile)

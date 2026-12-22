@@ -81,7 +81,7 @@ class IdleHostages(unittest.TestCase):
             end
         ''')
 
-    def test_actual_readback_before_mask_and_probe_stop(self):
+    def test_actual_readback_before_mask(self):
         self.idle().execute('''
             covered('4')
             local row = a._idle_hostages
@@ -91,20 +91,8 @@ class IdleHostages(unittest.TestCase):
             a:update(managers.hud, 10.1, .05)
             assert(_na.num_hostages:visible() and not row._root_panel:visible())
             row._hostages_prim.set_text = old
-            local open = io.open
-            io.open = function(path)
-                if path:find('KYO_RESIDUAL_PERF') then return {close=function() end} end
-            end
-            rt:_residual_load();io.open = open
-            local p = rt._residual_probe
-            assert(p and not p.active and p.phases.assault_idle.count == 0)
-            p.active = true
             a:update(managers.hud, 10.2, .05)
             covered('7')
-            assert(p.phases.assault_idle.count == 1)
-            p.done = true
-            a:update(managers.hud, 10.3, .05)
-            assert(p.phases.assault_idle.count == 1)
         ''')
 
     def test_failed_mesh_on_resize_does_not_cover_native(self):
@@ -143,40 +131,54 @@ class IdleHostages(unittest.TestCase):
             assert(math.abs(p:alpha()-237/255)<.001)
         """)
 
-    def test_optional_refusal_trace(self):
-        for enabled in (False, True):
-            lua, ok = _lua_with_assault_state()
-            self.assertTrue(ok)
-            lua.globals().enabled = enabled
-            lua.execute("""
-                local orig = io.open
-                function io.open(path, ...)
-                    if path:find('KYO_R7_TRACE') then
-                        if enabled then return {close=function() end} end
-                        return nil
-                    end
-                    return orig(path, ...)
+    def test_first_mount_opens_no_kyo_marker_file(self):
+        lua, ok = _lua_with_assault_state()
+        self.assertTrue(ok)
+        lua.execute("""
+            _kyo_opens = 0
+            local real_open = io.open
+            io.open = function(path, mode)
+                if type(path) == 'string' and type(ModPath) == 'string'
+                    and path:sub(1, #ModPath) == ModPath
+                    and path:sub(#ModPath + 1, #ModPath + 4) == 'KYO_' then
+                    _kyo_opens = _kyo_opens + 1
                 end
-                local messages = {}
-                function log(s)
-                    if s:find('[R7]',1,true) then messages[#messages+1]=s end
-                end
-                local a = kyohud.hud.assault
-                kyohud.hud.runtime:mount(managers.hud)
-                io.open = orig
-                a:update(managers.hud, 1, .01)
-                assert(a._native_acquired)
-                local icon = a._converted_icon
-                local getter = icon.texture_name
-                function icon:texture_name() return 'wrong' end
-                for n=2,22 do a:update(managers.hud,n,.01) end
-                assert(not a._native_acquired and _na.num_hostages:visible())
-                assert(#messages == (enabled and 1 or 0), 'trace budget')
-                if enabled then assert(messages[1]:find('converted_icon_texture_mismatch')) end
-                icon.texture_name = getter
-                a:update(managers.hud,23,.01)
-                assert(a._native_acquired)
-            """)
+                return real_open(path, mode)
+            end
+            kyohud.hud.runtime:mount(managers.hud)
+            kyohud.hud.assault:update(managers.hud, 1, .01)
+            assert(kyohud.hud.assault._native_acquired,
+                'non-vacuous positive setup: first mount must certify the assault')
+            local handle = io.open(ModPath .. 'lua/hud/assault.lua', 'r')
+            _kyo_forward_ok = handle ~= nil
+            if handle then handle:close() end
+        """)
+        g = lua.globals()
+        self.assertIsNotNone(g._kyo_opens,
+                             'the forwarding meter must be installed before the first mount')
+        self.assertIs(g._kyo_forward_ok, True,
+                      'the meter must forward legitimate file reads unblocked')
+        self.assertEqual(int(g._kyo_opens), 0,
+                         'RED: the first assault mount must attempt zero ModPath KYO_ '
+                         'marker file opens')
+
+    def test_converted_icon_mismatch_releases_and_reacquires_native(self):
+        lua, ok = _lua_with_assault_state()
+        self.assertTrue(ok)
+        lua.execute("""
+            kyohud.hud.runtime:mount(managers.hud)
+            local a = kyohud.hud.assault
+            a:update(managers.hud, 1, .01)
+            assert(a._native_acquired)
+            local icon = a._converted_icon
+            local getter = icon.texture_name
+            function icon:texture_name() return 'wrong' end
+            for n=2,22 do a:update(managers.hud,n,.01) end
+            assert(not a._native_acquired and _na.num_hostages:visible())
+            icon.texture_name = getter
+            a:update(managers.hud,23,.01)
+            assert(a._native_acquired)
+        """)
 
     def test_callable_vector_handoff(self):
         lua, ok = _lua_with_assault_state(assault_mode=False, assault_number=0, hostages=0, converted_alive=0)

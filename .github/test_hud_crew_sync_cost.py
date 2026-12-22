@@ -2,7 +2,6 @@
 import unittest
 
 from test_hud_crew_perkdeck_cost import _active
-from test_hud_timeline import arm
 
 
 class CrewSyncCost(unittest.TestCase):
@@ -51,29 +50,4 @@ class CrewSyncCost(unittest.TestCase):
             assert(not scratch.source.entry_panel and not scratch.source.manager and not scratch.source.root_gen)
             assert(card:verify_deck() and R._crew_perkdeck[2].leased)
             R:_release_crew_perkdeck();assert(not R._crew_deck_scratch)
-        ''')
-
-    def test_limited_sync_peak_and_heap_counts_belong_to_same_pass(self):
-        lua = _active()
-        lua.execute("collectgarbage=nil")  # First tick has no valid heap sample.
-        arm(lua)
-        lua.execute('''
-            local count,heap=0,1000
-            collectgarbage=function(op) assert(op=='count');count=count+1;return heap end
-            local raw=card._render_perkdeck
-            card._render_perkdeck=function(...)
-                time=time+.013;heap=800
-                return raw(...)
-            end
-            step(15.008);assert(not C._update_ran_now)
-            card._render_perkdeck=raw
-            step(15.016);assert(count==4)
-            collectgarbage=function() error('unavailable') end
-            step(15.024);assert(#log_texts==0 and card:verify_deck())
-            step(195)
-            local line=log_texts[1]
-            assert(line:find('sync_peak=render:13.00',1,true),line)
-            assert(line:find('heap_drop=1/2 slow_drop=1/1',1,true),line)
-            assert(not log_texts[2]:find('render:13.00',1,true))
-            assert(#line<1600 and #log_texts==6 and not R._timeline)
         ''')

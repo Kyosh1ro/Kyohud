@@ -3,7 +3,6 @@ import unittest
 
 from test_hud_crew_native_colors import ACTORS, NATIVE_WRITERS, SCHEDULER, SEAM
 from test_hud_crew_online_native import online_runtime
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 
 NATIVE_HUD = NATIVE_WRITERS.split("_crew_entry =", 1)[0].replace(
@@ -153,7 +152,6 @@ def dropin_runtime():
 class CrewDropInH5Tests(unittest.TestCase):
     def test_first_host_status_arrives_after_unit_binding_but_before_roster_poll(self):
         lua = dropin_runtime()
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
         lua.execute(r'''
             local rec = managers.criminals:characters()[2]
             rec.unit, host._unit = nil, nil -- mugshot without a unit while joining
@@ -162,7 +160,7 @@ class CrewDropInH5Tests(unittest.TestCase):
             rec.unit, host._unit = host_unit, host_unit
             status() -- NetworkPeer:set_unit triggers a vanilla status publication
             assert(A:get_actor(2).downs == 3 and A:get_actor(2).armor.ratio == .8)
-            assert(rev_text:text() == '3x' and clock_reads == 0)
+            assert(rev_text:text() == '3x')
             frame(2.55) -- first poll that sees the host's actual unit
             assert(A._crew_entries[2]._unit == host_unit and C:_verify_render())
             assert(card._downs_text:text() == '3', 'roster erased the incoming host revives')
@@ -187,13 +185,6 @@ class CrewDropInH5Tests(unittest.TestCase):
             assert(not s.armor and not s.revives and not s.downs and card._downs_text:text() == '--')
             assert(hp:alpha() == 0 and ap:alpha() ~= 0 and rev_bg:alpha() ~= 0)
         ''')
-
-    def test_vital_owner_probe_only_measures_remote_publications(self):
-        lua = dropin_runtime()
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        _rearm_with_sentinel(lua)
-        lua.execute('frame(2); frame(7); status(); frame(7.01); frame(7.06); frame(27.1)')
-        self.assertIn('; crew_vital_owner 3 ', lua.eval("table.concat(log_texts,'\\n')"))
 
     def test_vanilla_host_first_publications_cover_only_the_drawn_channels(self):
         dropin_runtime().execute(r'''

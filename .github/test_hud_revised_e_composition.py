@@ -101,44 +101,6 @@ class RevisedECompositionTests(unittest.TestCase):
             assert(RT:_verify_local_backdrop())
         ''')
 
-    def test_backdrop_residual_probe_classifies_layout_changes(self):
-        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
-        lua = mounted()
-        _rearm_with_sentinel(lua)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute(r'''
-            RT:update(managers.hud,2,.05)
-            RT:update(managers.hud,7.1,.05)
-            local p=RT._residual_probe
-            assert(p.active and RT:_verify_local_backdrop())
-            local ph=p.phases
-            assert(ph.backdrop_present and ph.backdrop_present.count==1, 'eligible presentation')
-            RT:update(managers.hud,7.11,.01)
-            assert(ph.backdrop_throttled.count==1 and ph.backdrop_present.count==1)
-            assert(ph.backdrop_rebuild.count==0)
-            local events=ph.backdrop_event.count
-            kyohud.settings.hud_scale=1.05
-            RT:refresh_settings(managers.hud)
-            RT:update(managers.hud,7.25,.1)
-            assert(ph.backdrop_event.count>events and ph.backdrop_rebuild.count==1)
-            assert(RT:_verify_local_backdrop())
-            for t=8,28 do RT:update(managers.hud,t,.1) end
-            assert(p.done and not p.active)
-            local reports=0
-            for _,msg in ipairs(log_texts) do
-                if msg:find('[KyoHUD][ResidualProbe]',1,true) then
-                    reports=reports+1
-                    for _,key in ipairs({'backdrop_present','backdrop_throttled','backdrop_event','backdrop_rebuild'}) do
-                        assert(msg:find(key..' '..ph[key].count..' ',1,true),key)
-                    end
-                end
-            end
-            assert(reports==1)
-            local reads=clock_reads
-            RT:update(managers.hud,29,.1)
-            assert(clock_reads==reads)
-        ''')
-
     def test_seam_reservation_keeps_long_counters_and_four_cells(self):
         lua = mounted()
         lua.execute(r'''
@@ -321,6 +283,31 @@ class RevisedECompositionTests(unittest.TestCase):
             assert(not RT:_verify_local_backdrop(), 'RED: cut RGB drift rejected')
             RT:update(managers.hud, 3, .06)
             assert(RT:_verify_local_backdrop(), 'RED: RGB restored')
+        ''')
+
+    def test_backdrop_rebuilds_once_on_scale_change_not_on_throttle(self):
+        mounted().execute('''
+            local body = assert(RT._local_bg_body)
+            local mesh, cut = assert(RT._local_bg_verts_cache), assert(RT._local_bg_cut)
+            local present, calls = RT._present_local_backdrop, 0
+            RT._present_local_backdrop = function(...)
+                calls = calls + 1
+                return present(...)
+            end
+            RT:update(managers.hud, 2, .05)
+            RT:update(managers.hud, 7.1, .05)
+            assert(calls == 2 and RT:_verify_local_backdrop())
+            RT:update(managers.hud, 7.11, .01)
+            assert(calls == 2 and RT._local_bg_verts_cache == mesh and RT._local_bg_cut == cut)
+            local width = body:w()
+            kyohud.settings.hud_scale = 1.05
+            RT:refresh_settings(managers.hud)
+            local resized, next_cut = assert(RT._local_bg_verts_cache), assert(RT._local_bg_cut)
+            assert(calls == 3 and resized ~= mesh and next_cut ~= cut and not alive(cut))
+            assert(RT._local_bg_body == body and math.abs(body:w() - width * 1.05) < .01)
+            RT:update(managers.hud, 7.25, .1)
+            assert(calls == 4 and RT:_verify_local_backdrop() and RT._local_bg_panel:visible())
+            assert(RT._local_bg_verts_cache == resized and RT._local_bg_cut == next_cut)
         ''')
 
     def test_polygon_point_alloc_stable_during_unchanged_updates(self):

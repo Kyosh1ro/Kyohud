@@ -7,7 +7,6 @@ from lupa.luajit21 import LuaRuntime
 from test_hud_crew import STUBS, ROSTER_SETUP
 from test_hud_final_integration import _crew_lua
 from test_hud_mission import LOOTMANAGER_FIXTURE
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 ROOT = Path(__file__).resolve().parents[1]
 HUD = 'lib/managers/hudmanagerpd2'
@@ -606,26 +605,6 @@ class CarryTests(unittest.TestCase):
             take('diamonds',2); pm:set_synced_carry(remote,'gold',3); frame(1.76)
             assert(badge_text(R._root_panel)=='Bijoux · $300' and badge_text(C._cards[2].root)=='Carrying : Or – $600')
         ''')
-
-    def test_existing_capture_times_carry_publications_and_layout_changes(self):
-        lua = runtime()
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        cycles = "take('gold',1); pm:set_synced_carry(remote,'diamonds',1); release(false); pm:remove_synced_carry(remote)"
-        lua.execute(cycles)
-        self.assertEqual(lua.eval('clock_reads'), 0)
-        _rearm_with_sentinel(lua)
-        lua.execute("frame(2); frame(7); assert(R._residual_probe.active)")
-        lua.execute("take('gold',1); pm:set_synced_carry(remote,'diamonds',1); frame(7.06); frame(7.07); frame(8.3); frame(8.56)")
-        lua.execute("release(false); pm:remove_synced_carry(remote); frame(27.1); assert(R._residual_probe.done)")
-        report = lua.eval("table.concat(log_texts,'\\n')")
-        self.assertIn('; carry_local_event 2 ', report)
-        self.assertIn('; carry_peer_event 2 ', report)
-        self.assertIn('; carry_local_layout 1 ', report)
-        self.assertIn('; carry_pickup_open 1 ', report)
-        self.assertIn('; carry_pickup_land 1 ', report)
-        done = lua.eval('clock_reads')
-        lua.execute(cycles)
-        self.assertEqual(lua.eval('clock_reads'), done)
 
     def test_unchanged_carriers_do_not_reprice_or_refit(self):
         lua = runtime()

@@ -2,7 +2,6 @@
 import unittest
 
 from test_hud_local_h5_lifecycle import _local_runtime
-from test_hud_hitch_watch import watching
 from test_hud_player_reserve_replacement import _lua, SETUP, RESERVE_PRELIM
 
 
@@ -54,18 +53,6 @@ class CoordinationCosts(unittest.TestCase):
             assert(rip:alpha()==.63 and bg:alpha()==.81)
             rip.w=get;RT:update(mgr,1.1,.092)
             assert(rip:alpha()==0 and bg:alpha()==0)
-        """)
-
-    def test_watch_splits_reserve_and_keeps_total(self):
-        watching().execute("""
-            tick(155);tick(155.008);tick(165)
-            local ph=p.phases
-            for _,key in ipairs({'reserve_sync','reserve_post'}) do
-                assert(ph[key] and ph[key].count>0,key)
-                for i=1,2 do assert(log_texts[i]:find('peak_'..key..'=',1,true),key) end
-            end
-            assert(ph.reserve.count==ph.reserve_sync.count+ph.reserve_post.count)
-            assert(#log_texts[2]<1600)
         """)
 
     def test_damage_edges_read_each_channel_once_and_yield_on_fault(self):
@@ -129,24 +116,16 @@ class CoordinationCosts(unittest.TestCase):
             assert(o:_verify_render() and reads==2)
         """)
 
-    def test_general_capture_includes_objective_proof(self):
+    def test_objective_proof_checks_live_root(self):
         from test_hud_objectives_visibility import _lua_native_ready
-        from test_hud_residual_probe import _rearm_with_sentinel
         vm, ok = _lua_native_ready()
         self.assertTrue(ok)
         vm.execute("""
-            managers.player=managers.player or {}
-            managers.player.player_unit=function() return {_alive=true} end
-        """)
-        _rearm_with_sentinel(vm)
-        vm.execute("""
-            local r=kyohud.hud.runtime
-            r:_residual_tick(2);r:_residual_tick(7.1)
-            assert(r._residual_probe.active)
             local o=kyohud.hud.objectives
-            assert(o:_verify_render())
-            local phase=r._residual_probe.phases.objective_verify
-            assert(phase and phase.count==1,'missing objective proof')
+            local root=assert(o._root_panel)
+            assert(root:visible() and o:_verify_render())
+            root:set_visible(false);assert(not o:_verify_render())
+            root:set_visible(true);assert(o:_verify_render() and o._root_panel==root)
         """)
 
     def test_h5_only_reuses_empty_key_storage_across_nested_passes(self):

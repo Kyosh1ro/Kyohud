@@ -203,8 +203,9 @@ local function fmt_rank_level(actor)
 end
 
 local function measure(p)
-    if type(p.text_rect) ~= "function" then return nil end
-    local _, _, w, h = p:text_rect()
+    local bounds = p.text_rect
+    if type(bounds) ~= "function" then return nil end
+    local _, _, w, h = bounds(p)
     if not (finite(w) and finite(h)) then return nil end
     return w, h
 end
@@ -938,8 +939,8 @@ local function render_perkdeck(self)
             end
             if ww < 0 then ww = 0 end
             if hh < 0 then hh = 0 end
-            shape(p, x, y, ww, hh)
-            local fit = value ~= nil and self:_fit(p, key, value, size, false)
+            local fit_w, fit_h = shape(p, x, y, ww, hh)
+            local fit = value ~= nil and self:_fit(p, key, value, size, false, nil, fit_w, fit_h, true)
             local a = finite(alpha) and alpha or 1
             local showing = p:visible() == true
             -- Bind a private tint before the first alpha write. On a live
@@ -1097,7 +1098,9 @@ local function verify_deck_expected(exp)
             end
         else
             local geo = ent.geo
-            if not matches_shape(p, geo) then
+            local x, y, width, height = live_shape(p)
+            if not (near(x, geo.x) and near(y, geo.y)
+                and near(width, geo.w) and near(height, geo.h)) then
                 return false
             end
             if p:visible() ~= ent.visible then
@@ -1127,7 +1130,7 @@ local function verify_deck_expected(exp)
                     if not tw then
                         return false
                     end
-                    if tw > p:w() + 0.5 or th > p:h() + 0.5 then
+                    if tw > width + 0.5 or th > height + 0.5 then
                         return false
                     end
                 end
@@ -1395,9 +1398,9 @@ local function paint_tile(self, exp, actor, alert, x, y, size, e, t, accent)
     exp.tile_alpha, exp.tile_color = alpha, store_color(tint)
     local label = self._alert_text
     local ly = y + (exp.condition and size-21*e or (size-20*e)/2)
-    shape(label,x,ly,size,20*e)
     local text = alert and localized("ky_hud_alert_"..alert[1],alert[2]) or ""
-    exp.alert_text = self:_fit(label,"alert",text,14*e,true)
+    local fit_w, fit_h = shape(label,x,ly,size,20*e)
+    exp.alert_text = self:_fit(label,"alert",text,14*e,true,nil,fit_w,fit_h,true)
     expect_rect(exp,"alert_geo",x,ly,size,20*e)
     exp.alert_visible = not not alert and not exp.tile_caption
     write_color(label,WHITE)
@@ -1407,15 +1410,11 @@ end
 -- Full-height alpha masks avoid the single-sample edges of Diesel polygons.
 local function prepare_edges(self)
     if self._bitmap_edges then return end
-    local rt = kyohud.hud.runtime
-    local start = rt._residual_probe and rt:_residual_stamp()
     for _,key in ipairs(ends) do
         if self.root:child(self._key..key) then error("occupied crew edge") end
         self[key] = self._skin:bitmap(self.root,self._key..key,key,-1)
     end
     self._bitmap_edges = true
-    if start then rt:_residual_record("crew_edge_build",start) end
-    if start then rt:_residual_record("crew_edge_build",start) end
 end
 
 local function backdrop(self,exp,w,y,h)
@@ -1547,7 +1546,9 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     exp.peer_dot_visible = true
     pcall(write_color, self._peer_dot, accent)
     expect_rect(exp, "peer_dot_geo", dot_x, dot_y, dot_size, dot_size)
-    exp.peer_dot_color = store_color(accent)
+    -- Share only within this unpublished receipt: the human name and
+    -- health accent use the same palette, the AI uses two separate inks.
+    exp.peer_dot_color = is_bot and store_color(accent) or exp.name_color
 
     local r1 = rows[2]
     local r2 = rows[3]
@@ -1607,7 +1608,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     expect_rect(exp, "health_fill_geo", hp_bg_x, hp_bg_y, hp_fill_w, hp_bg_h)
     exp.health_fill_color = exp.peer_dot_color
     expect_rect(exp, "ar_bg_geo", ar_bg_x, ar_bg_y, ar_bg_w, ar_bg_h)
-    exp.ar_bg_color = store_color(BAR_BG)
+    exp.ar_bg_color = is_bot and exp.hp_bg_color or store_color(BAR_BG)
     expect_rect(exp, "armor_fill_geo", ar_bg_x, ar_bg_y, ar_fill_w, ar_bg_h)
     exp.armor_fill_color = store_color(ar_fill_clr)
     exp.armor_visible = armor_visible
@@ -1616,7 +1617,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
         and hp_ratio >= 0 and hp_ratio <= 1) or false
 
     -- Until the first peer sample, an empty track must not imply a real zero.
-    local white_rgb, dim_rgb = store_color(WHITE), store_color(DIM)
+    local white_rgb, dim_rgb = is_bot and exp.name_color or exp.armor_fill_color, store_color(DIM)
     local waiting = not_bot and hp_str == "--" and not alert and int_str == ""
     local hp_tx_x, hp_tx_w = hp_bg_x, hp_bg_w
     local hp_ty = hp_bg_y + (hp_bg_h-r1.h)*.5
@@ -1914,10 +1915,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     backdrop(self,exp,w,body_offset,backdrop_h)
     paint_tile(self,exp,actor,alerts[kind],column_x,body_offset+9*e,column_w,e,t,is_bot and FIXED_BLUE or peer_clr)
 
-    local rt = kyohud.hud.runtime
-    local start = int_str ~= "" and rt and rt._residual_probe and rt:_residual_stamp()
     render_header(self, exp, e, status_str, suffix, int_str, int_frac, white_rgb)
-    if start then rt:_residual_record("crew_inline_layout",start) end
     render_condition(self, exp, e, column_x, column_w, body_offset, backdrop_h, condition, t)
     downed_border(self, exp, downed_decor, e, column_x, body_offset+9*e, column_w, column_w)
 end

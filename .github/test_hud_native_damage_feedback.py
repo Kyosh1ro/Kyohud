@@ -6,10 +6,6 @@ No production code, no Python copy of the feature, no fixture-only snapshots.
 import unittest
 
 from test_hud_local_h5_lifecycle import _local_runtime
-from test_hud_residual_probe import (
-    INSTALL_CLOCK_AND_LOG_COUNTERS,
-    _rearm_with_sentinel,
-)
 
 _SETUP = r'''
     _DMG = _LOCAL_RADIAL:bitmap({name = "damage_indicator"})
@@ -461,80 +457,6 @@ class NativeDamageFeedbackTests(unittest.TestCase):
                              "the bench must measure at least one delta")
         self.assertLessEqual(float(g._min_bytes), 1900.0,
                              "the settled throttled idle sync floor must stay under 1900 bytes (was about 2216)")
-
-    def test_residual_probe_records_damage_feedback_phases_once(self):
-        """Real recorder: 10->15 warmup, active frame, .8->0 idle_write,
-        throttled idle_clean, one report at 35.1, then permanent silence."""
-        lua = _local_runtime(); lua.execute(_SETUP)
-        _rearm_with_sentinel(lua)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute(r'''
-            local RT = kyohud.hud.runtime
-            local p = RT._residual_probe
-            _DMG:set_alpha(.8)
-            local ok, err = pcall(function()
-                R:update(mgr, 10, .05)
-                R:update(mgr, 15, .05)
-                _DMG:set_alpha(0)
-                R:update(mgr, 15.06, .05)
-                R:update(mgr, 15.07, .01)
-                R:update(mgr, 35.1, .05)
-            end)
-            run_ok = ok
-            run_err = tostring(err or "")
-            probe_done = p ~= nil and p.done == true
-            probe_active = p ~= nil and p.active == true
-            local reports, text = 0, ""
-            for _, message in ipairs(log_texts) do
-                if message:find("[KyoHUD][ResidualProbe]", 1, true) then
-                    reports = reports + 1
-                    text = message
-                end
-            end
-            report_count = reports
-            report_text = text
-            local ph = p and p.phases
-            df_verify_count = ph and ph.damage_feedback_verify
-                and ph.damage_feedback_verify.count
-            df_idle_clean_count = ph and ph.damage_feedback_idle_clean
-                and ph.damage_feedback_idle_clean.count
-            df_idle_write_count = ph and ph.damage_feedback_idle_write
-                and ph.damage_feedback_idle_write.count
-            df_active_count = ph and ph.damage_feedback_active
-                and ph.damage_feedback_active.count
-            clock_after = clock_reads
-            logs_after = #log_texts
-            local stop_ok, stop_err = pcall(function()
-                R:update(mgr, 36.1, .05)
-            end)
-            stop_ran = stop_ok
-            stop_err = tostring(stop_err or "")
-            clock_after_stop = clock_reads
-            logs_after_stop = #log_texts
-        ''')
-        g = lua.globals()
-        self.assertIs(g.run_ok, True, f"real updates must run: {g.run_err}")
-        self.assertIs(g.probe_done, True, "the capture must finish at 35.1")
-        self.assertIs(g.probe_active, False, "a finished probe must stay inactive")
-        self.assertEqual(g.report_count, 1,
-                         "exactly one real report must be emitted")
-        for name in ("damage_feedback_verify", "damage_feedback_idle_clean",
-                     "damage_feedback_idle_write", "damage_feedback_active"):
-            self.assertIn(name, str(g.report_text),
-                          f"the report must carry {name}")
-        self.assertEqual(int(g.df_verify_count), 3,
-                         "each frame reaching verify must be attributed")
-        self.assertEqual(int(g.df_active_count), 1,
-                         "the real active .8 frame must be recorded")
-        self.assertEqual(int(g.df_idle_write_count), 1,
-                         "the .8 -> 0 transition must land in idle_write")
-        self.assertEqual(int(g.df_idle_clean_count), 1,
-                         "the stable throttled idle frame must land in idle_clean")
-        self.assertIs(g.stop_ran, True, f"post-capture update must run: {g.stop_err}")
-        self.assertEqual(g.clock_after_stop, g.clock_after,
-                         "no diagnostic clock read may occur after the stop")
-        self.assertEqual(g.logs_after_stop, g.logs_after,
-                         "no log may occur after the stop")
 
 
 if __name__ == "__main__":

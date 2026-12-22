@@ -21,7 +21,6 @@ the foreign-root and freshness refusals pin the correction. Every Lua
 assertion outcome is recorded as scalar KY_* globals.
 """
 
-import re
 import unittest
 
 from test_hud_perk_workspace_root import WS_HELPERS, _fixture
@@ -133,18 +132,7 @@ _KY_WS_ROOT.parent = function(self)
     if reads == 1 then return _KY_ENGINE_TERMINAL end
     return foreign_parent
 end
-local function _kyo_proof_ref(v)
-    local ok, s = pcall(tostring, v)
-    if not ok or type(s) ~= "string" or s == "" then s = type(v) end
-    s = s:gsub("%s+", "_")
-    if #s > 96 then s = s:sub(1, 96) end
-    return s
-end
-KYO_MANIAC_TEXT = ""
 KY_ENGINE_FRESH_FALSE = _P:verify_perk('maniac') == false
-KY_ENGINE_FRESH_LOG = KYO_MANIAC_TEXT
-KYO_MANIAC_EXPECTED_REF = _kyo_proof_ref(_KY_ENGINE_TERMINAL)
-KYO_MANIAC_ACTUAL_REF = _kyo_proof_ref(foreign_parent)
 _KY_WS_ROOT.parent = function() return _KY_ENGINE_TERMINAL end
 KY_ENGINE_FRESH_RESTORED = _P:verify_perk('maniac')
 local old_panel = _KY_WS.panel
@@ -269,33 +257,6 @@ class WorkspaceParentTerminalTests(unittest.TestCase):
                       "a workspace parent that returns the terminal during "
                       "traversal but a foreign panel on the helper's fresh "
                       "read must be refused: no stale acceptance survives")
-        fresh_log = str(g.KY_ENGINE_FRESH_LOG)
-        proof_lines = [
-            line for line in fresh_log.splitlines()
-            if "predicate=workspace_proof" in line
-            and "property=workspace_root_parent" in line
-        ]
-        self.assertEqual(len(proof_lines), 1,
-                         "the freshness refusal must emit exactly one real "
-                         "workspace_root_parent proof diagnostic line")
-        proof_text = proof_lines[0]
-        proof_match = re.search(
-            r"expected_ref=(\S+) actual_ref=(\S+) parent_read_status=(\S+)",
-            proof_text)
-        self.assertIsNotNone(
-            proof_match,
-            "the emitted workspace_root_parent diagnostic must carry "
-            "expected_ref, actual_ref and parent_read_status")
-        self.assertEqual(
-            proof_match.group(1), str(g.KYO_MANIAC_EXPECTED_REF),
-            "expected_ref must name the native self-parent terminal")
-        self.assertEqual(
-            proof_match.group(2), str(g.KYO_MANIAC_ACTUAL_REF),
-            "actual_ref must name the fresh workspace parent rather than the "
-            "workspace panel")
-        self.assertEqual(
-            proof_match.group(3), "ok",
-            "parent_read_status must report the successful fresh parent read")
         self.assertIs(bool(g.KY_ENGINE_FRESH_RESTORED), True,
                       "restoring the ordinary workspace parent must certify "
                       "again")

@@ -101,7 +101,7 @@ class ReadbackTests(unittest.TestCase):
         check_live(M._root_panel, function() return M:_verify_render() end)
         ''')
 
-    def test_reserve_probe_distinguishes_checks(self):
+    def test_reserve_checks_both_sides_of_acquisition_when_throttled(self):
         import test_hud_player_reserve_replacement as reserve
         lua, ok = reserve._lua(setup=reserve.SETUP)
         self.assertTrue(ok)
@@ -109,26 +109,16 @@ class ReadbackTests(unittest.TestCase):
         local chain, sent, rip, bg = mount_reserve()
         RT:update(mgr, 1, .1)
         assert(reserve_is_exact(rip,bg))
-        local open = io.open
-        ModPath='probe/'
-        io.open=function(path)
-            if path=='probe/KYO_RESIDUAL_PERF' then
-                return {read=function() end,close=function() end}
-            end
-        end
-        RT:_residual_load()
-        io.open=open
-        local probe=assert(RT._residual_probe)
-        probe.active=true
+        local checks, verify, acquire = {}, P.verify, RT._reserve_acquire
+        P.verify=function(...) checks[#checks+1]='check'; return verify(...) end
+        RT._reserve_acquire=function(...) checks[#checks+1]='acquire'; return acquire(...) end
         P._update_ran_now=false
-        RT:_sync_reserve_replacement(mgr)
-        assert(reserve_is_exact(rip,bg))
-        local ph=probe.phases
-        assert(ph.reserve_precheck and ph.reserve_precheck.count==1, 'precheck')
-        assert(ph.reserve_final.count==1, 'final')
-        probe.done=true
-        RT:_sync_reserve_replacement(mgr)
-        assert(ph.reserve_final.count==1 and ph.reserve_precheck.count==1)
+        for i=1,2 do
+            checks={}
+            RT:_sync_reserve_replacement(mgr)
+            assert(table.concat(checks,',')=='check,acquire,check',table.concat(checks,','))
+            assert(reserve_is_exact(rip,bg))
+        end
         ''')
 
     def test_perk_color_reads_use_stable_reader(self):

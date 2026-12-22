@@ -544,7 +544,6 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
             local keys = {}
             for k in pairs(chevrons) do keys[#keys+1] = k end
             table.sort(keys)
-            -- SPECIAL => "7:12"; MEDAL_CHEVRON_STYLE => "6:9"
             -- Both must be present to prove two distinct size_keys were cached
             assert(#keys >= 2, "chevron cache must contain at least TWO distinct size_keys; got " .. tostring(#keys))
             -- And each bucket has exactly two entries (dir_key 1 and -1)
@@ -556,10 +555,10 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
                 assert(bucket[1] ~= nil, "dir_key +1 must exist under "..k)
                 assert(bucket[-1] ~= nil, "dir_key -1 must exist under "..k)
             end
-            -- The "7:12" bucket must be present (special banner geometry)
-            assert(chevrons["7:12"] ~= nil, "SPECIAL_CHEVRON bucket must be keyed by '7:12'")
-            -- The "6:9" bucket must be present (medal chevron geometry)
-            assert(chevrons["6:9"] ~= nil, "MEDAL_CHEVRON bucket must be keyed by '6:9'")
+            -- Cache keys follow the locally reduced vertices, not unscaled bounds.
+            local k = 5/6
+            assert(chevrons[7*k .. ":" .. 12*k], "missing scaled special chevrons")
+            assert(chevrons[6*k .. ":" .. 9*k], "missing scaled streak chevrons")
         ''')
 
     # ─────────────────────────────────────────────────────────────
@@ -692,17 +691,8 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
             local radius_arg = 180
             kyohud:render_killfeed(kyohud._panel, 800, 600, size_arg, 0.9, radius_arg)
 
-            -- banner_h = math.max(38, size + 8) => max(38, 48) = 48
-            -- preferred_top = h * 0.5 + clamp(radius * 0.55, 70, 160)
-            --               = 300 + clamp(99, 70, 160) = 300 + 99 = 399
-            -- If the module used s.icon_size=32 instead: banner_h = 40
-            -- If the module used s.circle_radius=250: preferred_top = 300 + 137.5 = 437.5
-            -- We can detect these differences by checking the card frame positions.
-
-            -- Find the kill card frame: the gradient at layer 101 has
-            -- h = item_h - 2 (the frame trims 2px top/bottom).
-            -- For size=40: item_h = 34.8, gradient h = 32.8
-            -- For size=32: item_h = 29.04, gradient h = 27.04
+            -- Apply one local unit after clamping, before trimming the edges.
+            local k = 39/40
             local item_h_from_gradient = nil
             for _, g in ipairs(kyohud._panel.gradients) do
                 if g.layer == 101 and g.h and g.h > 26 and g.h < 40 then
@@ -711,14 +701,8 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
                 end
             end
             assert(item_h_from_gradient ~= nil, "must find a killfeed card gradient")
-            -- With size=40: gradient h = 32.8. With size=32: gradient h = 27.04
-            assert(math.abs(item_h_from_gradient - 32.8) < 0.1,
-                "item_h must use size parameter (40), got gradient h=" .. tostring(item_h_from_gradient)
-                .. " (expected 32.8 = 34.8 - 2)")
+            assert(math.abs(item_h_from_gradient - (34.8*k-2)) < .001)
 
-            -- Check kill_font_size = clamp(size * 0.42, 13, 18)
-            -- For size=40: clamp(16.8, 13, 18) = 16.8
-            -- For size=32: clamp(13.44, 13, 18) = 13.44
             local kill_font_size = nil
             for _, t in ipairs(kyohud._panel.texts) do
                 if t.layer == 102 and t.text == "Target" then
@@ -727,11 +711,9 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
                 end
             end
             assert(kill_font_size ~= nil, "kill name text must be emitted")
-            assert(math.abs(kill_font_size - 16.8) < 0.1,
-                "kill_font_size must use size parameter (40); expected 16.8, got "
-                .. tostring(kill_font_size))
+            assert(math.abs(kill_font_size - 16.8*k) < .001)
 
-            -- Check banner font_size = clamp(size * 0.65, 17, 27) with a banner
+            -- Short hosts retain a readable whole-unit title size
             kyohud._special_kill_banner = {
                 preview = true,
                 started_t = 100,
@@ -741,7 +723,6 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
             }
             kyohud._panel.texts = {}
             kyohud:render_killfeed(kyohud._panel, 800, 600, size_arg, 0.9, radius_arg)
-            -- banner_h = max(38, 40+8) = 48
             local banner_font_size = nil
             for _, t in ipairs(kyohud._panel.texts) do
                 if t.text == "BOSS" then
@@ -750,11 +731,7 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
                 end
             end
             assert(banner_font_size ~= nil, "banner text must be emitted")
-            -- clamp(40 * 0.65, 17, 27) = clamp(26, 17, 27) = 26
-            -- clamp(32 * 0.65, 17, 27) = clamp(20.8, 17, 27) = 20.8
-            assert(math.abs(banner_font_size - 26) < 0.1,
-                "banner font_size must use size parameter (40); expected 26, got "
-                .. tostring(banner_font_size))
+            assert(math.abs(banner_font_size - 17) < .001)
         ''')
 
     # ─────────────────────────────────────────────────────────────
@@ -869,10 +846,10 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
                 kyohud:render_killfeed(kyohud._panel, 800, 600, 32, 0.9, 250)
 
                 -- Find medal frame width by looking for the gradient at layer 101
-                -- that's positioned in the medal area (below banner)
+                -- with the scaled medal height, including the intro.
                 local medal_w = nil
                 for _, g in ipairs(kyohud._panel.gradients) do
-                    if g.layer == 101 and g.h and g.h > 26 and g.h < 40 then
+                    if g.layer == 101 and g.h and math.abs(g.h - (23 * 1.05 - 2)) < .001 then
                         -- This is the medal frame gradient
                         medal_w = g.w
                         break

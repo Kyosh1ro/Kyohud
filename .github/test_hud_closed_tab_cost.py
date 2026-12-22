@@ -2,7 +2,6 @@
 import unittest
 
 from test_hud_local_h5_lifecycle import _local_runtime
-from test_hud_hitch_watch import watching
 from test_hud_objectives_visibility import _lua_native_ready
 
 
@@ -88,25 +87,12 @@ class ClosedTabCost(unittest.TestCase):
 
     def test_remote_deck_collection_on_throttled_update(self):
         from test_hud_crew_deck_collection import _runtime, SETUP
-        from test_hud_residual_probe import _rearm_with_sentinel
         vm = _runtime()
         vm.execute(SETUP)
-        _rearm_with_sentinel(vm)
         vm.execute("""
-            R:_residual_tick(2);R:_residual_tick(7.1)
-            update(7.2);update(7.208)
-            local phases=R._residual_probe.phases
-            assert(phases.crew_deck_collect_present.count==1)
-            assert(phases.crew_deck_collect_throttled.count==1)
+            update(7.2)
+            assert(C._update_ran_now, 'present deck collection')
+            update(7.208)
+            assert(not C._update_ran_now, 'throttled deck collection')
             assert(card:verify_deck() and C:_verify_render())
-        """)
-
-    def test_watch_attributes_player_work_on_the_same_update(self):
-        watching().execute("""
-            tick(155);tick(155.008);tick(165)
-            for _,key in ipairs({'player_capture','player_render','player_verify','player_actor','crew_deck_collect_throttled'}) do
-                if key~='crew_deck_collect_throttled' then assert(p.phases[key].count>0,key) end
-                for i=1,2 do assert(log_texts[i]:find('peak_'..key..'=',1,true),key) end
-            end
-            assert(#log_texts[2]<1600)
         """)

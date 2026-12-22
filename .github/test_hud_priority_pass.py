@@ -1,7 +1,6 @@
-"""Per-pass isolation and same-update attribution in the actual HUD runtime."""
+"""Per-pass isolation in the actual HUD runtime."""
 import unittest
 
-import test_hud_residual_probe as probe
 from test_hud_local_h5_lifecycle import _local_runtime
 
 
@@ -28,6 +27,40 @@ class PriorityPass(unittest.TestCase):
         end
         assert(distinct==1, "child readers created: "..distinct)
         ''')
+
+    def test_two_native_leaves_check_each_owned_region_once_per_leaf(self):
+        from test_hud_e_native_replacement import _radial_runtime
+
+        lua = _radial_runtime()
+        lua.execute('''
+            local hud = kyohud.hud
+            local w, e = assert(hud.weapons._root), assert(hud.equipment._root)
+            local function shown()
+                return hud.player._root:visible() and w:visible() and e:visible() and hud.crew._root:visible()
+            end
+            assert(shown())
+            local a = rad:bitmap({name='radial_rip'})
+            local b = rad:bitmap({name='radial_absorb_shield_active'})
+            a:set_shape(5, 5, 5, 5); a:set_visible(true)
+            b:set_shape(12, 5, 5, 5); b:set_visible(true)
+            local hits, enabled = 0, jit.status()
+            jit.off(); jit.flush()
+            debug.sethook(function()
+                if debug.getinfo(2, 'n').name == '_aabb_overlap' then hits = hits + 1 end
+            end, 'c')
+            R:_apply_native_priority(2)
+            debug.sethook()
+            if enabled then jit.on() end
+            assert(shown())
+            observed = hits
+            b:set_shape(w:x() + 1, w:y() + 1, 5, 5)
+            R:_apply_native_priority(2.01)
+            assert(not w:visible() and not e:visible() and b:visible() and hud.crew._root:visible())
+            b:set_visible(false); R:update(m, 2.2, .19)
+            assert(shown() and w == hud.weapons._root and e == hud.equipment._root)
+        ''')
+        # Crew, player union, weapons and equipment; both leaves are disjoint.
+        self.assertEqual(lua.globals().observed, 8)
 
     def test_nested_priority_cannot_reuse_hidden_leaf_or_overwrite_outer_decision(self):
         lua = _local_runtime()
@@ -56,41 +89,17 @@ class PriorityPass(unittest.TestCase):
         assert(root:visible() and p:child('prompt')==leaf and not leaf:visible())
         ''')
 
-    def test_peak_uses_only_the_slowest_update_not_phase_maxima(self):
-        lua = _local_runtime()
-        lua.execute(probe.INSTALL_CLOCK_AND_LOG_COUNTERS)
-        probe._rearm_with_sentinel(lua)
-        lua.execute(r'''
-        local rt, mgr = kyohud.hud.runtime, managers.hud
-        local now, player, crew = 0, .009, .001
-        local heap_reads=0
-        collectgarbage=function(op)
-            assert(op=="count")
-            heap_reads=heap_reads+1
-            return 500-heap_reads*2
-        end
-        os.clock=function() clock_reads=clock_reads+1;return now end
-        local p0, c0 = rt._coordinate_player, rt._coordinate_crew
-        rt._coordinate_player=function(...) now=now+player;return p0(...) end
-        rt._coordinate_crew=function(...) now=now+crew;return c0(...) end
-        rt:update(mgr,10,.05); rt:update(mgr,15,.05)
-        local p=rt._residual_probe
-        assert(p.active and p.phases.runtime.count==1)
-        -- An event outside the tick must not be charged to the next tick.
-        rt:_residual_record("player",now-.050)
-        player,crew=.001,.017
-        rt:update(mgr,15.008,.008)
-        assert(not kyohud.hud.crew._update_ran_now)
-        player,crew=.002,.003
-        rt:update(mgr,15.1,.092)
-        rt:update(mgr,35.1,.05)
-        local text=table.concat(log_texts)
-        assert(p.done and text:find("peak_update_ms=18.000",1,true), "missing peak")
-        assert(text:find("peak_player=1.000",1,true) and text:find("peak_crew=17.000",1,true))
-        assert(text:find("peak_crew_full=false",1,true))
-        assert(text:find("peak_harmony_priority=0.000",1,true))
-        assert(text:find("peak_vm_delta_kib=-2.00",1,true))
-        local n,reads=#log_texts,clock_reads
-        local last_heap_reads=heap_reads
-        rt:update(mgr,36,.05);assert(#log_texts==n and clock_reads==reads and heap_reads==last_heap_reads)
+    def test_throttled_update_preserves_roots_without_full_presentation(self):
+        _local_runtime().execute('''
+            local h=kyohud.hud
+            local rt, mgr, p, c = h.runtime, managers.hud, h.player, h.crew
+            local player, crew = assert(p._root), assert(c._root)
+            rt:update(mgr,10,.05); rt:update(mgr,15,.05)
+            assert(p._update_ran_now and c._update_ran_now)
+            rt:update(mgr,15.008,.008)
+            assert(not p._update_ran_now and not c._update_ran_now)
+            assert(p._root==player and c._root==crew and p:verify() and c:_verify_render())
+            rt:update(mgr,15.1,.092)
+            assert(p._update_ran_now and c._update_ran_now)
+            assert(p._root==player and c._root==crew and p:verify() and c:_verify_render())
         ''')

@@ -1,7 +1,6 @@
-"""Local H5 allocations and attribution under the real runtime."""
+"""Local H5 allocations and exposure under the real runtime."""
 import unittest
 
-from test_hud_hitch_watch import watching
 from test_hud_local_h5_lifecycle import _local_runtime
 
 
@@ -37,7 +36,7 @@ class LocalTargetsCost(unittest.TestCase):
 
     def test_exposure_memo_is_compact_and_does_not_survive_writes(self):
         _local_runtime().execute(r'''
-            local coord=R._coordinate_h5_native_duplicates_unprofiled
+            local coord=R._coordinate_h5_native_duplicates
             local memo,previous
             for i=1,100 do
                 local name,fn=debug.getupvalue(coord,i)
@@ -67,7 +66,7 @@ class LocalTargetsCost(unittest.TestCase):
         _local_runtime().execute(r'''
             local exposed
             for i=1,100 do
-                local name,fn=debug.getupvalue(R._coordinate_h5_native_duplicates_unprofiled,i)
+                local name,fn=debug.getupvalue(R._coordinate_h5_native_duplicates,i)
                 if name=='h5_root_exposed' then exposed=fn;break end
             end
             local parents,alphas=0,0
@@ -86,18 +85,4 @@ class LocalTargetsCost(unittest.TestCase):
             assert(not check())
             node.parent=function() return nil end
             assert(check())
-        ''')
-
-    def test_local_phases_in_both_reports(self):
-        watching().execute(r'''
-            tick(155);tick(155.008);tick(165)
-            assert(p.phases.h5_player_targets.count==2 and p.phases.h5_weapon_targets.count==2)
-            for i=1,2 do
-                local msg=log_texts[i]
-                for _,name in ipairs({'h5_player_targets','h5_weapon_targets',
-                        'h5_equipment_targets','player_native_acquire','h5_proof'}) do
-                    assert(msg:find('peak_'..name..'=',1,true),name)
-                end
-            end
-            assert(#log_texts[2]<1600)
         ''')

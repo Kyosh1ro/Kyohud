@@ -105,24 +105,6 @@ class TeamTabKillRenderTests(unittest.TestCase):
             assert(reads==3 and refreshes==1 and tab_count(2,'kills')=='8' and #sent==0)
         ''')
 
-    def test_probe_counts_real_deaths_and_stops_clock_reads_after_capture(self):
-        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
-        vm = tab_runtime()
-        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        vm.execute('R=kyohud.hud.runtime')
-        _rearm_with_sentinel(vm)
-        vm.execute(r'''
-            tab.frame(2);tab.frame(5.1)
-            assert(R._residual_probe.active and not R._residual_probe.done)
-            death(make_unit('shield'),remote_unit)
-            tab.frame(20.1)
-            assert(R._residual_probe.done)
-            local before=clock_reads
-            death(make_unit('swat'),remote_unit)
-            assert(clock_reads==before,'completed capture still reads its clock')
-        ''')
-        self.assertIn('; team_tab_kill_event 1 ', vm.eval("table.concat(log_texts,'\\n')"))
-
     def test_unknown_zero_and_plain_numbers_across_expiry(self):
         vm = tab_runtime()
         vm.execute(r'''

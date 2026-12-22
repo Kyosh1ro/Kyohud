@@ -1,6 +1,6 @@
 """Approved assault quality-split contract tests (test-only, RED on current).
 
-The full verifier body is `A._verify_render_residual_body`; a delegating
+The full verifier body is `A._verify_render`; a delegating
 test-local counter around it is the authoritative full-check counter. The
 desired contract keeps full checks on ~20 meta frames/s, uses fresh light checks
 between metas, and still fails closed immediately when a dynamic element is
@@ -47,9 +47,9 @@ def to_py(value):
 def _wrap_full_body(lua, name):
     lua.execute(f'''
         local A = kyohud.hud.assault
-        local original = A._verify_render_residual_body
+        local original = A._verify_render
         _G.{name} = {{full = 0}}
-        A._verify_render_residual_body = function(self, ...)
+        A._verify_render = function(self, ...)
             _G.{name}.full = _G.{name}.full + 1
             return original(self, ...)
         end

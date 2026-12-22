@@ -31,19 +31,20 @@ class GridCostTests(unittest.TestCase):
             self.assertGreater(vm.eval('tab.live'), 0)
             edge(vm, 'release')
 
-    def test_nominal_headers_and_grid_probe(self):
+    def test_nominal_headers_reopen_without_sizing_grid_twice(self):
         fixture = armor.TeamTabArmorTests()
         fixture.setUp()
         vm = fixture.scene(SIZES[0])
         vm.execute("""
-            local rt, original = kyohud.hud.runtime, io.open
-            function io.open(path)
-                if path == ModPath..'KYO_RESIDUAL_PERF' then return {close=function() end} end
-            end
-            rt:_residual_load();io.open=original;tab.frame(.1);tab.frame(6)
-            assert(rt._residual_probe.active)
             local p=getmetatable(panel_double).__index
-            local set=p.set_font_size
+            local set,measure=p.set_font_size,p.text_rect
+            tab.builds=0
+            function p:text_rect(...)
+                if self:name()=='measure' and self:text()=='8888' then
+                    tab.builds=tab.builds+1
+                end
+                return measure(self,...)
+            end
             tab.redundant=0
             function p:set_font_size(size)
                 if self:name()=='column_kills' and self:font_size()==size then
@@ -55,9 +56,6 @@ class GridCostTests(unittest.TestCase):
         for _ in range(2):
             edge(vm, 'press')
             self.assertTrue(vm.eval('observe().visible'))
+            self.assertEqual(vm.eval('tab.builds'), 1)
             edge(vm, 'release')
-        vm.execute("""
-            local phases=kyohud.hud.runtime._residual_probe.phases
-            assert(phases.team_tab_grid_hit.count==1 and phases.team_tab_grid_build.count==1)
-        """)
         self.assertEqual(vm.eval('tab.redundant'), 0)

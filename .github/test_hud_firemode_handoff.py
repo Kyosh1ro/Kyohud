@@ -233,15 +233,9 @@ class LocalFiremodeHandoffTests(unittest.TestCase):
         ''')
         self.assertEqual(lua.eval('visible_pair')(2), (False, False))
 
-    def test_stable_frames_have_no_native_selector_writes_and_probe_counts_phases(self):
-        from test_hud_residual_probe import SENTINEL_INSTALL, SENTINEL_RESTORE
-
+    def test_stable_frames_have_no_native_selector_writes(self):
         lua = mounted()
-        lua.execute("ModPath='test-only/'")
-        lua.execute(SENTINEL_INSTALL + 'R:_residual_load()\n' + SENTINEL_RESTORE)
         lua.execute('''
-            local probe = R._residual_probe
-            assert(probe and not probe.active); probe.active=true; probe.capture_start=1
             writes=0
             for _, pair in ipairs(icons) do for _, b in ipairs(pair) do
                 for _, prop in ipairs({'set_visible','set_alpha'}) do
@@ -252,9 +246,19 @@ class LocalFiremodeHandoffTests(unittest.TestCase):
             R:update(mgr,1.07,.06); assert(W._update_ran_now)
         ''')
         self.assertEqual(lua.eval('writes'), 0)
-        lua.execute("mgr:set_teammate_weapon_firemode(HUDManager.PLAYER_PANEL,2,'single',false)")
-        for phase, count in (('weapon_leaves_present', 1), ('weapon_leaves_throttled', 1), ('weapon_mode_hook', 2)):
-            self.assertEqual(lua.eval('function(k) local p=R._residual_probe.phases[k];return p and p.count end')(phase), count, phase)
+        lua.execute('''
+            local raw = R._on_weapon_mode_write
+            mode_hook_calls = 0
+            R._on_weapon_mode_write = function(...)
+                mode_hook_calls = mode_hook_calls + 1
+                return raw(...)
+            end
+            mgr:set_teammate_weapon_firemode(HUDManager.PLAYER_PANEL,2,'single',false)
+            R._on_weapon_mode_write = raw
+        ''')
+        self.assertEqual(lua.eval('mode_hook_calls'), 2,
+                         'the real mode publication must run the pre and post '
+                         'native selector hooks exactly once each')
 
     def test_native_flip_and_alt_restore_last_native_choice_not_initial_choice(self):
         lua = mounted()

@@ -33,7 +33,7 @@ class CrewWork(unittest.TestCase):
         _local_runtime().execute("""
             local collect
             for i=1,100 do
-                local name,fn=debug.getupvalue(R._coordinate_h5_native_duplicates_unprofiled,i)
+                local name,fn=debug.getupvalue(R._coordinate_h5_native_duplicates,i)
                 if name=='h5_collect_crew_targets' then collect=fn;break end
             end
             assert(collect)
@@ -146,25 +146,12 @@ class RewardWork(unittest.TestCase):
         from test_hud_team_tab import text
         self.assertIn('Payout $900', text(vm))
 
-    def test_same_level_different_job_and_probe_counts(self):
+    def test_same_level_different_job_invalidates_cached_payout_and_estimate(self):
         vm = self.vm
         self.edge('release')
-        vm.execute("""
-            local rt, original = kyohud.hud.runtime, io.open
-            function io.open(path)
-                if path == ModPath..'KYO_RESIDUAL_PERF' then return {close=function() end} end
-            end
-            rt:_residual_load();io.open=original;tab.frame(.1);tab.frame(6)
-            assert(rt._residual_probe.active)
-        """)
         self.edge('press')
         vm.execute('tab.frame(.016);tab.frame(.016)')
         self.reopen()
         vm.execute('function managers.job:current_job_id() return "another_job" end;pay=0;projections=0')
         self.reopen()
-        vm.execute("""
-            assert(pay==1 and projections==1,'stale job')
-            local phases=kyohud.hud.runtime._residual_probe.phases
-            assert(phases.team_tab_estimate_hit.count==1 and phases.team_tab_payout_hit.count==1)
-            assert(phases.team_tab_payout.count==2 and phases.team_tab_estimate.count==2)
-        """)
+        vm.execute("assert(pay==1 and projections==1,'stale job')")

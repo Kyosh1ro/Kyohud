@@ -45,7 +45,7 @@ class RetainedGeometryTests(unittest.TestCase):
             local a,m,r=assert(label('Alert')),assert(label('Award')),assert(label('Guard'))
             local y,z,t=top(a),top(m),top(r);reset_counts()
             kh.settings.circle_radius=249;tick(100.3)
-            close(top(label('Alert')),y-.55);close(top(label('Award')),z-.55)
+            close(top(label('Alert')),y-1);close(top(label('Award')),z-1)
             close(top(label('Guard')),t-.55)
             assert(builds==0 and a==label('Alert') and m==label('Award') and r==label('Guard'),
                 'repainted '..builds..' primitives on translation')
@@ -92,7 +92,7 @@ class RetainedGeometryTests(unittest.TestCase):
                 local view=kh._feed_banner_view
                 local count=0
                 for _,p in ipairs(leaves('polygon',view.panel)) do
-                    if p.width==6 and p.height==12 and p.alpha>.7 and p.color~=Color.black then
+                    if p.width==6*(5/6) and p.height==12*(5/6) and p.alpha>.7 and p.color~=Color.black then
                         count=count+1
                         assert(p.x+p.width<=view.title.x or p.x>=view.title.x+view.title.width)
                     end
@@ -117,10 +117,10 @@ class RetainedGeometryTests(unittest.TestCase):
                     local view=assert(kh._feed_banner_view)
                     local left,right,lit=0,0,0
                     for _,p in ipairs(leaves('polygon',view.panel)) do
-                        if p.height==12 or p.height==14 then
+                        if p.height==12*(5/6) or p.height==14*(5/6) then
                             -- Include unlit outlines and the glow around filled slots.
-                            assert(p.x>=view.x+16 and p.x+p.width<=view.x+view.w-16,'edge clearance')
-                            if p.width==6 and p.height==12 and p.color~=Color.black then
+                            assert(p.x>=view.x+12 and p.x+p.width<=view.x+view.w-12,'edge clearance')
+                            if p.width==6*(5/6) and p.height==12*(5/6) and p.color~=Color.black then
                                 if p.x+p.width<=view.title.x then left=left+1
                                 elseif p.x>=view.title.x+view.title.width then right=right+1
                                 else error('arrow over title') end
@@ -442,6 +442,7 @@ class RefusedSetterTests(unittest.TestCase):
                             name,title='kyohud_buff_1','v1'
                         elseif kind=='row' then feed();name,title='kyohud_cards','Card'
                         else
+                            caption.height=476;caption.ink_w=850
                             feed();announcements();name='_feed_'..kind..'_view'
                             title=kind=='medal' and 'Award' or 'Alert'
                         end
@@ -547,7 +548,7 @@ class SubtitleTests(unittest.TestCase):
             local b,m=top(label('Alert')),top(label('Award'));assert(p.parent==kh._panel)
             reject=nil;tick(100.35);close(top(label('Card')),y);close(top(label('Alert')),b)
             close(top(label('Award')),m);assert(#leaves(nil,kh._panel)==0)
-            caption.value='';settle(100.4);close(top(label('Card')),561.4775)
+            caption.value='';settle(100.4);close(top(label('Card')),525.9375)
         """)
 
 
@@ -587,37 +588,38 @@ def notifications():
 class NativeTests(unittest.TestCase):
     def test_notice_open_close_replacement_and_no_repaint(self):
         notifications().execute(r"""
-            announcements();feed();local a=popup(383);tick(100.2)
-            local card=label('Card');local first=top(card);close(first,561.4775);reset_counts()
+            announcements();feed();local a=popup(425);tick(100.2)
+            local card=label('Card');local first=top(card);close(first,525.9375);reset_counts()
             a._box_bg.width=15;tick(100.25);tick(100.27,.02)
             assert(top(card)>first and top(card)<first+25 and builds==0)
             a._box_bg.width=356;a._box._panel.shown=true;settle(100.3)
-            close(top(card)-first,495-470.4375);assert(builds==0)
-            close_notice(a);local b=popup(393);b._box._panel.shown=true;close_notice(a)
-            settle(100.7);close(top(card)-first,505-470.4375)
+            close(top(card)-first,537-first);assert(builds==0)
+            close_notice(a);local b=popup(435);b._box._panel.shown=true;close_notice(a)
+            settle(100.7);close(top(card)-first,547-first)
             b._panel.dead=true;settle(101.1);close(top(card),first)
-            assert(a._box._panel.shown and a._box_bg.width==356 and b._panel.upper==416)
+            assert(a._box._panel.shown and a._box_bg.width==356 and b._panel.upper==458)
         """)
 
     def test_suspicion_uses_visible_leaves_not_status(self):
         mounted().execute(r"""
             kh.settings.circle_radius=128;announcements();feed()
             local ring=element(499,237,200,200,safe.root);local misc=element(499,237,200,200,ring)
-            local eye=element(583,392,32,32,misc);misc.kids.hud_stealth_eye=eye
+            local eye=element(583,450,32,32,misc);misc.kids.hud_stealth_eye=eye
             hud._hud_suspicion={_suspicion_panel=ring,_misc_panel=misc,_suspicion_value=.5}
             eye.opacity=0;tick(100.2);local card=label('Card');local first=top(card)
             eye.opacity=.1;hud._hud_suspicion._suspicion_value=0;settle(100.3)
-            close(top(card)-first,428-403.3375);misc.shown=false;settle(100.7);close(top(card),first)
+            close(top(card)-first,486-first);misc.shown=false;settle(100.7);close(top(card),first)
             misc.shown=true;ring.shown=false;settle(101.1);close(top(card),first)
         """)
 
-    def test_split_only_when_full_group_cannot_fit(self):
+    def test_only_cards_move_when_stack_already_clears_two_lines(self):
         mounted().execute(r"""
             caption.value='Two lines';announcements();feed();tick(100.25)
             local a,m,c=label('Alert'),label('Award'),label('Card')
-            assert(top(a)>400 and top(m)+m.height<507 and top(c)>=559,'group covers dialogue')
+            assert(top(a)>400 and top(m)+m.height<507 and top(c)+c.height<=503,'group covers dialogue')
+            close(kh._placement.notices.target,0);assert(kh._placement.feed.target<0)
             reset_counts();settle(100.3);assert(builds==0 and a==label('Alert') and m==label('Award'))
-            caption.value='';settle(100.7);close(top(c),561.4775)
+            caption.value='';settle(100.7);close(top(c),525.9375)
         """)
 
     def test_interaction_and_lower_hud_only_guard_destinations(self):
@@ -635,6 +637,109 @@ class NativeTests(unittest.TestCase):
 
 
 class IndependentBlocksTests(unittest.TestCase):
+    def test_left_stack_keeps_common_edge_and_solo_anchor(self):
+        for style in (1, 2):
+            vm = mounted()
+            vm.globals().style = style
+            vm.execute(r"""
+                kh.settings.combat_style=style;kh.settings.killfeed_size=5
+                local left,right
+                for _,n in ipairs({1,3,5,1}) do
+                    while #kh._kills>n do table.remove(kh._kills,1) end
+                    while #kh._kills<n do kh:add_kill('GenSec Elite',7,false) end
+                    announcements();tick(clock+.25)
+                    local b,m,row=kh._feed_banner_view,kh._feed_medal_view,kh._killfeed_row
+                    for i=1,n do
+                        assert(leaves('text',row[i].panel)[1].label=='GenSec Elite')
+                    end
+                    local x=world(row.score);local last=row[n].panel
+                    local edge=world(last)+last.width
+                    close(x+edge,native.width)
+                    close(b.x+b.w,m.x+m.w)
+                    assert(m.y>b.y+b.h and m.y+m.h<top(last))
+                    assert(b.y<top(last) and b.x+b.w<599 and m.x+m.w<599)
+                    assert(math.abs(b.x+b.w-599+205*1198/1920)<8)
+                    assert(b.h==27 and m.h==24 and last.height<29.04 and kh.settings.icon_size==32)
+                    left,right=left or b.x,right or m.x
+                    close(b.x,left);close(m.x,right)
+                end
+                kh._medal_card=nil;tick(clock+.2);close(kh._feed_banner_view.x,left)
+                announcements();kh._special_kill_banner=nil;kh._kill_combo=nil
+                tick(clock+.2);close(kh._feed_medal_view.x,right);assert(not kh._feed_banner_view)
+                kh._medal_card=nil;tick(clock+.2);assert(not kh._feed_medal_view and kh._killfeed_row)
+            """)
+
+    def test_reservations_follow_visible_frames_during_return(self):
+        mounted().execute(r"""
+            feed();announcements();tick(100.2)
+            kh._medal_card=nil
+            for i=0,12 do
+                tick(clock+(i==0 and .05 or 1/60),i==0 and .05 or 1/60)
+                local row=kh._killfeed_row.panel
+                local p=kh._placement;local box=p[p.count]
+                assert(box.kind=='cards' and box.top<=top(row)+.001
+                    and box.bottom>=top(row)+row.height-.001)
+            end
+        """)
+
+    def test_left_stack_matches_mockup_with_and_without_buffs(self):
+        mounted().execute(r"""
+            kh.settings.combat_style=2
+            feed();announcements();tick(100.2)
+            local function check()
+                local b,m=kh._feed_banner_view,kh._feed_medal_view
+                local scale=native.height/1080
+                local function snap(x) return math.floor(x+.5) end
+                close(b.x+b.w,snap(native.width/2-205*scale));close(b.y,snap(native.height/2+94*scale))
+                close(m.y-b.y-b.h,snap(5*scale));close(b.w,snap(264*scale))
+                close(b.h,snap(44*scale));close(m.h,snap(39*scale))
+                for _,v in ipairs({b,m}) do
+                    assert(v.title.font_size%1==0 and v.x%1==0 and v.y%1==0)
+                end
+                assert(b.title.font_size>=17 and m.title.font_size>=15)
+                close(m.x+m.w,b.x+b.w)
+            end
+            check()
+            for i=1,8 do kh:add_buff('a'..i,{texture='a'..i},10,nil,false,false,'v'..i) end
+            tick(100.4);check()
+            native.width,native.height=1920,1080;tick(100.6);check()
+        """)
+
+    def test_left_stack_above_timed_buffs(self):
+        for count in (7, 8):
+            vm = mounted()
+            vm.globals().count = count
+            vm.execute(r"""
+                kh.settings.combat_style=2;kh.settings.killfeed_size=5
+                for i=1,count do kh:add_buff('a'..i,{texture='a'..i},10,nil,false,false,'v'..i) end
+                for i=1,5 do kh:add_kill('GenSec Elite',7,false) end
+                announcements()
+                for _,words in ipairs({'','Two lines',''}) do
+                    caption.value=words
+                    for i=0,12 do
+                        tick(clock+(i==0 and .05 or 1/60),i==0 and .05 or 1/60)
+                        local b,m=assert(label('ALERT')),assert(label('AWARD'))
+                        assert(top(b)+b.height<top(m))
+                        assert(world(b)+b.width<599 and world(m)+m.width<599)
+                        local p=kh._placement
+                        for _,q in ipairs(leaves()) do
+                            local x,y=world(q)
+                            local parent=q.parent
+                            while parent and parent.parent~=kh._combat_root do parent=parent.parent end
+                            if parent and q.layer>=101 and (parent==kh._panel or parent.name=='kyohud_cards'
+                                    or parent.name=='_feed_banner_view' or parent.name=='_feed_medal_view') then
+                                for j=1,p.count do
+                                    local o=p[j]
+                                    if o.kind=='caption' or o.kind=='buffs' then
+                                        assert(x+q.width<=o.left or x>=o.right or y+q.height<=o.top or y>=o.bottom)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            """)
+
     def test_only_intersecting_score_moves_even_when_content_is_cached(self):
         mounted().execute(r"""
             kh.settings.show_total_score=true;kh:_record_heist_score(125);tick(100.2)
@@ -690,6 +795,32 @@ class IndependentBlocksTests(unittest.TestCase):
                     end
                 """)
 
+    def test_short_host_reticle_and_lower_edge_at_intro(self):
+        for size in (34, 40):
+            vm = mounted()
+            vm.globals().size = size
+            vm.execute(r"""
+                native.width,native.height=800,450
+                caption.width,caption.height,caption.ink_w,caption.value=800,369,520,'Two lines'
+                kh.settings.icon_size=size;kh.settings.killfeed_size=5
+                for i=1,8 do kh:add_buff('a'..i,{texture='a'..i},10,nil,false,false,'v'..i) end
+                for i=1,5 do kh:add_kill('GenSec Elite',7,false) end
+                announcements();tick(100.05)
+                local p=kh._placement
+                for i=1,p.count do
+                    local q=p[i]
+                    if q.kind=='banner' or q.kind=='medal' or q.kind=='cards' then
+                        assert(q.left>=0 and q.right<=800 and q.top>=4 and q.bottom<=446)
+                        assert(q.top>=289 or q.left>=464 or q.right<=336)
+                        for j=1,i-1 do
+                            local o=p[j]
+                            assert(q.right<=o.left or q.left>=o.right or q.top>=o.bottom or q.bottom<=o.top,
+                                q.kind..' overlaps '..o.kind)
+                        end
+                    end
+                end
+            """)
+
     def test_tight_center_keeps_notices_off_buffs_and_caption(self):
         mounted().execute(r"""
             kh.settings.icon_size=38;kh.settings.buff_position_y=80
@@ -701,7 +832,8 @@ class IndependentBlocksTests(unittest.TestCase):
                 for i=1,p.count do
                     local q=p[i]
                     if q.kind=='banner' or q.kind=='medal' or q.kind=='cards' then
-                        assert(q.left>=0 and q.right<=p.w and q.top>=p.h/2+64)
+                        assert(q.left>=0 and q.right<=p.w and q.top>=4 and q.bottom<=p.h-4)
+                        assert(q.top>=p.h/2+64 or (q.kind~='cards' and q.right<=p.w/2-64))
                         for j=1,p.count do
                             local r=p[j]
                             if r.kind=='buffs' or r.kind=='caption' then
@@ -783,7 +915,7 @@ class PlacementCostTests(unittest.TestCase):
                 assert(reads==draws and conversions==2*draws)
             end
             assert(draws==40 and reads==40 and measures==1)
-            assert(intermediate>0 and violations==0);close(y,473.96)
+            assert(intermediate>0 and violations==0);close(y,474.8675)
         """)
 
     def test_temporary_placement_instrumentation_is_not_exported(self):
@@ -803,10 +935,10 @@ class PlacementCostTests(unittest.TestCase):
         mounted().execute(r"""
             kh.settings.circle_radius=128;announcements();feed()
             local ring=element(499,237,200,200,safe.root);local misc=element(499,237,200,200,ring)
-            misc.kids.hud_stealth_eye=element(583,392,32,32,misc)
+            misc.kids.hud_stealth_eye=element(583,450,32,32,misc)
             hud._hud_suspicion={_suspicion_panel=ring,_misc_panel=misc};tick(100.2)
-            local c=label('Card');close(top(c),519.04);assert(conversions==0)
-            ring.opacity=0;settle(100.3);close(top(c),494.3775)
+            local c=label('Card');close(top(c),486);assert(conversions==0)
+            ring.opacity=0;settle(100.3);close(top(c),458.8375)
         """)
 
     def test_combined_obstacles_never_force_unrelated_empty_space_to_move(self):
@@ -814,7 +946,7 @@ class PlacementCostTests(unittest.TestCase):
             kh.settings.killfeed_size=5
             for i=1,5 do kh:add_kill(string.rep('W',22)..i,25,false) end
             announcements();tick(100.25);local c=label('Award');local y=top(c)
-            local a=popup(395);a._box_bg.width=356;a._panel.left=80;a._panel.width=130
+            local a=popup(395);a._box_bg.width=356;a._panel.left=180;a._panel.width=130
             settle(100.3);close(top(c),y)
         """)
 
@@ -829,10 +961,11 @@ class CongestedPlacementTests(unittest.TestCase):
             local a=popup(383);a._box_bg.width=356;caption.value='Two lines'
             for i=1,30 do
                 tick(100.2+i/60,1/60)
-                assert(top(label('Alert'))>400 and top(c)>400,'crossing reticle')
+                local view=kh._feed_banner_view
+                assert(view.x+view.w<=native.width/2-64 and top(c)>400,'crossing reticle')
             end
-            close(top(c),first);assert(label('Award') and violations==0)
-            close_notice(a);settle(100.8);assert(top(label('Award'))<500 and top(c)>=559)
+            close(top(c),559);assert(top(c)>first and label('Award') and violations==0)
+            close_notice(a);settle(100.8);assert(top(label('Award'))<500 and top(c)+c.height<=503)
         """)
 
     def test_same_text_scale_change_and_new_workspace(self):
@@ -849,10 +982,10 @@ class CongestedPlacementTests(unittest.TestCase):
 
     def test_timer_and_entry_during_queue_replacement(self):
         notifications().execute(r"""
-            feed();announcements();tick(100.25);local a=popup(383);a._box_bg.width=356
+            feed();announcements();tick(100.25);local a=popup(425);a._box_bg.width=356
             tick(100.3);tick(100.32,.02);local b=label('Alert');local y=top(b)
             kh:_show_medal_card(clock,{label='Second'},false);kh:add_kill('New',-5,false)
-            tick(100.35);assert(top(b)>y and label('New') and label('Award'))
+            tick(100.35);assert(top(b)<y and label('New') and label('Award'))
             local expires=kh._medal_card.t_end;tick(expires+.01);assert(label('Second') and not label('Award'))
             close_notice(a);settle(expires+.1);assert(label('Second') and kh._heist_score_total==20)
         """)
@@ -918,7 +1051,7 @@ class AnimationClockTests(unittest.TestCase):
 
     def test_notice_tween_waits_for_game_clock_without_an_active_row(self):
         mounted().execute(r"""
-            announcements();tick(100.2);caption.value='Two lines';tick(100.3)
+            announcements();tick(100.2);caption.height=476;caption.ink_w=850;caption.value='Two lines';tick(100.3)
             local medal=assert(label('Award'));local y=top(medal)
             assert(not kh._killfeed_row and kh._placement.moving)
             local game=TimerManager.game;TimerManager.game=nil

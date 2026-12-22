@@ -124,10 +124,6 @@ local revision_key = {
 }
 
 function Provider:_notify(source, event, id, data)
-    local rt = KH.hud and KH.hud.runtime
-    local probe = rt and rt._residual_probe
-    local start = probe and probe.active and not probe.done and type(rt._residual_stamp) == "function"
-        and type(rt._residual_record) == "function" and rt:_residual_stamp()
     local key = revision_key[event]
     local revision
     if key then
@@ -144,7 +140,6 @@ function Provider:_notify(source, event, id, data)
             end
         end
     end
-    if start then rt:_residual_record("buff_notify", start) end
 end
 
 function Provider:get_player_actions()

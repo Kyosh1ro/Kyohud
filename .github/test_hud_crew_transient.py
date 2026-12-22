@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 
 from test_hud_crew_header_buff_lag import _session
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 
 SETUP = r'''
@@ -447,26 +446,6 @@ class CrewTransientTests(unittest.TestCase):
         condition('mugshot_in_custody','Jail');update(2.63);writes,pulses=0,0;update(2.74)
         assert(writes==0 and pulses==0 and card:verify())
         ''')
-
-    def test_probe_includes_only_active_work_and_both_cadences(self):
-        vm=mounted()
-        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        vm.execute('update(2.05);assert(clock_reads==0)')
-        _rearm_with_sentinel(vm)
-        vm.execute('''
-        update(2.1);update(7.2)
-        HUDTeammate.set_grenade_cooldown(entry,{duration=10,end_time=16})
-        radial:set_color(Color(.5,.4,1,1));condition('mugshot_downed','Down','10')
-        update(7.3);local step=flash();step(.02);update(7.31);step(.48);radial:set_color(Color(.5,0,1,1))
-        condition('mugshot_normal','');update(7.32);update(27.4)
-        local before=clock_reads;update(27.5)
-        assert(R._residual_probe.done and #log_texts==1 and before==clock_reads)
-        ''')
-        log=vm.eval('log_texts[1]')
-        for name,count in (('crew_recharge_event',1),('crew_state_read',1),('crew_transient_present',1),
-                           ('crew_clock_flash',2),('crew_transient_throttled',2),('crew_transient_release',2)):
-            self.assertIn(f'; {name} {count} ',log)
-        self.assertRegex(log,r'; crew_buff_clearance [1-9]')
 
     def test_state_column_clock_pause_custody_and_recovery(self):
         mounted().execute('''

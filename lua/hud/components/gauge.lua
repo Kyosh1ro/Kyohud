@@ -37,18 +37,7 @@ local INK_COPR = Color(0.95, 0.90, 0.45)
 local INK_OUTER_TRACK = Color(0, 0, 0)
 local INK_NUMERIC_BG = Color(1, .03, .035, .043)
 local INK_NUMERIC_FRAME = Color(1, 0.35, 0.38, 0.42)
-local RGB_KEYS = {"r", "g", "b"}
 local OUTLINE_EDGES = {"top", "bottom", "left", "right"}
-
--- Diagnostic-only side channel; no reads, formatting or retained primitive
--- references when the reserved capture is disabled or complete.
-local function maniac_diag(verifier, predicate, property, expected, actual, index)
-    local rt = kyohud.hud.runtime
-    if rt and rt._stoic_trace_enabled == true and rt._maniac_diag_active == true
-        and rt._maniac_diag_done ~= true then
-        pcall(rt._maniac_diag_report, rt, verifier, predicate, property, expected, actual, index)
-    end
-end
 
 local function safe_get(fn)
     local ok, val = pcall(fn)
@@ -61,17 +50,6 @@ local function isfinite(v)
     if v ~= v then return false end
     if v == math.huge or v == -math.huge then return false end
     return true
-end
-
-local function maniac_diag_fit(verifier, d, tw, th, index)
-    local rt = kyohud.hud.runtime
-    if not rt or not rt:_maniac_diag_live() then return end
-    -- Use the actual rejected measurements, including height-only failures.
-    local property, expected, actual = "text_height", d.h + 0.5, th
-    if not isfinite(tw) or tw < 0 or tw > d.w + 0.5 then
-        property, expected, actual = "text_width", d.w + 0.5, tw
-    end
-    maniac_diag(verifier, "text_fit", property, expected, actual, index)
 end
 
 local function clamp01(v)
@@ -752,9 +730,6 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         expected[expected_index] = d
     end
     local u = self._unit
-    local rt = u and kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    local start = probe and probe.active and not probe.done and not probe.mode and rt:_residual_stamp()
     local font_scale = u or e
     local hfs, afs = 24 * font_scale, 24 * font_scale
     self._hp_measure = self._hp_measure or {}
@@ -782,7 +757,6 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     else
         self._bar_center_y = nil
     end
-    if start then rt:_residual_record("vitals_layout", start) end
     if bw <= 16 * e then self._render_ok = false; return end
     -- Cocaine info meter: total/max is the capacity track, current/max the
     -- consumed fill. An explicit manager publication applied through
@@ -1224,117 +1198,91 @@ function G:apply_dodge(ratio, fresh_authoritative)
     return visible_ok == true, true
 end
 
-local function dimension_matches(d, key, value, verifier, index)
-    if isfinite(value) and math.abs(value - d[key]) <= 0.01 then return true end
-    if verifier then maniac_diag(verifier, "geometry", key, d[key], value, index) end
-    return false
+local function dimension_matches(d, key, value)
+    return isfinite(value) and math.abs(value - d[key]) <= 0.01
 end
 
 -- Diesel Object:shape() returns local x, y, w, h in one call. Read again
 -- on every proof, including after a native setter. Only an absent method
 -- permits scalar getters; a malformed tuple or exception fails the proof.
-local function geometry_matches(p, d, verifier, index)
+local function geometry_matches(p, d)
     local shape = p.shape
     if shape == nil then
-        return dimension_matches(d, "x", p:x(), verifier, index)
-            and dimension_matches(d, "y", p:y(), verifier, index)
-            and dimension_matches(d, "w", p:w(), verifier, index)
-            and dimension_matches(d, "h", p:h(), verifier, index)
+        return dimension_matches(d, "x", p:x())
+            and dimension_matches(d, "y", p:y())
+            and dimension_matches(d, "w", p:w())
+            and dimension_matches(d, "h", p:h())
     end
     local x, y, w, h = shape(p)
-    return dimension_matches(d, "x", x, verifier, index)
-        and dimension_matches(d, "y", y, verifier, index)
-        and dimension_matches(d, "w", w, verifier, index)
-        and dimension_matches(d, "h", h, verifier, index)
+    -- Common Diesel tuple: no dynamic key dispatch on a valid shape.
+    return type(x) == "number" and type(y) == "number" and type(w) == "number" and type(h) == "number"
+        and math.abs(x - d.x) <= 0.01 and math.abs(y - d.y) <= 0.01
+        and math.abs(w - d.w) <= 0.01 and math.abs(h - d.h) <= 0.01
+end
+
+-- Each group is read once per proof. Positive tolerance comparisons reject
+-- non-finite differences (including NaN); never cache a Diesel value.
+local function color_matches(actual, target, key)
+    return type(actual) == "number" and math.abs(actual - target[key]) <= 0.001
+end
+
+local function expected_entry_valid(d, full)
+    local p = d and d.p
+    if not p or not alive(p) then
+        if full then full._primitive_lost = true end
+        return false
+    end
+    if not geometry_matches(p, d) then return false end
+    if p:visible() ~= d.visible then return false end
+    local get_alpha = p.alpha
+    local alpha = get_alpha(p)
+    if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then return false end
+    if d.text then
+        local fs = p:font_size()
+        if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then return false end
+        local _, _, tw, th = p:text_rect()
+        if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then return false end
+    end
+    if d.color then
+        local get_color = p.color
+        if type(get_color) ~= "function" or type(get_alpha) ~= "function" then return false end
+        local color = get_color(p)
+        local target = d.color
+        if not color_matches(color and color.r, target, "r")
+            or not color_matches(color and color.g, target, "g")
+            or not color_matches(color and color.b, target, "b") then return false end
+    end
+    if d.layer then
+        local get_layer = p.layer
+        if type(get_layer) ~= "function" then return false end
+        local l = get_layer(p)
+        if not isfinite(l) or math.abs(l - d.layer) > 0.01 then return false end
+    end
+    return true
 end
 
 local function verify_expected(self)
     if self._skin and not self._skin:valid() then self._primitive_lost = true; return false end
     if self._value_surface and not value_bitmaps_valid(self) then return false end
-    for diag_index, d in ipairs(self._expected) do
-        local p = d.p
-        if not p or not alive(p) then self._primitive_lost = true; maniac_diag("full", "primitive_alive", "alive", true, false, diag_index); return false end
-        if not geometry_matches(p, d, "full", diag_index) then return false end
-        local diag_visible = p:visible()
-        if diag_visible ~= d.visible then maniac_diag("full", "visibility", "visible", d.visible, diag_visible, diag_index); return false end
-        local alpha = p:alpha()
-        if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then maniac_diag("full", "alpha", "alpha", d.alpha, alpha, diag_index); return false end
-        if d.text then
-            local fs = p:font_size()
-            if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then maniac_diag("full", "text_style", "text_or_font_size", d.fs, fs, diag_index); return false end
-            local _, _, tw, th = p:text_rect()
-            if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then maniac_diag_fit("full", d, tw, th, diag_index); return false end
-        end
-        if d.color then
-            if type(p.color) ~= "function" or type(p.alpha) ~= "function" then maniac_diag("full", "color_getter", "color", "callable", "missing", diag_index); return false end
-            local color = p:color()
-            for _, key in ipairs(RGB_KEYS) do
-                local actual = color and color[key]
-                if not isfinite(actual) or math.abs(actual - d.color[key]) > 0.001 then
-                    maniac_diag("full", "color", key, d.color[key], actual, diag_index)
-                    return false
-                end
-            end
-        end
-        if d.layer then
-            if type(p.layer) ~= "function" then maniac_diag("full", "layer_getter", "layer", "callable", "missing", diag_index); return false end
-            local l = p:layer()
-            if not isfinite(l) or math.abs(l - d.layer) > 0.01 then maniac_diag("full", "layer", "layer", d.layer, l, diag_index); return false end
-        end
+    for _, d in ipairs(self._expected) do
+        if not expected_entry_valid(d, self) then return false end
     end
     return true
 end
 
 function G:verify()
-    if not self._render_ok or not self._expected then maniac_diag("full", "gauge_state", "render_ok", true, self._render_ok); return false end
+    if not self._render_ok or not self._expected then return false end
     self._primitive_lost = false
     local ok, result = pcall(verify_expected, self)
-    if not ok then maniac_diag("full", "gauge_getter_error", "error", "readable", result) end
     return ok and result == true
 end
 
-local function expected_entry_valid(d, diag_verifier, diag_index)
-    local p = d and d.p
-    if not p or not alive(p) then if diag_verifier then maniac_diag(diag_verifier, "primitive_alive", "alive", true, false, diag_index) end; return false end
-    if not geometry_matches(p, d, diag_verifier, diag_index) then return false end
-    local diag_visible = p:visible()
-    if diag_visible ~= d.visible then if diag_verifier then maniac_diag(diag_verifier, "visibility", "visible", d.visible, diag_visible, diag_index) end; return false end
-    local alpha = p:alpha()
-    if not isfinite(alpha) or math.abs(alpha - d.alpha) > 0.001 then if diag_verifier then maniac_diag(diag_verifier, "alpha", "alpha", d.alpha, alpha, diag_index) end; return false end
-    if d.text then
-        local fs = p:font_size()
-        if p:text() ~= d.text or not isfinite(fs) or math.abs(fs - d.fs) > 0.01 then if diag_verifier then maniac_diag(diag_verifier, "text_style", "text_or_font_size", d.fs, fs, diag_index) end; return false end
-        local _, _, tw, th = p:text_rect()
-        if not isfinite(tw) or not isfinite(th) or tw < 0 or th < 0 or tw > d.w + 0.5 or th > d.h + 0.5 then if diag_verifier then maniac_diag_fit(diag_verifier, d, tw, th, diag_index) end; return false end
-    end
-    if d.color then
-        if type(p.color) ~= "function" or type(p.alpha) ~= "function" then if diag_verifier then maniac_diag(diag_verifier, "color_getter", "color", "callable", "missing", diag_index) end; return false end
-        local color = p:color()
-        for _, key in ipairs(RGB_KEYS) do
-            local actual = color and color[key]
-            if not isfinite(actual) or math.abs(actual - d.color[key]) > 0.001 then
-                if diag_verifier then maniac_diag(diag_verifier, "color", key, d.color[key], actual, diag_index) end
-                return false
-            end
-        end
-    end
-    if d.layer then
-        if type(p.layer) ~= "function" then if diag_verifier then maniac_diag(diag_verifier, "layer_getter", "layer", "callable", "missing", diag_index) end; return false end
-        local l = p:layer()
-        if not isfinite(l) or math.abs(l - d.layer) > 0.01 then if diag_verifier then maniac_diag(diag_verifier, "layer", "layer", d.layer, l, diag_index) end; return false end
-    end
-    return true
-end
-
-local function expected_has_valid_primitive(expected, index, p, diag_verifier)
+local function expected_has_valid_primitive(expected, index, p)
     -- No alive probe here: the only caller (verify_perk's valid helper) checks
     -- alive before the parent, and expected_entry_valid re-checks alive.
     local position = index[p]
     local d = position and expected[position]
-    if diag_verifier and (d == nil or d.p ~= p) then
-        maniac_diag(diag_verifier, "expected_identity", "descriptor", "current", "missing", position)
-    end
-    return d ~= nil and d.p == p and expected_entry_valid(d, diag_verifier, position)
+    return d ~= nil and d.p == p and expected_entry_valid(d)
 end
 
 local function apply_outline_pulse(self, outline, parent, alpha)
@@ -1483,11 +1431,8 @@ function G:apply_info_meter(source)
     return ok_bg and ok_fill
 end
 
-local function verify_perk_primitive(self, expected, index, diag_verifier, p, parent)
+local function verify_perk_primitive(self, expected, index, p, parent)
     if not p or not alive(p) or p:parent() ~= (parent or self.root) then
-        if diag_verifier then
-            maniac_diag(diag_verifier, "primitive_parent_or_alive", "parent", "owned", "unavailable_or_unexpected", index[p])
-        end
         return false
     end
     local ends = self._caps and self._caps[p]
@@ -1495,81 +1440,78 @@ local function verify_perk_primitive(self, expected, index, diag_verifier, p, pa
         for i=1,2 do
             local cap = ends[i]
             if not cap or not alive(cap) or cap:parent() ~= (parent or self.root)
-                or not expected_has_valid_primitive(expected, index, cap, diag_verifier) then return false end
+                or not expected_has_valid_primitive(expected, index, cap) then return false end
         end
     end
-    return expected_has_valid_primitive(expected, index, p, diag_verifier)
+    return expected_has_valid_primitive(expected, index, p)
 end
 
 -- Only the functions are reused. Every call rereads the live primitives
 -- inside the same protected pass, including after a native animation write.
 local function verify_perk_expected(self, kind, expected, index)
     if self._skin and not self._skin:valid() then return false end
-    local diag_verifier = kind == "maniac" and "perk" or nil
-    if not verify_perk_primitive(self, expected, index, diag_verifier, self.root, self._parent) then return false end
-    if not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_bg) then return false end
-    if not verify_perk_primitive(self, expected, index, diag_verifier, self.armor_fill) then return false end
-    if not verify_perk_primitive(self, expected, index, diag_verifier, self._health_bg) then return false end
-    if not verify_perk_primitive(self, expected, index, diag_verifier, self.health_fill) then return false end
+    if not verify_perk_primitive(self, expected, index, self.root, self._parent) then return false end
+    if not verify_perk_primitive(self, expected, index, self._armor_bg) then return false end
+    if not verify_perk_primitive(self, expected, index, self.armor_fill) then return false end
+    if not verify_perk_primitive(self, expected, index, self._health_bg) then return false end
+    if not verify_perk_primitive(self, expected, index, self.health_fill) then return false end
     local segments = self.health_segments
     if type(segments) ~= "table" then
-        if diag_verifier then maniac_diag(diag_verifier, "segments", "segments", "table", type(segments)) end
         return false
     end
     for i = 1, 4 do
         local segment = segments[i]
         if type(segment) ~= "table" then
-            if diag_verifier then maniac_diag(diag_verifier, "segment", "segment", "table", type(segment), i) end
             return false
         end
-        if not verify_perk_primitive(self, expected, index, diag_verifier, segment.background, self.health_fill) then return false end
-        if not verify_perk_primitive(self, expected, index, diag_verifier, segment.fill, self.health_fill) then return false end
-        if segment.background_poly and (not verify_perk_primitive(self, expected, index, nil, segment.background_poly, self.health_fill)
-            or not verify_perk_primitive(self, expected, index, nil, segment.fill_poly, self.health_fill)) then return false end
+        if not verify_perk_primitive(self, expected, index, segment.background, self.health_fill) then return false end
+        if not verify_perk_primitive(self, expected, index, segment.fill, self.health_fill) then return false end
+        if segment.background_poly and (not verify_perk_primitive(self, expected, index, segment.background_poly, self.health_fill)
+            or not verify_perk_primitive(self, expected, index, segment.fill_poly, self.health_fill)) then return false end
     end
     if self._unit and self._armor_track_poly then
-        if not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_track_poly)
-            or not verify_perk_primitive(self, expected, index, diag_verifier, self._armor_fill_poly)
-            or not verify_perk_primitive(self, expected, index, diag_verifier, self._health_track_poly) then return false end
+        if not verify_perk_primitive(self, expected, index, self._armor_track_poly)
+            or not verify_perk_primitive(self, expected, index, self._armor_fill_poly)
+            or not verify_perk_primitive(self, expected, index, self._health_track_poly) then return false end
     end
     if kind == "vitals" then
         if self._unit and self._armor_track_poly then
             local polys = self._marker_polys
             if type(polys) ~= "table" then return false end
             for i = 1, 3 do
-                if not verify_perk_primitive(self, expected, index, nil, polys[i], self.health_fill) then return false end
+                if not verify_perk_primitive(self, expected, index, polys[i], self.health_fill) then return false end
             end
         end
         if self._unit then
             for i = 1, self._skin and 1 or 9 do
-                if not verify_perk_primitive(self, expected, index, nil, self._shield[i], self.root)
-                    or (i <= 3 and not verify_perk_primitive(self, expected, index, nil, self._armor_cut[i], self.root))
-                    or (i <= 2 and not verify_perk_primitive(self, expected, index, nil, self._cross[i], self.root)) then return false end
+                if not verify_perk_primitive(self, expected, index, self._shield[i], self.root)
+                    or (i <= 3 and not verify_perk_primitive(self, expected, index, self._armor_cut[i], self.root))
+                    or (i <= 2 and not verify_perk_primitive(self, expected, index, self._cross[i], self.root)) then return false end
             end
         end
         -- Verify the hidden armor cell too: it must stay hidden at zero capacity.
-        if not verify_perk_primitive(self, expected, index, nil, self._delayed_armor)
-            or not verify_perk_primitive(self, expected, index, nil, self.health_text)
-            or not verify_perk_primitive(self, expected, index, nil, self.armor_text)
-            or not verify_perk_primitive(self, expected, index, nil, self._health_value_bg)
-            or not verify_perk_primitive(self, expected, index, nil, self._armor_value_bg) then return false end
+        if not verify_perk_primitive(self, expected, index, self._delayed_armor)
+            or not verify_perk_primitive(self, expected, index, self.health_text)
+            or not verify_perk_primitive(self, expected, index, self.armor_text)
+            or not verify_perk_primitive(self, expected, index, self._health_value_bg)
+            or not verify_perk_primitive(self, expected, index, self._armor_value_bg) then return false end
         for i = 1, 4 do
-            if not verify_perk_primitive(self, expected, index, nil, self._delayed_health[i], self.health_fill) then return false end
-            if i < 4 and not verify_perk_primitive(self, expected, index, nil, self.markers[i], self.health_fill) then return false end
+            if not verify_perk_primitive(self, expected, index, self._delayed_health[i], self.health_fill) then return false end
+            if i < 4 and not verify_perk_primitive(self, expected, index, self.markers[i], self.health_fill) then return false end
             if not self._value_surface then
-                if not verify_perk_primitive(self, expected, index, nil, self._health_value_frame[i])
-                    or not verify_perk_primitive(self, expected, index, nil, self._armor_value_frame[i]) then return false end
+                if not verify_perk_primitive(self, expected, index, self._health_value_frame[i])
+                    or not verify_perk_primitive(self, expected, index, self._armor_value_frame[i]) then return false end
             end
         end
         if self._value_surface and not value_bitmaps_valid(self) then return false end
     elseif kind == "maniac" then
-        if not verify_perk_primitive(self, expected, index, diag_verifier, self._info_meter_bg) then return false end
-        if not verify_perk_primitive(self, expected, index, diag_verifier, self._info_meter_fill) then return false end
+        if not verify_perk_primitive(self, expected, index, self._info_meter_bg) then return false end
+        if not verify_perk_primitive(self, expected, index, self._info_meter_fill) then return false end
     elseif kind == "absorption" then
         local armor_outline = self._absorb_armor_outline
         if type(armor_outline) ~= "table" or armor_outline.top ~= self._absorb_armor then return false end
         for _, edge in ipairs(OUTLINE_EDGES) do
-            if not verify_perk_primitive(self, expected, index, diag_verifier, armor_outline[edge]) then return false end
+            if not verify_perk_primitive(self, expected, index, armor_outline[edge]) then return false end
         end
         local health_outline = self._absorb_health_outline
         if type(health_outline) ~= "table" or type(self._absorb_health) ~= "table" then return false end
@@ -1577,12 +1519,12 @@ local function verify_perk_expected(self, kind, expected, index)
             local edges = health_outline[i]
             if type(edges) ~= "table" or edges.top ~= self._absorb_health[i] then return false end
             for _, edge in ipairs(OUTLINE_EDGES) do
-                if not verify_perk_primitive(self, expected, index, diag_verifier, edges[edge], self.health_fill) then return false end
+                if not verify_perk_primitive(self, expected, index, edges[edge], self.health_fill) then return false end
             end
         end
     else
-        if not verify_perk_primitive(self, expected, index, diag_verifier, self._dodge_bg) then return false end
-        if not verify_perk_primitive(self, expected, index, diag_verifier, self._dodge_indicator) then return false end
+        if not verify_perk_primitive(self, expected, index, self._dodge_bg) then return false end
+        if not verify_perk_primitive(self, expected, index, self._dodge_indicator) then return false end
     end
     return true
 end
@@ -1592,19 +1534,18 @@ function G:verify_perk(kind)
         return false
     end
     if self._render_ok ~= true or type(self._expected) ~= "table" then
-        if kind == "maniac" then maniac_diag("perk", "gauge_state", "render_ok", true, self._render_ok) end
         return false
     end
     local expected = self._expected
     local index = self._perk_expected_index
     if self._perk_expected_source ~= expected or type(index) ~= "table" then
-        if kind == "maniac" then maniac_diag("perk", "expected_generation", "expected_index", "current", "missing_or_stale") end
         return false
     end
     local ok, result = pcall(verify_perk_expected, self, kind, expected, index)
-    if not ok and kind == "maniac" then maniac_diag("perk", "gauge_getter_error", "error", "readable", result) end
     return ok and result == true
 end
+-- This verifier checks root liveness and its actual parent inside pcall.
+G._checks_root_parent = G.verify_perk
 
 function G:destroy()
     if self._parent and self.root then

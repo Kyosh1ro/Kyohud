@@ -456,11 +456,6 @@ local function slide(b, u)
     return math.abs(b.root:x()-x)<.51 and math.abs(b.root:y()-y)<.51
 end
 
-local function stamp(rt)
-    local probe = rt and rt._residual_probe
-    return probe and probe.active and not probe.done and rt:_residual_stamp()
-end
-
 function B:sync_local(p, rt, hidden, bounds, t, opening)
     local b, lc, parent = p._carry_badge, p._layout_cache, rt._root_panel
     local o = self._local
@@ -485,13 +480,10 @@ function B:sync_local(p, rt, hidden, bounds, t, opening)
         o.progress = u
     end
     if same and not p._carry_present_due and u == prev then return true end
-    local landed = prev and not u and stamp(rt)
     if not same then
-        local start = stamp(rt)
         local ok, y = pcall(local_layout, p, rt, bounds, anchor, wy, ey, slot)
         s = {lc=lc, anchor=anchor, wy=wy, ey=ey, slot=slot, y=ok and y}
         p._carry_stack = s
-        if start then rt:_residual_record("carry_local_layout", start) end
     end
     local ok, shown
     if same and not p._carry_present_due and u then
@@ -505,21 +497,7 @@ function B:sync_local(p, rt, hidden, bounds, t, opening)
     else
         retire(p, not opening)
     end
-    if landed then rt:_residual_record("carry_pickup_land", landed) end
     return ok and shown
-end
-
--- Time the event projection separately from local layout and crew rendering.
-local function project_event(manager, slot, ...)
-    local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    if not probe or not probe.active or probe.done then
-        return project(manager, slot, ...)
-    end
-    local start = rt:_residual_stamp()
-    local text, owner = project(manager, slot, ...)
-    if start then rt:_residual_record(slot == HUDManager.PLAYER_PANEL and "carry_local_event" or "carry_peer_event", start) end
-    return text, owner
 end
 
 local function local_published(manager, action, id, value)
@@ -531,7 +509,7 @@ local function local_published(manager, action, id, value)
     if not unit or not alive(unit) then return end
     local session = read(managers.network, "session")
     local peer = read(session, "local_peer")
-    return project_event(manager, HUDManager.PLAYER_PANEL, session, peer, read(peer, "id"), unit, action, id, value)
+    return project(manager, HUDManager.PLAYER_PANEL, session, peer, read(peer, "id"), unit, action, id, value)
 end
 
 local function teammate_published(manager, slot, action, id, value)
@@ -544,7 +522,7 @@ local function teammate_published(manager, slot, action, id, value)
     local session = read(managers.network, "session")
     local peer = read(session, "peer", pid)
     if peer and peer ~= read(session, "local_peer") then
-        project_event(manager, slot, session, peer, pid, nil, action, id, value)
+        project(manager, slot, session, peer, pid, nil, action, id, value)
     end
 end
 
@@ -581,12 +559,10 @@ local function open_pickup(mgr, id, value)
     local text, o = local_published(mgr, "show", id, value)
     if B._local and B._local ~= o then retire(p, false) end
     if not text or not bind_surface(o, mgr) then return false end
-    local started = stamp(rt)
     if not o.claimed then o.progress, o.started = 0, nil end
     B._local, p._carry_text, p._carry_present_due = o, text, true
     local shown = rt:_present_local_carry(p, false, nil, true)
     if not shown then o.native = true end
-    if started then rt:_residual_record("carry_pickup_open", started) end
     return shown
 end
 

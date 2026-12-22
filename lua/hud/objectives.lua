@@ -998,10 +998,6 @@ function O:_capture_completion(entry_id)
     if not slot_idx then return end
     local slot = self._slot_prims[slot_idx]
     if not slot then return end
-    local rt = kyohud.hud.runtime
-    if rt and type(rt._residual_note_completion) == "function" then
-        rt:_residual_note_completion()
-    end
     local ly = self._layout_cache
     local row_h = ly.row_h
     local source_text = (entry and type(entry.text) == "string") and entry.text or ""
@@ -1108,15 +1104,6 @@ function O:animate(t, dt)
     if not self._layout_cache then return end
     if type(dt) ~= "number" or dt ~= dt or dt == math.huge or dt == -math.huge or dt < 0 then dt = 0 end
     if dt > COMPLETION_TOTAL_T then dt = COMPLETION_TOTAL_T end
-    local rt = kyohud.hud.runtime
-    local phase_start = nil
-    if rt and type(rt._residual_stamp) == "function"
-        and type(rt._residual_record) == "function" then
-        local probe = rt._residual_probe
-        if probe and not probe.done and probe.active then
-            phase_start = rt:_residual_stamp()
-        end
-    end
     local any_active = false
     local needs_sync = false
     for i = 1, MAX_SLOTS do
@@ -1199,13 +1186,6 @@ function O:animate(t, dt)
         self:_sync_decorations()
         if not self:_verify_render() then
             yield_unreadable(self)
-        end
-    end
-    if phase_start ~= nil then
-        if any_active then
-            rt:_residual_record("objectives_anim_active", phase_start)
-        else
-            rt:_residual_record("objectives_anim_idle", phase_start)
         end
     end
 end
@@ -2439,7 +2419,7 @@ local function read_slot_property(slot, field, method)
     return (prim[method](prim))
 end
 
-local function verify_objective_render(self)
+function O:_verify_render()
     if not self._layout_cache then return false end
     if not self._root_panel or not mount_panel_alive(self._root_panel) then return false end
     local geom = self._layout_cache
@@ -2911,18 +2891,6 @@ local function verify_objective_render(self)
     return true
 end
 
-function O:_verify_render()
-    local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    if not probe or not probe.active or probe.done or probe.mode then
-        return verify_objective_render(self)
-    end
-    local start = rt:_residual_stamp()
-    local valid = verify_objective_render(self)
-    rt:_residual_record("objective_verify", start)
-    return valid
-end
-
 function O:_resolve_native_leaves()
     if not self._manager then return nil end
     local ok_ho, ho = pcall(function() return self._manager._hud_objectives end)
@@ -3364,11 +3332,7 @@ function O:update(manager, t, dt)
     end
     local ok_om, om = pcall(objective_manager)
     if ok_om and type(om) == "table" then
-        local rt = kyohud.hud.runtime
-        local probe = rt and rt._residual_probe
-        local start = probe and probe.active and not probe.done and not probe.mode and rt:_residual_stamp()
         self:snapshot(om)
-        if start then rt:_residual_record("objective_snapshot", start) end
     end
     self:_update_layout()
     self:_ensure_slot_prims()
@@ -3388,29 +3352,11 @@ local HUD_OBJ_CONTEXT = "lib/managers/hud/hudobjectives"
 
 kyohud.hud._installed_hooks = kyohud.hud._installed_hooks or {}
 
-local function residual_wrap_callback(fn)
-    return function(...)
-        local rt = kyohud.hud.runtime
-        if not rt or type(rt._residual_stamp) ~= "function"
-            or type(rt._residual_record) ~= "function" then
-            return fn(...)
-        end
-        local probe = rt._residual_probe
-        if not probe or probe.done or not probe.active then
-            return fn(...)
-        end
-        local start = rt:_residual_stamp()
-        local a, b, c, d, e = fn(...)
-        rt:_residual_record("objectives_callback", start)
-        return a, b, c, d, e
-    end
-end
-
 local function safe_hook(class, method, id, fn)
     if type(class) ~= "table" then return end
     if kyohud.hud._installed_hooks[id] then return end
     if type(class[method]) ~= "function" then return end
-    Hooks:PostHook(class, method, id, residual_wrap_callback(fn))
+    Hooks:PostHook(class, method, id, fn)
     kyohud.hud._installed_hooks[id] = true
 end
 
@@ -3418,7 +3364,7 @@ local function safe_pre_hook(class, method, id, fn)
     if type(class) ~= "table" then return end
     if kyohud.hud._installed_hooks[id] then return end
     if type(class[method]) ~= "function" then return end
-    Hooks:PreHook(class, method, id, residual_wrap_callback(fn))
+    Hooks:PreHook(class, method, id, fn)
     kyohud.hud._installed_hooks[id] = true
 end
 

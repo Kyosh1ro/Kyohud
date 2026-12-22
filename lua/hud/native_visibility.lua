@@ -147,7 +147,9 @@ end
 
 function NV:_restore_old_generations(owner, new_generation)
     local needs_restore = false
-    for _, entry in ipairs(self._entries) do
+    local entries = self._entries
+    for i = 1, #entries do
+        local entry = entries[i]
         if entry.owner == owner and entry.generation ~= new_generation then
             needs_restore = true
             break
@@ -351,6 +353,9 @@ function NV:acquire(owner, generation, requests)
             self:_rollback_applied(applied)
             return false
         end
+        -- A preflighted renewal has no new bindings. A reentrant getter
+        -- may have replaced a later record; never turn that into a write.
+        if not batch_map then return false end
 
         local old, getter_err = self:_read_value(obj, prop)
         if getter_err or old == nil then
@@ -392,15 +397,47 @@ function NV:acquire(owner, generation, requests)
 end
 
 function NV:release(owner, generation)
-    local kept = {}
-    for _, e in ipairs(self._entries) do
-        if e.owner == owner and e.generation == generation then
-            if not self:_restore_one(e) then
-                table.insert(kept, e)
+    local entries, index = self._entries, self._entry_index
+    local first, kept
+    for i, e in ipairs(entries) do
+        if e.owner == owner and e.generation == generation and self:_restore_one(e) then
+            first = first or i
+        elseif first then
+            -- A survivor after a successful release needs compaction. This
+            -- includes failed restores: retain them for the next retry.
+            if not kept then
+                kept = {}
+                for j = 1, first - 1 do kept[j] = entries[j] end
             end
-        else
-            table.insert(kept, e)
+            kept[#kept + 1] = e
         end
+    end
+    -- Only a fully restored suffix with a verified index may be truncated.
+    -- Keep native callbacks out of the mutation pass. A receipt must notice
+    -- even a trim followed by a refill to exactly the previous length.
+    if first and first > 1 and not kept and index and index == self._entry_index
+        and entries == self._entries and entries == self._indexed_entries and #entries == self._indexed_count then
+        for i = first, #entries do
+            local e = entries[i]
+            local map = index[e.property]
+            if not map or map[e.object] ~= e or index.positions[e] ~= i then
+                index = nil
+                break
+            end
+        end
+        if index then
+            for i = #entries, first, -1 do
+                local e = entries[i]
+                index[e.property][e.object], index.positions[e], entries[i] = nil, nil, nil
+            end
+            self._indexed_count = first - 1
+            self._trim_epoch = (self._trim_epoch or 0) + 1
+            return
+        end
+    end
+    if not kept then
+        kept = {}
+        for i = 1, first and first - 1 or #entries do kept[i] = entries[i] end
     end
     self._entries = kept
     self:_invalidate_entry_index()

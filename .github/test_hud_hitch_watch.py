@@ -1,29 +1,10 @@
-"""Bounded follow-up windows and allocation contracts on the real runtime."""
+"""H5 lease indices, single-pass receipts and fresh visibility reads."""
 import unittest
 
-import test_hud_residual_probe as probe
 from test_hud_local_h5_lifecycle import _local_runtime
 
 
-def watching():
-    lua = _local_runtime()
-    lua.execute(probe.INSTALL_CLOCK_AND_LOG_COUNTERS)
-    lua.execute(probe.SENTINEL_INSTALL.replace('local handle = {',
-                'local handle = {read=function(_,n) assert(n==16); return "watch\\r\\n" end,'))
-    try:
-        lua.execute(probe.RUNTIME_PATH.read_text(encoding='utf-8-sig'))
-    finally:
-        lua.execute(probe.SENTINEL_RESTORE)
-    lua.execute('''
-        rt=kyohud.hud.runtime; p=rt._residual_probe
-        function tick(t) rt:update(managers.hud,t,.008) end
-        tick(10); tick(15); tick(35)
-        assert(p.done and not p.active and #log_texts==1)
-    ''')
-    return lua
-
-
-class HitchWatch(unittest.TestCase):
+class H5PassIsolation(unittest.TestCase):
     def test_visible_lease_index_checks_owner_generation_and_replacement(self):
         from test_hud_perk_transitions import LocalActivities
         lua = LocalActivities.runtime('tag_team')
@@ -45,41 +26,6 @@ class HitchWatch(unittest.TestCase):
             assert(not held());nv._entries[i]=e;assert(held())
         ''')
 
-    def test_watch_deadline_loss_and_abort_are_terminal(self):
-        watching().execute('tick(3635);tick(3756);assert(not p.watch and p.done)')
-        watching().execute('managers.player.player_unit=function() end;tick(155);assert(not p.watch and p.done)')
-        watching().execute('tick(155);tick(154);tick(300);assert(p.aborted and not p.watch and p.done)')
-
-    def test_idle_trigger_reset_and_same_window_peak(self):
-        watching().execute('''
-            local n=clock_reads
-            tick(36); tick(64.99); tick(65)
-            assert(n==clock_reads and not p.active)
-            local now=1; os.clock=function() return now end
-            local raw=rt._coordinate_player
-            rt._coordinate_player=function(...) now=now+.007;return raw(...) end
-            tick(65.05)
-            assert(p.active and p.phases.runtime.count==1, 'missed gap')
-            tick(65.06); tick(75.06)
-            local msg=log_texts[2]
-            assert(#log_texts==2 and #msg<1600 and msg:find('trigger=gap'))
-            assert(msg:find('frames=2 ') and msg:find('peak_player=7.000',1,true))
-            assert(msg:find('peak_harmony_priority=') and msg:find('peak_harmony_duplicates='))
-            assert(p.done and not p.active)
-        ''')
-
-    def test_periodic_budget_and_stop_on_backward_time(self):
-        watching().execute('''
-            local t=35
-            for i=1,24 do
-                t=t+120; tick(t); assert(p.active, 'periodic')
-                t=t+10; tick(t); assert(not p.active and #log_texts==i+1)
-                assert(log_texts[i+1]:find('trigger=periodic'))
-            end
-            local n=clock_reads; tick(t+121);assert(clock_reads==n and #log_texts==25)
-        ''')
-        watching().execute('tick(34);tick(160);assert(not p.active and #log_texts==1)')
-
     def test_h5_receipts_are_flat_and_cannot_cross_passes(self):
         _local_runtime().execute('''
             local hud=kyohud.hud;local r=hud.runtime
@@ -92,12 +38,15 @@ class HitchWatch(unittest.TestCase):
     def test_boolean_visibility_promotes_without_losing_false(self):
         _local_runtime().execute('''
             local read
+            local enabled=jit.status()
+            jit.off();jit.flush()
             debug.sethook(function()
                 local info=debug.getinfo(2,'nf')
                 if info.name=='_pass_read' then read=info.func end
             end,'c')
             kyohud.hud.runtime:_apply_native_priority(1)
-            debug.sethook();assert(read)
+            debug.sethook();if enabled then jit.on() end
+            assert(read)
             local n,cache=0,{}
             local p={visible=function() n=n+1;return false end,alpha=function() return .5 end}
             local status,v=read(cache,p,'visible');assert(v==false and cache[p]==false,'visibility table')
@@ -114,3 +63,23 @@ class HitchWatch(unittest.TestCase):
                 local ok,v=read({},p,key);assert(ok=='ok' and v==7)
             end
         ''')
+
+    def test_cooldown_reads_do_not_copy_activity_snapshot(self):
+        from test_hud_perk_transitions import LocalActivities
+        for projectile in ('tag_team', 'copr_ability'):
+            with self.subTest(projectile=projectile):
+                lua = LocalActivities.runtime(projectile)
+                lua.execute('''
+                    actions.tag_team={arg={{},player_unit}}
+                    pm._temporary_upgrades.temporary.copr_ability={expire_time=81}
+                    _R:update(_m,10,.05); _R:update(_m,15,.05)
+                    publish(6,6); covered(...,6,6)
+                    local reads, timed, fresh = 0, _E._timed_snapshot, _E._fresh_cooldown
+                    local timers = 0
+                    _E._timed_snapshot=function(...) reads=reads+1;return timed(...) end
+                    _E._fresh_cooldown=function(...) timers=timers+1;return fresh(...) end
+                    _R:_coordinate_h5_native_duplicates()
+                    assert(timers>0 and reads==0, 'unused activity copies: '..reads)
+                    assert(_E:get_snapshot().activity.active and reads==1)
+                    _R:update(_m,15.01,.01); covered(...,6,6)
+                ''', projectile)

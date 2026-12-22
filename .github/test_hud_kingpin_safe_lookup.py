@@ -1,10 +1,11 @@
-"""Lot 6 RED: the equipment `safe_call` lookup must be reusable top-level Lua.
+"""The equipment `safe_call` lookup must be a reusable top-level Lua helper.
 
-The literal production helper at lua/hud/equipment.lua allocates a fresh
-anonymous closure for `obj[method]` on every guarded call. This suite extracts
-the real upvalue through `_fresh_cooldown` (residual wrapper `original`, then
-the real `safe_call`) and observes the actual `debug.sethook` hook invocations
-while a stable native radial is published after a positive Kingpin activation.
+The literal production helper at lua/hud/equipment.lua delegates the method
+lookup to the top-level `lookup_method`, so no fresh anonymous closure is
+allocated for `obj[method]` on every guarded call. This suite extracts the real
+`safe_call` upvalue directly from the production `_fresh_cooldown` method and
+observes the actual `debug.sethook` hook invocations while a stable native
+radial is published after a positive Kingpin activation.
 
 No production helper, renderer or source line number is duplicated or replaced
 here: the tests read the real chunk and exercise the actual upvalues.
@@ -14,9 +15,8 @@ import unittest
 from test_hud_kingpin_active import KINGPIN_ACTIVATE, kingpin_lua
 
 
-# Extract the real safe_call upvalue: _E._fresh_cooldown is the residual wrapper
-# installed over the fresh method, whose upvalue is `original`
-# (`_fresh_cooldown`), whose own upvalues include the literal `safe_call`.
+# Extract the real safe_call upvalue directly from the production
+# _E._fresh_cooldown method, whose own upvalues include the literal `safe_call`.
 EXTRACT_SAFE_CALL = r'''
 local function scan_upvalue(fn, wanted)
     if type(fn) ~= "function" then return nil end
@@ -31,9 +31,8 @@ end
 
 local fresh = _E._fresh_cooldown
 _G._lookup_fresh_ref = fresh
-local original = scan_upvalue(fresh, "original")
-_G._safe_call_exists = (type(original) == "function")
-_G._safe_call = scan_upvalue(original, "safe_call")
+_G._safe_call_exists = (type(fresh) == "function")
+_G._safe_call = scan_upvalue(fresh, "safe_call")
 _G._safe_call_found = (type(_G._safe_call) == "function")
 _G._lookup_fresh_identity = (_E._fresh_cooldown == fresh)
 if _G._safe_call_found then
@@ -231,11 +230,13 @@ class KingpinSafeLookupTests(unittest.TestCase):
 
         lua.execute(EXTRACT_SAFE_CALL)
         self.assertTrue(bool(g._safe_call_exists),
-            "fresh cooldown wrapper must expose its original upvalue")
+            "the production _fresh_cooldown must expose the real safe_call "
+            "upvalue")
         self.assertTrue(bool(g._safe_call_found),
-            "original _fresh_cooldown must expose the real safe_call upvalue")
+            "the production _fresh_cooldown must expose the real safe_call "
+            "upvalue")
         self.assertTrue(bool(g._lookup_fresh_identity),
-            "_E._fresh_cooldown wrapper identity must stay untouched")
+            "_E._fresh_cooldown method identity must stay untouched")
 
         lua.execute(KINGPIN_ACTIVATE)
         lua.execute(OBSERVE_PUBLICATION)
@@ -249,7 +250,7 @@ class KingpinSafeLookupTests(unittest.TestCase):
         self.assertGreater(int(g._lookup_helper_calls), 0,
             "real safe_call must actually run during stable radial publication")
         self.assertEqual(int(g._lookup_nested_closure_calls), 0,
-            "RED: safe_call must not allocate/execute a nested lookup closure")
+            "safe_call must not allocate/execute a nested lookup closure")
 
         self.assertTrue(bool(g._lookup_post_e_verify))
         self.assertTrue(bool(g._lookup_post_root_visible))

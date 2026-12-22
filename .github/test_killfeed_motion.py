@@ -332,7 +332,9 @@ class KillfeedMotionTests(unittest.TestCase):
             assert(not alive(p) and alert==find_label('Alert'))
             local old_x=location('Counts x3')
             native.width=960;step(.6)
+            local medal=kh._feed_medal_view
             assert(not alive(alert) and math.abs(old_x-location('Counts x3')-160)<.01)
+            assert(medal.x>=0 and medal.x+medal.w<480 and kh._feed_banner_view.x>=0)
             step(1.25);assert(not find_label('Alert') and find_label('Next'))
             step(1.5);local next_banner=assert(find_label('Next'))
             step(1.75);assert(not find_label('Counts x3') and find_label('Queued'))

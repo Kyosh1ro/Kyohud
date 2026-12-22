@@ -84,15 +84,10 @@ if not K then
     end
 
     function K:on_death(manager, victim, info)
-        -- No protected reader or diagnostic clock when the feature is off.
         if not (KH.settings and KH.settings.enable_team_tab == true) or _G.IS_VR then return end
-        local rt = KH.hud and KH.hud.runtime
-        local p = rt and rt._residual_probe
-        local start = p and p.active and not p.done and rt:_residual_stamp()
         -- Fragile native reads stay protected; the original callback is neither
         -- replaced nor replayed, and no statistics/gameplay record is mutated.
         pcall(observe, manager, victim, info)
-        if start then rt:_residual_record("team_tab_kill_event", start) end
     end
 
     -- Pure join with the current TAB row, immediately after its live session,

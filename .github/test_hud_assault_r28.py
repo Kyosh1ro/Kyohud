@@ -384,23 +384,3 @@ class WorkAndRecoveryTests(unittest.TestCase):
             function icon:layer() error('drift') end
             tick(.51);released();icon.layer=layer;tick(.51);covered(2)
         """)
-
-    def test_variant_cost_buckets_are_opt_in(self):
-        scene().execute("""
-            RT:mount(H);start(2);tick();assert(not RT._residual_probe)
-            local old=io.open
-            io.open=function(path) if path:find('KYO_RESIDUAL_PERF') or path:find('KYO_ASSAULT_PERF') then
-                return {close=function() end} end end
-            RT:_residual_load();io.open=old
-            local p=RT._residual_probe;assert(p and not p.active)
-            p.active=true; p.capture_start=t; p.last_t=t
-            RT._residual_tick=function() end
-            tick();tick(.51);vip(true,true);tick();tick();vip(false,false);tick();covered(2)
-            assert(p.phases.assault_wave.count==5 and p.phases.assault_vip.count==2)
-            assert(p.phases.assault_variant_transition.count>=2 and p.phases.assault_variant_throttled.count>=1)
-            vip(true,true);tick();local count=p.phases.assault_variant_transition.count
-            function G:_get_law1_team() return {damage_reduction=.2} end
-            H:set_buff_enabled('vip',true);tick();assert(A._vip.percent==20)
-            assert(p.phases.assault_variant_transition.count==count+1)
-            p.done=true;tick();assert(p.phases.assault_wave.count==7)
-        """)

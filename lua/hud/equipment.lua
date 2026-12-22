@@ -24,7 +24,6 @@ M._update_ran_now = M._update_ran_now or false
 M._verify_ok_now = M._verify_ok_now or false
 M._kingpin_terminal_ok = M._kingpin_terminal_ok or false
 
-local GRENADE_FLASH_TRACE_LIMIT = 16
 local HACKER_PROJECTILE_ID = "pocket_ecm_jammer"
 local HACKER_ACTIVITY_SOURCE = "pocket_ecm_jammer_local"
 local KINGPIN_PROJECTILE_ID = "chico_injector"
@@ -35,111 +34,6 @@ local KINGPIN_TERMINAL_REASONS = {
     expired = true,
 }
 local ACTIVITY_VERIFY_RECEIPT = {}
-
-local KINGPIN_PROBE_TARGETS = {
-    _capture_activity = "kingpin_publication_capture",
-    _capture_kingpin_activity = "kingpin_publication_capture",
-    _throttle_kingpin_activity = "kingpin_throttle_full",
-}
-
-local function kingpin_probe_wrap(original, phase)
-    return function(self, ...)
-        local rt = kyohud.hud.runtime
-        local probe = rt and rt._residual_probe
-        local start
-        if self ~= nil and probe ~= nil and probe.mode == "kingpin"
-            and probe.active == true and probe.done ~= true
-            and self._projectile_id == KINGPIN_PROJECTILE_ID then
-            start = rt:_residual_stamp()
-        end
-        local result = original(self, ...)
-        if start ~= nil then
-            rt:_residual_record(phase, start)
-        end
-        return result
-    end
-end
-
-do
-    for key in pairs(KINGPIN_PROBE_TARGETS) do rawset(M, key, nil) end
-    local mt = getmetatable(M)
-    if type(mt) ~= "table" then
-        mt = {}
-        setmetatable(M, mt)
-    end
-    local previous_newindex = rawget(mt, "__newindex")
-    rawset(mt, "__newindex", function(t, name, value)
-        local phase = type(name) == "string" and KINGPIN_PROBE_TARGETS[name] or nil
-        if phase ~= nil and type(value) == "function" then
-            rawset(t, name, kingpin_probe_wrap(value, phase))
-            return
-        end
-        if type(previous_newindex) == "function" then
-            return previous_newindex(t, name, value)
-        end
-        rawset(t, name, value)
-    end)
-end
-
-local function grenade_flash_trace_key(stage, reason)
-    return tostring(stage) .. "|" .. tostring(reason)
-end
-
-if M._grenade_flash_trace_state == nil then
-    local state = {enabled = false, count = 0, seen = {}}
-    local trace_path
-    if type(ModPath) == "string" then
-        trace_path = ModPath .. "KYO_GRENADE_FLASH_TRACE"
-    end
-    if trace_path ~= nil and type(io) == "table" and type(io.open) == "function" then
-        local ok_open, handle = pcall(io.open, trace_path, "r")
-        if ok_open and handle ~= nil then
-            state.enabled = true
-            pcall(function() handle:close() end)
-        end
-    end
-    M._grenade_flash_trace_state = state
-end
-
-function M:_grenade_flash_trace_ready(stage, reason)
-    local state = self._grenade_flash_trace_state
-    if not state or state.enabled ~= true then return false end
-    if (state.count or 0) >= GRENADE_FLASH_TRACE_LIMIT then return false end
-    local seen = state.seen
-    if seen and seen[grenade_flash_trace_key(stage, reason)] then return false end
-    return true
-end
-
-function M:_trace_grenade_flash(stage, reason, detail)
-    if not self:_grenade_flash_trace_ready(stage, reason) then return false end
-    local state = self._grenade_flash_trace_state
-    state.count = (state.count or 0) + 1
-    state.seen = state.seen or {}
-    state.seen[grenade_flash_trace_key(stage, reason)] = true
-    local ok_format, message = pcall(function()
-        local text = "[KyoHUD][GrenadeFlashTrace] stage=" .. tostring(stage)
-            .. " reason=" .. tostring(reason)
-        if type(detail) == "string" and detail ~= "" then
-            text = text .. " " .. detail
-        elseif type(detail) == "table" then
-            local keys = {}
-            for key in pairs(detail) do keys[#keys + 1] = key end
-            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-            for i = 1, #keys do
-                local key = keys[i]
-                local value = detail[key]
-                if value ~= nil then
-                    text = text .. " " .. tostring(key) .. "=" .. tostring(value)
-                end
-            end
-        end
-        return text
-    end)
-    if not ok_format then return false end
-    if type(log) ~= "function" then return false end
-    pcall(log, message)
-    return true
-end
 
 local function is_valid_positive_quantity(v)
     if type(v) ~= "number" then return false end
@@ -183,52 +77,6 @@ local function safe_call(obj, method, ...)
     local ok_get, fn = pcall(lookup_method, obj, method)
     if not ok_get or type(fn) ~= "function" then return false, nil end
     return pcall(fn, obj, ...)
-end
-
-local function residual_context()
-    local rt = kyohud.hud.runtime
-    if not rt then return nil end
-    if type(rt._residual_stamp) ~= "function"
-        or type(rt._residual_record) ~= "function" then
-        return nil
-    end
-    local probe = rt._residual_probe
-    if not probe or probe.done or not probe.active then return nil end
-    return rt
-end
-
-local KINGPIN_REJECT_PHASE = {
-    dirty = "kingpin_reject_dirty",
-    cache = "kingpin_reject_cache",
-    activation = "kingpin_reject_activation",
-    snapshot = "kingpin_reject_snapshot",
-    layout = "kingpin_reject_layout",
-    identity = "kingpin_reject_identity",
-    cooldown = "kingpin_reject_cooldown",
-    verify = "kingpin_reject_verify",
-    render = "kingpin_reject_render",
-    source = "kingpin_reject_source",
-    exception = "kingpin_reject_exception",
-    postverify = "kingpin_reject_postverify",
-    other = "kingpin_reject_other",
-}
-
-local function residual_count(name)
-    local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    if not probe or probe.done or not probe.active then return end
-    local phase = probe.phases[name]
-    if phase then phase.count = phase.count + 1 end
-end
-
-local function residual_count_kingpin_reject(reason)
-    local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    if not probe or probe.done or not probe.active then return end
-    local name = KINGPIN_REJECT_PHASE[reason]
-    if name == nil then name = KINGPIN_REJECT_PHASE.other end
-    local phase = probe.phases[name]
-    if phase then phase.count = phase.count + 1 end
 end
 
 local function has_known_stock(quantities)
@@ -1372,9 +1220,8 @@ local function verify_activity_panel(self)
     local verified, receipt = verifier(self, ACTIVITY_VERIFY_RECEIPT)
     if verified ~= true then return false end
     return true, receipt == ACTIVITY_VERIFY_RECEIPT
-        and type(self._residual_phase_wrappers) == "table"
         and self.verify == verifier
-        and self.verify == self._residual_phase_wrappers.verify
+        and self.verify == self._builtin_verify
 end
 
 local function verify_activity_rows(self, source)
@@ -1452,10 +1299,6 @@ function M:get_kingpin_activity_source()
     end
     local function reject(reason)
         reason = reason or "source_guard"
-        local RT = kyohud.hud.runtime
-        if type(RT) == "table" and type(RT._kingpin_transition) == "function" then
-            pcall(RT._kingpin_transition, RT, "source_reject", reason, prov)
-        end
         prov.invalid = true
         if KINGPIN_TERMINAL_REASONS[reason] == true then
             prov.terminal_candidate = reason
@@ -1788,9 +1631,7 @@ function M:_verify_kingpin_terminal(source)
         if not live(self._root) or not live(self._parent) or type(self._rows) ~= "table" then
             return false
         end
-        local wrappers = self._residual_phase_wrappers
-        if type(wrappers) ~= "table" or type(wrappers.verify) ~= "function"
-            or self.verify ~= wrappers.verify then
+        if type(self._builtin_verify) ~= "function" or self.verify ~= self._builtin_verify then
             return false
         end
         if not hacker_root_exposed(self) then return false end
@@ -1868,45 +1709,23 @@ function M:prepare_local_ability_activity_event()
     if not live(self._root) or not live(self._parent) or type(self._rows) ~= "table" then
         return false
     end
-    local kingpin_attempt = self._projectile_id == KINGPIN_PROJECTILE_ID
     local incremental = false
-    local fast_reason
-    if kingpin_attempt then
-        residual_count("kingpin_prepare_attempt")
+    if self._projectile_id == KINGPIN_PROJECTILE_ID then
         local source = self:get_local_ability_activity_source()
         if type(source) == "table" and source.kind == KINGPIN_ACTIVITY_SOURCE then
-            local ok, presented, reason = pcall(self._present_kingpin_activity_event, self, source)
-            if ok then
-                incremental = presented == true
-                fast_reason = reason
-            else
-                fast_reason = "exception"
-            end
-        else
-            fast_reason = "source"
+            local ok, presented = pcall(self._present_kingpin_activity_event, self, source)
+            incremental = ok and presented == true
         end
     end
     if not incremental then
-        if kingpin_attempt then
-            residual_count_kingpin_reject(fast_reason or "other")
-            residual_count("kingpin_prepare_full")
-        end
         self:_present()
     end
     local fresh = self:get_local_ability_activity_source()
     local verified = self:_verify_local_ability_activity(fresh)
     if incremental and verified ~= true then
-        if kingpin_attempt then
-            residual_count_kingpin_reject("postverify")
-            residual_count("kingpin_prepare_full")
-        end
         self:_present()
         fresh = self:get_local_ability_activity_source()
         verified = self:_verify_local_ability_activity(fresh)
-        incremental = false
-    end
-    if kingpin_attempt and incremental and verified == true then
-        residual_count("kingpin_prepare_fast")
     end
     return verified
 end
@@ -1928,127 +1747,40 @@ local function flash_group_holds_visible(group_key, panel)
 end
 
 local function flash_leaf_state(panel, require_white, lease_group)
-    if not live(panel) then return nil, "not_live" end
+    if not live(panel) then return nil end
     local ok_visible, visible = safe_call(panel, "visible")
-    if not ok_visible or (visible ~= true and visible ~= false) then return nil, "visible_unknown" end
+    if not ok_visible or (visible ~= true and visible ~= false) then return nil end
     if visible ~= true and not flash_group_holds_visible(lease_group, panel) then
-        return nil, "hidden_unleased"
+        return nil
     end
     local ok_alpha, alpha = safe_call(panel, "alpha")
     if not ok_alpha or not finite(alpha) or alpha < 0 or alpha > 1 then
-        return nil, "alpha_unknown"
+        return nil
     end
     local ok_x, x = safe_call(panel, "x")
     local ok_y, y = safe_call(panel, "y")
     local ok_w, w = safe_call(panel, "w")
     local ok_h, h = safe_call(panel, "h")
-    if not ok_x or not ok_y or not ok_w or not ok_h then return nil, "geometry_unknown" end
+    if not ok_x or not ok_y or not ok_w or not ok_h then return nil end
     if not finite(x) or not finite(y) or not finite(w) or not finite(h) then
-        return nil, "geometry_invalid"
+        return nil
     end
-    if w <= 0 or h <= 0 then return nil, "geometry_nonpositive" end
+    if w <= 0 or h <= 0 then return nil end
     local phase_alpha = alpha
     if require_white then
         local ok_color, color = safe_call(panel, "color")
-        if not ok_color or not color then return nil, "color_unknown" end
+        if not ok_color or not color then return nil end
         if not finite(color.r) or not finite(color.g) or not finite(color.b) then
-            return nil, "color_channels_unknown"
+            return nil
         end
         if math.abs(color.r - 1) > 0.001 or math.abs(color.g - 1) > 0.001
-            or math.abs(color.b - 1) > 0.001 then return nil, "color_not_white" end
+            or math.abs(color.b - 1) > 0.001 then return nil end
         if not finite(color.a) or color.a < 0 or color.a > 1 then
-            return nil, "color_alpha_unknown"
+            return nil
         end
         phase_alpha = color.a
     end
     return {alpha = phase_alpha, x = x, y = y, w = w, h = h}
-end
-
-local function flash_trace_number(value)
-    if finite(value) then return string.format("%.17g", value) end
-    return "unknown"
-end
-
-local function flash_trace_bool(value)
-    if value == true then return "true" end
-    if value == false then return "false" end
-    return "unknown"
-end
-
-local function flash_trace_visible(ok, value)
-    if ok == true and (value == true or value == false) then return value end
-    return nil
-end
-
-local function flash_panel_observation(label, panel)
-    local ok, text = pcall(function()
-        if not panel then return label .. "_missing" end
-        local vs, visible = safe_call(panel, "visible")
-        local as, alpha = safe_call(panel, "alpha")
-        local cs, color = safe_call(panel, "color")
-        local xs, x = safe_call(panel, "x")
-        local ys, y = safe_call(panel, "y")
-        local ws, w = safe_call(panel, "w")
-        local hs, h = safe_call(panel, "h")
-        local color_text = "unknown"
-        if cs == true and color ~= nil
-            and finite(color.r) and finite(color.g) and finite(color.b) and finite(color.a) then
-            color_text = string.format("%.17g,%.17g,%.17g,%.17g",
-                color.r, color.g, color.b, color.a)
-        end
-        return label .. "_visible=" .. flash_trace_bool(flash_trace_visible(vs, visible))
-            .. " " .. label .. "_alpha=" .. flash_trace_number(as == true and alpha or nil)
-            .. " " .. label .. "_color=" .. color_text
-            .. " " .. label .. "_shape=("
-            .. flash_trace_number(xs == true and x or nil) .. ","
-            .. flash_trace_number(ys == true and y or nil) .. ","
-            .. flash_trace_number(ws == true and w or nil) .. ","
-            .. flash_trace_number(hs == true and h or nil) .. ")"
-    end)
-    if not ok then return label .. "_observation_error=true" end
-    return text
-end
-
-local function flash_owned_observation(row, source, pcall_ok, rendered, verified)
-    local ok, text = pcall(function()
-        local flash = type(row) == "table" and row._grenade_flash or nil
-        local vs, visible = safe_call(flash, "visible")
-        local as, alpha = safe_call(flash, "alpha")
-        local ns, name = safe_call(flash, "name")
-        local xs, x = safe_call(flash, "x")
-        local ys, y = safe_call(flash, "y")
-        local ws, w = safe_call(flash, "w")
-        local hs, h = safe_call(flash, "h")
-        local ps, parent = safe_call(flash, "parent")
-        local parent_owned = "unknown"
-        if ps == true and row and row._root then
-            parent_owned = flash_trace_bool(parent == row._root)
-        end
-        local child_owned = "unknown"
-        if ns == true and type(name) == "string" and row and row._root then
-            local cs, child = safe_call(row._root, "child", name)
-            if cs == true then child_owned = flash_trace_bool(child == flash) end
-        end
-        return "source_alpha=" .. flash_trace_number(type(source) == "table" and source.alpha or nil)
-            .. " source_scale=" .. flash_trace_number(type(source) == "table" and source.scale or nil)
-            .. " render_pcall=" .. flash_trace_bool(pcall_ok)
-            .. " render_return=" .. flash_trace_bool(rendered)
-            .. " verify=" .. flash_trace_bool(verified)
-            .. " flash_present=" .. flash_trace_bool(flash ~= nil)
-            .. " flash_visible=" .. flash_trace_bool(flash_trace_visible(vs, visible))
-            .. " flash_alpha=" .. flash_trace_number(as == true and alpha or nil)
-            .. " flash_name=" .. (ns == true and type(name) == "string" and name or "unknown")
-            .. " flash_shape=("
-            .. flash_trace_number(xs == true and x or nil) .. ","
-            .. flash_trace_number(ys == true and y or nil) .. ","
-            .. flash_trace_number(ws == true and w or nil) .. ","
-            .. flash_trace_number(hs == true and h or nil) .. ")"
-            .. " parent_owned=" .. parent_owned
-            .. " child_owned=" .. child_owned
-            .. " flash_active=" .. flash_trace_bool(type(row) == "table" and row._flash_active or nil)
-    end)
-    if not ok then return "owned_observation_error=true" end
-    return text
 end
 
 local function flash_centered_scaled(ghost, base, scale)
@@ -2156,96 +1888,96 @@ function M:_grenade_flash_chain()
     local mgr = self._hud_manager or (managers and managers.hud)
     local panels = mgr and mgr._teammate_panels
     local slot = HUDManager and HUDManager.PLAYER_PANEL or nil
-    if not finite(slot) then return nil, nil, nil, nil, "chain_slot" end
+    if not finite(slot) then return nil end
     local entry = type(panels) == "table" and panels[slot] or nil
     local entry_panel = type(entry) == "table" and entry._panel or nil
-    if not live(entry_panel) then return nil, nil, nil, nil, "chain_entry_panel" end
+    if not live(entry_panel) then return nil end
     local player = flash_child(entry_panel, "player")
-    if not player then return nil, nil, nil, nil, "chain_player" end
+    if not player then return nil end
     local grenades = flash_child(player, "grenades_panel")
-    if not grenades then return nil, nil, nil, nil, "chain_grenades" end
+    if not grenades then return nil end
     local base1 = flash_child(grenades, FLASH_SOURCES[1].base)
     local ghost1 = flash_child(grenades, FLASH_SOURCES[1].ghost)
     local base2 = flash_child(grenades, FLASH_SOURCES[2].base)
     local ghost2 = flash_child(grenades, FLASH_SOURCES[2].ghost)
-    if not base1 then return nil, nil, nil, nil, "chain_radial_base" end
-    if not ghost1 then return nil, nil, nil, nil, "chain_radial_ghost" end
-    if not base2 then return nil, nil, nil, nil, "chain_icon_base" end
-    if not ghost2 then return nil, nil, nil, nil, "chain_icon_ghost" end
+    if not base1 then return nil end
+    if not ghost1 then return nil end
+    if not base2 then return nil end
+    if not ghost2 then return nil end
     return entry_panel, grenades, {base1, base2}, {ghost1, ghost2}
 end
 
 function M:_grenade_flash_fresh(snap, projectile)
     local pm = managers and managers.player
     if not pm or self._player_manager ~= pm or self._hud_manager ~= (managers and managers.hud) then
-        return false, "fresh_manager"
+        return false
     end
     local ok_unit, unit = safe_call(pm, "player_unit")
     if not ok_unit or unit == nil or unit ~= self._player_unit then
-        return false, "fresh_unit"
+        return false
     end
     if type(alive) == "function" then
         local ok_alive, is_alive = pcall(alive, unit)
-        if not ok_alive or is_alive ~= true then return false, "fresh_alive" end
+        if not ok_alive or is_alive ~= true then return false end
     end
     local ok_session, session = safe_call(managers.network, "session")
     if not ok_session or session == nil or session ~= self._session then
-        return false, "fresh_session"
+        return false
     end
     local ok_peer, peer = safe_call(session, "local_peer")
-    if not ok_peer or peer == nil then return false, "fresh_peer" end
+    if not ok_peer or peer == nil then return false end
     local ok_id, peer_id = safe_call(peer, "id")
-    if not ok_id or peer_id ~= self._peer_id then return false, "fresh_peer_id" end
+    if not ok_id or peer_id ~= self._peer_id then return false end
     local equipment = pm._equipment
     if not equipment or equipment ~= self._equipment_table then
-        return false, "fresh_equipment"
+        return false
     end
     if equipment.selections ~= self._selections_table then
-        return false, "fresh_selections"
+        return false
     end
     local registry = pm._global and pm._global.synced_grenades
     if not registry or registry ~= self._grenade_registry then
-        return false, "fresh_registry"
+        return false
     end
-    if managers.game_play_central ~= self._gpc then return false, "fresh_gpc" end
+    if managers.game_play_central ~= self._gpc then return false end
     local got, entry = safe_call(pm, "get_synced_grenades", peer_id)
     if not got or type(entry) ~= "table" or type(entry.grenade) ~= "string" then
-        return false, "fresh_synced"
+        return false
     end
     if entry.grenade ~= self._projectile_id
         or projectile.projectile_id ~= self._projectile_id then
-        return false, "fresh_projectile"
+        return false
     end
     local amount_ok, amount = safe_call(pm, "get_grenade_amount", peer_id)
     if not amount_ok or not is_valid_known_quantity(amount) then
-        return false, "fresh_amount"
+        return false
     end
     local maximum_ok, maximum = safe_call(pm, "get_max_grenades", entry.grenade)
     if not maximum_ok or not is_valid_known_quantity(maximum) then
-        return false, "fresh_maximum"
+        return false
     end
     if type(snap) ~= "table" or type(snap.projectile) ~= "table" then
-        return false, "fresh_snapshot"
+        return false
     end
     local snapshot = snap.projectile
     local charges = snapshot.charges
     local snapshot_maximum = snapshot.maximum
     if type(charges) ~= "table" or charges.known ~= true or charges.raw ~= amount then
-        return false, "fresh_charges"
+        return false
     end
     if type(snapshot_maximum) ~= "table" or snapshot_maximum.known ~= true
         or snapshot_maximum.raw ~= maximum then
-        return false, "fresh_snapshot_maximum"
+        return false
     end
     local projectiles = tweak_data and tweak_data.blackmarket and tweak_data.blackmarket.projectiles
     local td = projectiles and projectiles[entry.grenade]
-    if type(td) ~= "table" then return false, "fresh_tweak" end
+    if type(td) ~= "table" then return false end
     local ability = td.ability == true or (type(td.ability) == "string" and td.ability ~= "")
     local throwable = td.throwable == true or td.is_a_grenade == true
     local kind
     if ability and not throwable then kind = "ability"
     elseif throwable and not ability then kind = "throwable" end
-    if kind ~= projectile.kind then return false, "fresh_kind" end
+    if kind ~= projectile.kind then return false end
     return true
 end
 
@@ -2255,146 +1987,51 @@ function M:_read_grenade_flash_source(snap)
     end
     local row = type(self._rows) == "table" and self._rows[4] or nil
     if not row or not row._tile or type(row._icon_descriptor) ~= "table" then
-        if self:_grenade_flash_trace_ready("source", "row_missing") then
-            self:_trace_grenade_flash("source", "row_missing",
-                "row=" .. tostring(row ~= nil)
-                .. " tile=" .. tostring(row ~= nil and row._tile ~= nil)
-                .. " icon_descriptor=" .. type(row and row._icon_descriptor))
-        end
         return nil
     end
-    local entry_panel, grenades, bases, ghosts, chain_reason = self:_grenade_flash_chain()
+    local entry_panel, grenades, bases, ghosts = self:_grenade_flash_chain()
     if not entry_panel then
-        if self:_grenade_flash_trace_ready("source", chain_reason or "chain_missing") then
-            self:_trace_grenade_flash("source", chain_reason or "chain_missing",
-                "manager=" .. tostring(self._hud_manager ~= nil)
-                .. " generation=" .. tostring(self._source_generation))
-        end
         return nil
     end
     snap = snap or self:get_snapshot()
     if type(snap) ~= "table" or snap.source_known ~= true or snap.unsupported then
-        if self:_grenade_flash_trace_ready("source", "snapshot_invalid") then
-            local detail = "snap_type=" .. type(snap)
-            if type(snap) == "table" then
-                detail = detail .. " source_known=" .. tostring(snap.source_known)
-                    .. " unsupported=" .. tostring(snap.unsupported)
-                    .. " generation=" .. tostring(snap.source_generation)
-            end
-            detail = detail .. " current_generation=" .. tostring(self._source_generation)
-            self:_trace_grenade_flash("source", "snapshot_invalid", detail)
-        end
         return nil
     end
     if snap.source_generation ~= self._source_generation then
-        if self:_grenade_flash_trace_ready("source", "generation_stale") then
-            self:_trace_grenade_flash("source", "generation_stale",
-                "snap_generation=" .. tostring(snap.source_generation)
-                .. " current_generation=" .. tostring(self._source_generation))
-        end
         return nil
     end
     local projectile = snap.projectile
     if type(projectile) ~= "table" then
-        if self:_grenade_flash_trace_ready("source", "projectile_missing") then
-            self:_trace_grenade_flash("source", "projectile_missing",
-                "projectile_type=" .. type(projectile)
-                .. " generation=" .. tostring(snap.source_generation))
-        end
         return nil
     end
     if projectile.kind ~= "ability" and projectile.kind ~= "throwable" then
-        if self:_grenade_flash_trace_ready("source", "projectile_kind") then
-            self:_trace_grenade_flash("source", "projectile_kind",
-                "projectile_id=" .. tostring(projectile.projectile_id)
-                .. " kind=" .. tostring(projectile.kind)
-                .. " charges_known=" .. tostring(projectile.charges and projectile.charges.known)
-                .. " charges_raw=" .. tostring(projectile.charges and projectile.charges.raw))
-        end
         return nil
     end
     if not (projectile.charges and projectile.charges.known == true) then
-        if self:_grenade_flash_trace_ready("source", "projectile_charges") then
-            self:_trace_grenade_flash("source", "projectile_charges",
-                "projectile_id=" .. tostring(projectile.projectile_id)
-                .. " kind=" .. tostring(projectile.kind)
-                .. " charges_known=" .. tostring(projectile.charges and projectile.charges.known)
-                .. " charges_raw=" .. tostring(projectile.charges and projectile.charges.raw))
-        end
         return nil
     end
-    local fresh_ok, fresh_reason = self:_grenade_flash_fresh(snap, projectile)
+    local fresh_ok = self:_grenade_flash_fresh(snap, projectile)
     if not fresh_ok then
-        local reason = fresh_reason or "fresh_failed"
-        if self:_grenade_flash_trace_ready("source", reason) then
-            self:_trace_grenade_flash("source", reason,
-                "projectile_id=" .. tostring(projectile.projectile_id)
-                .. " kind=" .. tostring(projectile.kind)
-                .. " charges_known=" .. tostring(projectile.charges and projectile.charges.known)
-                .. " charges_raw=" .. tostring(projectile.charges and projectile.charges.raw)
-                .. " generation=" .. tostring(self._source_generation))
-        end
         return nil
     end
     local states = {}
     for i = 1, 2 do
-        local ghost, ghost_reason = flash_leaf_state(ghosts[i], true, FLASH_GROUP)
-        local base, base_reason = flash_leaf_state(bases[i], false, FLASH_BASE_LEASE)
+        local ghost = flash_leaf_state(ghosts[i], true, FLASH_GROUP)
+        local base = flash_leaf_state(bases[i], false, FLASH_BASE_LEASE)
         if not ghost or not base then
-            local trace_state = self._grenade_flash_trace_state
-            if trace_state and trace_state.enabled == true
-                and (trace_state.count or 0) < GRENADE_FLASH_TRACE_LIMIT then
-                local reason
-                if not ghost then reason = "ghost_" .. tostring(ghost_reason)
-                else reason = "base_" .. tostring(base_reason) end
-                if self:_grenade_flash_trace_ready("source", reason) then
-                    self:_trace_grenade_flash("source", reason,
-                        "leaf=" .. tostring(FLASH_SOURCES[i] and FLASH_SOURCES[i].ghost or "unknown")
-                        .. " " .. flash_panel_observation("ghost", ghosts[i])
-                        .. " " .. flash_panel_observation("base", bases[i]))
-                end
-            end
             return nil
         end
         states[i] = {ghost = ghost, base = base}
     end
     local alpha = states[1].ghost.alpha
     if math.abs(alpha - states[2].ghost.alpha) > 0.005 then
-        if self:_grenade_flash_trace_ready("source", "ghost_phase_mismatch") then
-            self:_trace_grenade_flash("source", "ghost_phase_mismatch",
-                string.format("ghost1_alpha=%.17g ghost2_alpha=%.17g leaf1=%s leaf2=%s",
-                    states[1].ghost.alpha, states[2].ghost.alpha,
-                    FLASH_SOURCES[1].ghost, FLASH_SOURCES[2].ghost))
-        end
         return nil
     end
     local scale = 1 + (1 - alpha)
     if not flash_centered_scaled(states[1].ghost, states[1].base, scale) then
-        if self:_grenade_flash_trace_ready("source", "radial_shape") then
-            local native_alpha = "unknown"
-            local ok_native, value = safe_call(ghosts[1], "alpha")
-            if ok_native and finite(value) then native_alpha = string.format("%.17g", value) end
-            self:_trace_grenade_flash("source", "radial_shape",
-                string.format("leaf=%s ghost_shape=(%.17g,%.17g,%.17g,%.17g) base_shape=(%.17g,%.17g,%.17g,%.17g) native_alpha=%s tint_alpha=%.17g",
-                    FLASH_SOURCES[1].ghost,
-                    states[1].ghost.x, states[1].ghost.y, states[1].ghost.w, states[1].ghost.h,
-                    states[1].base.x, states[1].base.y, states[1].base.w, states[1].base.h,
-                    native_alpha, states[1].ghost.alpha))
-        end
         return nil
     end
     if not flash_centered_scaled(states[2].ghost, states[2].base, scale) then
-        if self:_grenade_flash_trace_ready("source", "icon_shape") then
-            local native_alpha = "unknown"
-            local ok_native, value = safe_call(ghosts[2], "alpha")
-            if ok_native and finite(value) then native_alpha = string.format("%.17g", value) end
-            self:_trace_grenade_flash("source", "icon_shape",
-                string.format("leaf=%s ghost_shape=(%.17g,%.17g,%.17g,%.17g) base_shape=(%.17g,%.17g,%.17g,%.17g) native_alpha=%s tint_alpha=%.17g",
-                    FLASH_SOURCES[2].ghost,
-                    states[2].ghost.x, states[2].ghost.y, states[2].ghost.w, states[2].ghost.h,
-                    states[2].base.x, states[2].base.y, states[2].base.w, states[2].base.h,
-                    native_alpha, states[2].ghost.alpha))
-        end
         return nil
     end
     return {
@@ -2416,22 +2053,11 @@ function M:_sync_grenade_flash(snap)
     if not row or not row._tile then
         self._grenade_flash_ok = false
         self._grenade_flash_source = nil
-        if self:_grenade_flash_trace_ready("owned", "row_missing") then
-            self:_trace_grenade_flash("owned", "row_missing",
-                "row=" .. tostring(row ~= nil)
-                .. " tile=" .. tostring(row ~= nil and row._tile ~= nil))
-        end
         return false
     end
     local source = self:_read_grenade_flash_source(snap)
     self._grenade_flash_source = source
     if not source or source.alpha <= 0 then
-        local reason = source and "source_alpha_nonpositive" or "source_missing"
-        if self:_grenade_flash_trace_ready("owned", reason) then
-            self:_trace_grenade_flash("owned", reason,
-                "source=" .. tostring(source ~= nil)
-                .. " alpha=" .. flash_trace_number(source and source.alpha or nil))
-        end
         row:_hide_grenade_flash()
         self._grenade_flash_ok = false
         self._grenade_flash_source = nil
@@ -2444,17 +2070,8 @@ function M:_sync_grenade_flash(snap)
     end
     self._grenade_flash_ok = pcall_ok and rendered == true and verified
     if not self._grenade_flash_ok then
-        local reason = (not pcall_ok) and "render_error"
-            or (rendered ~= true and "render_returned_false" or "verify_failed")
-        if self:_grenade_flash_trace_ready("owned", reason) then
-            self:_trace_grenade_flash("owned", reason,
-                flash_owned_observation(row, source, pcall_ok, rendered, verified))
-        end
         row:_hide_grenade_flash()
         self._grenade_flash_source = nil
-    elseif self:_grenade_flash_trace_ready("owned", "certified") then
-        self:_trace_grenade_flash("owned", "certified",
-            flash_owned_observation(row, source, pcall_ok, rendered, verified))
     end
     return self._grenade_flash_ok
 end
@@ -2464,51 +2081,27 @@ function M:_throttle_grenade_flash()
     if not row or not row._tile then
         self._grenade_flash_ok = false
         self._grenade_flash_source = nil
-        if self:_grenade_flash_trace_ready("owned", "row_missing") then
-            self:_trace_grenade_flash("owned", "row_missing",
-                "row=" .. tostring(row ~= nil)
-                .. " tile=" .. tostring(row ~= nil and row._tile ~= nil))
-        end
         return false
     end
     if self._grenade_flash_rejected == true then
-        if self:_grenade_flash_trace_ready("owned", "rejected") then
-            self:_trace_grenade_flash("owned", "rejected",
-                flash_owned_observation(row, self._grenade_flash_source, nil, nil, nil))
-        end
         return false
     end
     if self._grenade_flash_ok == true then
         if not row:_verify_grenade_flash() then
-            local stale_source = self._grenade_flash_source
             self._grenade_flash_ok = false
             self._grenade_flash_source = nil
             self._grenade_flash_rejected = true
-            if self:_grenade_flash_trace_ready("owned", "throttle_verify_failed") then
-                self:_trace_grenade_flash("owned", "throttle_verify_failed",
-                    flash_owned_observation(row, stale_source, nil, nil, false))
-            end
             row:_hide_grenade_flash(true)
             return false
         end
     elseif not row:_verify_grenade_flash() then
         self._grenade_flash_rejected = true
-        if self:_grenade_flash_trace_ready("owned", "throttle_not_certified") then
-            self:_trace_grenade_flash("owned", "throttle_not_certified",
-                flash_owned_observation(row, self._grenade_flash_source, nil, nil, false))
-        end
         row:_hide_grenade_flash(true)
         return false
     end
     local source = self:_read_grenade_flash_source()
     self._grenade_flash_source = source
     if not source or source.alpha <= 0 then
-        local reason = source and "source_alpha_nonpositive" or "source_missing"
-        if self:_grenade_flash_trace_ready("owned", reason) then
-            self:_trace_grenade_flash("owned", reason,
-                "source=" .. tostring(source ~= nil)
-                .. " alpha=" .. flash_trace_number(source and source.alpha or nil))
-        end
         row:_hide_grenade_flash()
         self._grenade_flash_ok = false
         self._grenade_flash_source = nil
@@ -2521,17 +2114,8 @@ function M:_throttle_grenade_flash()
     end
     self._grenade_flash_ok = pcall_ok and rendered == true and verified
     if not self._grenade_flash_ok then
-        local reason = (not pcall_ok) and "render_error"
-            or (rendered ~= true and "render_returned_false" or "verify_failed")
-        if self:_grenade_flash_trace_ready("owned", reason) then
-            self:_trace_grenade_flash("owned", reason,
-                flash_owned_observation(row, source, pcall_ok, rendered, verified))
-        end
         row:_hide_grenade_flash()
         self._grenade_flash_source = nil
-    elseif self:_grenade_flash_trace_ready("owned", "certified") then
-        self:_trace_grenade_flash("owned", "certified",
-            flash_owned_observation(row, source, pcall_ok, rendered, verified))
     end
     return self._grenade_flash_ok
 end
@@ -2579,8 +2163,7 @@ function M:_record_kingpin_present_cache(snap, cooldown)
         or prov.activity.known ~= true or prov.activity.active ~= true
         or prov.generation ~= self._source_generation
         or prov.projectile_id ~= KINGPIN_PROJECTILE_ID then return end
-    local wrappers = self._residual_phase_wrappers
-    if type(wrappers) ~= "table" or self.verify ~= wrappers.verify then return end
+    if type(self._builtin_verify) ~= "function" or self.verify ~= self._builtin_verify then return end
     local rows = self._rows
     local row1 = type(rows) == "table" and rows[1] or nil
     local row2 = type(rows) == "table" and rows[2] or nil
@@ -2635,29 +2218,28 @@ end
 
 function M:_present_kingpin_activity_event(source)
     self._kingpin_activity_ok = false
-    if not enabled() then return false, "source" end
-    if self._invalidated or self._dirty then return false, "dirty" end
+    if not enabled() then return false end
+    if self._invalidated or self._dirty then return false end
     if type(source) ~= "table" or source.kind ~= KINGPIN_ACTIVITY_SOURCE
         or source.active ~= true or source.projectile_id ~= KINGPIN_PROJECTILE_ID
         or source.generation ~= self._source_generation then
-        return false, "source"
+        return false
     end
     local cache = self._kingpin_present_cache
-    if type(cache) ~= "table" then return false, "cache" end
-    local wrappers = self._residual_phase_wrappers
-    if type(wrappers) ~= "table" or self.verify ~= wrappers.verify
+    if type(cache) ~= "table" then return false end
+    if type(self._builtin_verify) ~= "function" or self.verify ~= self._builtin_verify
         or cache.verifier ~= self.verify then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.event_id ~= source.event_id then
         self._kingpin_present_cache = nil
-        return false, "activation"
+        return false
     end
     local rows = self._rows
     if type(rows) ~= "table" then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.root ~= self._root or cache.parent ~= self._parent
         or cache.manager ~= self._manager or cache.hud_manager ~= self._hud_manager
@@ -2666,49 +2248,49 @@ function M:_present_kingpin_activity_event(source)
         or cache.row4 ~= rows[4]
         or cache.row5 ~= rows[5] or cache.row6 ~= rows[6] then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.snapshot ~= self._snapshot then
         self._kingpin_present_cache = nil
-        return false, "snapshot"
+        return false
     end
     if cache.generation ~= self._source_generation
         or cache.projectile_id ~= self._projectile_id then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.texts ~= self._texts then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.layout ~= self._layout then
         self._kingpin_present_cache = nil
-        return false, "layout"
+        return false
     end
     if cache.hud_scale ~= (kyohud.settings and kyohud.settings.hud_scale) then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.required_width ~= self._required_width then
         self._kingpin_present_cache = nil
-        return false, "layout"
+        return false
     end
     if cache.required_scale ~= self._required_scale then
         self._kingpin_present_cache = nil
-        return false, "identity"
+        return false
     end
     if cache.temporal_height ~= self._temporal_height then
         self._kingpin_present_cache = nil
-        return false, "layout"
+        return false
     end
     if cache.cooldown_event ~= self._cooldown_event then
         self._kingpin_present_cache = nil
-        return false, "cooldown"
+        return false
     end
     if type(self._visible_rows) ~= "table" or self._visible_rows[6] ~= true
         or self._visible_rows[5] ~= cache.row5_visible then
         self._kingpin_present_cache = nil
-        return false, "layout"
+        return false
     end
     local snapshot = self._snapshot
     local projectile = snapshot.projectile
@@ -2718,12 +2300,12 @@ function M:_present_kingpin_activity_event(source)
         or type(charges) ~= "table" or charges.known ~= cache.charges_known
         or charges.raw ~= cache.charges_raw then
         self._kingpin_present_cache = nil
-        return false, "snapshot"
+        return false
     end
     local cooldown = self:_fresh_cooldown()
     if type(cooldown) ~= "table" or cooldown.known ~= true then
         self._kingpin_present_cache = nil
-        return false, "cooldown"
+        return false
     end
     local integrated = cooldown.active == true and cooldown.integrated == true
     local row5_shown = not integrated
@@ -2733,7 +2315,7 @@ function M:_present_kingpin_activity_event(source)
         or cache.cooldown_integrated ~= integrated
         or cache.row5_visible ~= row5_shown then
         self._kingpin_present_cache = nil
-        return false, "cooldown"
+        return false
     end
     local cached_duration, current_duration = cache.cooldown_duration, cooldown.duration
     if cached_duration ~= nil or current_duration ~= nil then
@@ -2741,44 +2323,44 @@ function M:_present_kingpin_activity_event(source)
             or not is_valid_positive_quantity(current_duration)
             or math.abs(cached_duration - current_duration) > 0.001 then
             self._kingpin_present_cache = nil
-            return false, "cooldown"
+            return false
         end
     end
     local remaining, duration = source.remaining, source.duration
     if not is_valid_positive_quantity(remaining)
         or not is_valid_positive_quantity(duration) then
         self._kingpin_present_cache = nil
-        return false, "source"
+        return false
     end
     local texts = self._texts
     local label = type(texts) == "table" and texts.active or nil
     local cooldown_label = type(texts) == "table" and texts.cooldown or nil
     if type(label) ~= "string" or type(cooldown_label) ~= "string" then
-        return false, "identity"
+        return false
     end
     if self:verify() ~= true or not hacker_root_exposed(self) then
-        return false, "verify"
+        return false
     end
     local row6 = cache.row6
     local value = string.format("%ds", math.ceil(remaining))
     local progress = math.min(1, math.max(0, remaining / duration))
-    if not render_timer(row6, label, value, progress) then return false, "render" end
+    if not render_timer(row6, label, value, progress) then return false end
     if cache.row5_visible then
         local row5 = cache.row5
         local cooldown_remaining = cooldown.remaining
         if not is_valid_positive_quantity(cooldown_remaining)
             or not is_valid_positive_quantity(cooldown.duration) then
-            return false, "render"
+            return false
         end
         local cooldown_value = string.format("%ds", math.ceil(cooldown_remaining))
         local cooldown_progress = math.min(1, math.max(0, cooldown_remaining / cooldown.duration))
-        if not render_timer(row5, cooldown_label, cooldown_value, cooldown_progress) then return false, "render" end
+        if not render_timer(row5, cooldown_label, cooldown_value, cooldown_progress) then return false end
     end
     self:_animate_recharge()
     self:_sync_grenade_flash(self._snapshot)
     local shown, visible = safe_call(self._root, "visible")
     if shown == true and visible == true then return true end
-    return false, "render"
+    return false
 end
 
 local function ensure_visible(panel, wanted)
@@ -2890,15 +2472,12 @@ function M:_present()
     if not geom then safe_call(self._root,"set_visible",false);return end
     if not layout_matches(self._root,geom) then safe_call(self._root,"set_shape",geom.x,geom.y,geom.w,geom.h) end
 
-    local probe_rt=residual_context()
     local x=0
     for _,cell in ipairs(cells) do
         local row=self._rows[cell.i]
-        local start=probe_rt and probe_rt:_residual_stamp()
         row._width_id=cell.id
         row:cell_layout(x,self._temporal_height+(geom.joined and 8 or 12)*base.e,cell.w,(geom.joined and 60 or 80)*base.e,geom.e,cell.both,geom.joined)
         row:render(cell.label,cell.value,cell.progress,cell.selected,cell.icon)
-        if start then probe_rt:_residual_record(row._cell_surface and "gear_dds" or "gear_mesh",start) end
         self._visible_rows[cell.i]=true
         x=x+cell.w+2*geom.e
     end
@@ -2998,6 +2577,7 @@ function M:verify(optional_receipt_request)
     end
     return true
 end
+M._builtin_verify = M.verify
 
 function M:refresh_settings(manager)
     if not enabled() then self:unmount();return end
@@ -3113,8 +2693,7 @@ function M:_throttle_kingpin_activity()
     -- Skip the expensive tail once per stable event: the seam's prepare+chain
     -- already certified render, lease and source this frame. Non-stable frames
     -- (acquisition, transition, conflict, terminal, no publication) and frames
-    -- after the consumed skip keep the full verification below. The residual
-    -- probe phase kingpin_throttle_full aggregates both skip and full frames.
+    -- after the consumed skip keep the full verification below.
     if stable_seq > 0 and stable_seq ~= seen_seq then
         self._throttle_seen_seq = stable_seq
         self._kingpin_activity_ok = true
@@ -3132,15 +2711,6 @@ function M:update(manager,t,dt)
     -- quality split approved 2026-11-10
     self._update_ran_now = false
     self._verify_ok_now = false
-    local residual_rt, residual_start
-    local runtime = kyohud.hud.runtime
-    local probe = runtime and runtime._residual_probe
-    if probe and probe.active and not probe.done
-        and type(runtime._residual_stamp) == "function"
-        and type(runtime._residual_record) == "function" then
-        residual_rt = runtime
-        residual_start = runtime:_residual_stamp()
-    end
     if not managers or manager~=managers.hud or not is_valid_known_quantity(t) then return end
     if not enabled() then self:unmount();return end
     if not live(self._root) then
@@ -3152,14 +2722,8 @@ function M:update(manager,t,dt)
     -- the first tick, never every tick of an unchanged empty inventory.
     local handoff = self._dirty and self._presented_depleted ~= self._depleted_record
     if not handoff and self._last_ui and t>=self._last_ui and t-self._last_ui<.05 then
-        if residual_rt and residual_start ~= nil then
-            residual_rt:_residual_record("equipment_throttled", residual_start)
-        end
         self:_throttle_grenade_flash()
-        local timer_start = residual_rt and self:uses_shared_radial()
-            and self._visible_rows and self._visible_rows[6] and residual_rt:_residual_stamp()
         self:_throttle_hacker_activity()
-        if timer_start then residual_rt:_residual_record("perk_timer", timer_start) end
         self:_throttle_kingpin_activity()
         self:_animate_recharge()
         return
@@ -3385,84 +2949,6 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
     local function local_panel(self, i)
         return managers and self == managers.hud and HUDManager and i == HUDManager.PLAYER_PANEL
     end
-    -- Opt-in Kingpin publication diagnostic: one paired Pre/Post sample around
-    -- the native HUD relay only. An incomplete, nested, foreign or capture-ended
-    -- chain is dropped instead of being counted twice or reported as valid.
-    local KINGPIN_PUBLICATION_PHASE = "kingpin_publication_total"
-    local function kingpin_publication_state()
-        local rt = kyohud.hud.runtime
-        if type(rt) ~= "table" then return nil, nil end
-        local probe = rt._residual_probe
-        if type(probe) ~= "table" then return nil, nil end
-        return rt, probe
-    end
-    local function kingpin_publication_ready(probe)
-        return probe.mode == "kingpin" and probe.active == true and probe.done ~= true
-    end
-    local function kingpin_publication_source_ok(self)
-        if type(managers) ~= "table" or managers.hud ~= self then return false end
-        local equipment = kyohud.hud.equipment
-        return type(equipment) == "table"
-            and equipment._projectile_id == KINGPIN_PROJECTILE_ID
-    end
-    local function kingpin_publication_enter(self)
-        local rt, probe = kingpin_publication_state()
-        if not rt or not probe then return end
-        local depth = probe.kingpin_publication_depth or 0
-        if depth > 0 then
-            probe.kingpin_publication_invalid = true
-            probe.kingpin_publication_depth = depth + 1
-            return
-        end
-        if not kingpin_publication_ready(probe) then return end
-        if not kingpin_publication_source_ok(self) then return end
-        if type(rt._residual_stamp) ~= "function" then return end
-        local start = rt:_residual_stamp()
-        if start == nil then return end
-        probe.kingpin_publication_depth = 1
-        probe.kingpin_publication_invalid = false
-        probe.kingpin_publication_pending = true
-        probe.kingpin_publication_start = start
-        probe.kingpin_publication_manager = self
-    end
-    local function kingpin_publication_exit(self)
-        local rt, probe = kingpin_publication_state()
-        if not rt or not probe then return end
-        local depth = probe.kingpin_publication_depth or 0
-        if depth <= 0 then return end
-        if not kingpin_publication_ready(probe) then
-            probe.kingpin_publication_depth = 0
-            probe.kingpin_publication_pending = false
-            probe.kingpin_publication_invalid = false
-            probe.kingpin_publication_start = nil
-            probe.kingpin_publication_manager = nil
-            return
-        end
-        if depth > 1 then
-            probe.kingpin_publication_depth = depth - 1
-            return
-        end
-        local valid = probe.kingpin_publication_pending == true
-            and probe.kingpin_publication_invalid ~= true
-            and probe.kingpin_publication_manager == self
-        local start = probe.kingpin_publication_start
-        local source_ok = valid and kingpin_publication_source_ok(self)
-        probe.kingpin_publication_depth = 0
-        probe.kingpin_publication_pending = false
-        probe.kingpin_publication_invalid = false
-        probe.kingpin_publication_start = nil
-        probe.kingpin_publication_manager = nil
-        if valid and source_ok and type(start) == "number"
-            and type(rt._residual_record) == "function" then
-            rt:_residual_record(KINGPIN_PUBLICATION_PHASE, start)
-        end
-    end
-    install(HUDManager, "set_player_ability_radial", function(self)
-        pcall(kingpin_publication_enter, self)
-    end, "pre")
-    install(HUDManager, "set_player_ability_radial", function(self)
-        pcall(kingpin_publication_exit, self)
-    end)
     install(HUDManager, "animate_grenade_flash", function(self, i)
         if not local_panel(self, i) then return end
         M:_capture_grenade_flash_event()
@@ -3488,10 +2974,8 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         if kingpin_ok or M._projectile_id == KINGPIN_PROJECTILE_ID then
             local rt = kyohud.hud.runtime
             local terminal_zero = type(data) == "table" and data.current == 0
-            local publication_current = data and data.current
-            local publication_total = data and data.total
             if rt and type(rt.sync_local_kingpin_activity_event) == "function" then
-                pcall(rt.sync_local_kingpin_activity_event, rt, terminal_zero, publication_current, publication_total)
+                pcall(rt.sync_local_kingpin_activity_event, rt, terminal_zero)
             end
         end
     end)
@@ -3511,7 +2995,7 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         local rt = kyohud.hud.runtime
         if M._projectile_id == KINGPIN_PROJECTILE_ID then
             if rt and type(rt.sync_local_kingpin_activity_event) == "function" then
-                pcall(rt.sync_local_kingpin_activity_event, rt, left == 0, left, total)
+                pcall(rt.sync_local_kingpin_activity_event, rt, left == 0)
             end
         elseif rt and type(rt.sync_local_hacker_activity_event) == "function" then
             pcall(rt.sync_local_hacker_activity_event, rt)
@@ -3574,16 +3058,14 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         return flash_child(player, "deployable_equipment_panel"), state, nv
     end
     local function install_deployable(method, multiple, capture)
-        local held, icon, amount, stamp
+        local held, icon, amount
         install(HUDManager, method, function(self, i)
             if not local_panel(self, i) then return end
-            held, icon, amount, stamp = nil, nil, nil, nil
+            held, icon, amount = nil, nil, nil
             local panel, state, nv = deployable_panel(self, i)
             if not panel or type(nv._begin_native_color) ~= "function"
                 or type(nv._finish_native_color) ~= "function" then return end
             held = state
-            local rt = residual_context()
-            stamp = rt and rt:_residual_stamp()
             icon = nv:_begin_native_color(state.owner, state.generation, flash_child(panel, "equipment"))
             if multiple then
                 amount = nv:_begin_native_color(state.owner, state.generation, flash_child(panel, "amount"))
@@ -3591,8 +3073,8 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         end, "pre")
         install(HUDManager, method, function(self, i, ...)
             if not local_panel(self, i) then return end
-            local previous, a, b, start = held, icon, amount, stamp
-            held, icon, amount, stamp = nil, nil, nil, nil
+            local previous, a, b = held, icon, amount
+            held, icon, amount = nil, nil, nil
             if a or b then
                 local panel, state, nv = deployable_panel(self, i)
                 if state == previous then
@@ -3600,7 +3082,6 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
                     local amount_ok = not b or (b.object == flash_child(panel, "amount") and nv:_finish_native_color(b))
                     if not icon_ok or not amount_ok then kyohud.hud.runtime:_h5_release_group("local_p_e") end
                 end
-                if start then kyohud.hud.runtime:_residual_record("deployable_color", start) end
             end
             if capture then capture(self, i, ...) else notify() end
         end)
@@ -3614,78 +3095,3 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         if index then capture_text(self, i, index, data) end
     end)
 end
-
--- Opt-in residual instrumentation only: the wrappers resolve the runtime probe
--- on each call, add no diagnostics when it is absent/done, and are reinstalled
--- over the fresh method definitions on each chunk load. Phases are inclusive;
--- snapshot/verify nest inside present and must never be summed.
-local function install_residual_phase_wrappers()
-    local wrappers = M._residual_phase_wrappers
-    if type(wrappers) ~= "table" then
-        wrappers = {}
-        M._residual_phase_wrappers = wrappers
-    end
-    local function install(name, phase, returns_value, detail)
-        local current = M[name]
-        if type(current) ~= "function" then return end
-        if current == wrappers[name] then return end
-        local original = current
-        local wrapper
-        if returns_value then
-            if name == "verify" or name == "_present_kingpin_activity_event" then
-                wrapper = function(self, ...)
-                    local rt = residual_context()
-                    if not rt then return original(self, ...) end
-                    local start = rt:_residual_stamp()
-                    local result, receipt = original(self, ...)
-                    rt:_residual_record(phase, start, detail)
-                    return result, receipt
-                end
-            else
-                wrapper = function(self, ...)
-                    local rt = residual_context()
-                    if not rt then return original(self, ...) end
-                    local start = rt:_residual_stamp()
-                    local result = original(self, ...)
-                    rt:_residual_record(phase, start, detail)
-                    return result
-                end
-            end
-        else
-            wrapper = function(self, ...)
-                local rt = residual_context()
-                if not rt then original(self, ...); return end
-                local start = rt:_residual_stamp()
-                original(self, ...)
-                rt:_residual_record(phase, start, detail)
-            end
-        end
-        wrappers[name] = wrapper
-        M[name] = wrapper
-    end
-    install("refresh", "equipment_collect", false)
-    install("_capture_grenade_flash_event", "equipment_collect", false)
-    install("_fresh_cooldown", "equipment_snapshot", true, "eq_cooldown")
-    install("_present", "equipment_present", false, "eq_rows")
-    install("_present_kingpin_activity_event", "equipment_present", true, "eq_event")
-    install("_animate_recharge", "equipment_present", true, "eq_recharge")
-    install("_sync_grenade_flash", "equipment_present", true, "eq_refresh_flash")
-    install("_throttle_grenade_flash", "equipment_present", true, "eq_throttle_flash")
-    install("verify", "equipment_verify", true)
-    install("_capture_activity", "equipment_collect", false)
-    install("_capture_kingpin_activity", "equipment_collect", true)
-    install("_radial_activity_source", "equipment_snapshot", true, "eq_radial")
-    install("get_kingpin_activity_source", "equipment_snapshot", true, "eq_kingpin")
-    install("get_kingpin_terminal_source", "equipment_snapshot", true, "eq_terminal")
-    install("get_local_ability_activity_source", "equipment_snapshot", true, "eq_source")
-    install("_verify_hacker_activity", "equipment_verify", true)
-    install("_verify_kingpin_activity", "equipment_verify", true)
-    install("_verify_kingpin_terminal", "equipment_verify", true)
-    install("_verify_local_ability_activity", "equipment_verify", true)
-    install("prepare_kingpin_activity_event", "equipment_present", true, "eq_prepare_kingpin")
-    install("_prepare_kingpin_terminal_event", "equipment_present", true, "eq_prepare_terminal")
-    install("prepare_local_ability_activity_event", "equipment_present", true, "eq_prepare_local")
-    install("_throttle_hacker_activity", "equipment_present", true, "eq_throttle_activity")
-    install("_throttle_kingpin_activity", "equipment_present", true, "eq_throttle_kingpin")
-end
-install_residual_phase_wrappers()

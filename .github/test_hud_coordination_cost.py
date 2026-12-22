@@ -3,7 +3,6 @@ import unittest
 from test_hud_assault_verify_reads import MOUNT_WARM, _lua_with_assault_state
 from test_hud_local_h5_lifecycle import _local_runtime
 from test_hud_player_reserve_replacement import RESERVE_PRELIM, SETUP, _lua
-from test_hud_residual_probe import INSTALL_REPORT_LOG, _rearm_with_sentinel
 
 
 class CoordinationCost(unittest.TestCase):
@@ -172,21 +171,4 @@ class CoordinationCost(unittest.TestCase):
             local text=p:text()
             p:set_text('wrong');assert(not card:verify())
             p:set_text(text);assert(card:verify())
-        ''')
-
-    def test_peak_includes_reserve_crew_and_assault_checks(self):
-        lua = _local_runtime()
-        lua.execute(INSTALL_REPORT_LOG)
-        _rearm_with_sentinel(lua)
-        lua.execute(r'''
-            local rt, now=kyohud.hud.runtime,0
-            os.clock=function() now=now+.001;return now end
-            rt:update(managers.hud,10,.05);rt:update(managers.hud,15,.05)
-            rt:update(managers.hud,36,.05)
-            for _,name in ipairs({'reserve','crew_card_present','crew_card_verify',
-                'assault_verify_light','assault_verify_full','perk_native_txn',
-                'crew_roster','crew_snapshot','mission_verify','mission_labels_verify',
-                'mission_layout','mission_sync','objectives_anim','recovery_mount'}) do
-                assert(log_texts[1]:find('peak_'..name..'=',1,true),name)
-            end
         ''')

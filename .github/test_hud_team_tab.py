@@ -244,27 +244,20 @@ def text(vm):
     return list(vm.eval('observe().texts').values())
 
 
-def trace_recorder(marker):
-    # Intercept just the diagnostic marker; never create one in the repo or the game.
-    return '''tab.trace_lines, tab.marker_reads = {}, 0
-        local open, previous = io.open, log
+def marker_meter():
+    # Installed as a chunk before the mod loads: count every ModPath "KYO_"
+    # marker attempt and forward it, so no legitimate read is ever blocked.
+    return '''kyo_marker_opens, kyo_marker_paths = 0, {}
+        local open = io.open
         function io.open(path, mode)
-            if path ~= ModPath .. 'KYO_TEAM_TAB_TRACE' then return open(path,mode) end
-            assert(mode == 'r'); tab.marker_reads = tab.marker_reads + 1
-            if MARKER then return {close=function() tab.marker_closed=true end} end
-        end
-        function log(line)
-            if line:find('[KyoHUD][TeamTabTrace]',1,true) then
-                table.insert(tab.trace_lines,line)
-                if tab.broken_logger then error('unavailable logger') end
-            else previous(line) end
-        end'''.replace('MARKER', 'true' if marker else 'false')
-
-
-def trace_game(chunks, marker=True):
-    vm = boot(SIZES[0], chunks + [('tab/trace_host', trace_recorder(marker))], True, None, True)
-    prepare(vm)
-    return vm
+            if type(path) == 'string' and type(ModPath) == 'string'
+                and path:sub(1, #ModPath) == ModPath
+                and path:sub(#ModPath + 1, #ModPath + 4) == 'KYO_' then
+                kyo_marker_opens = kyo_marker_opens + 1
+                kyo_marker_paths[#kyo_marker_paths + 1] = path
+            end
+            return open(path, mode)
+        end'''
 
 
 # Replay only the failing Diesel measurement. The log does not contain the
@@ -300,7 +293,7 @@ def description_fixture(vm, source):
 
 class TeamTabTests(unittest.TestCase):
     def test_description_height_overflow_keeps_the_custom_tab_and_live_progress(self):
-        chunks = game() + [('tab/trace_host', trace_recorder(True))]
+        chunks = game()
         source = 'Équipez le masque et réunissez les équipiers près de la sortie sécurisée.'
         for size in SIZES:
             with self.subTest(size=size):
@@ -314,7 +307,7 @@ class TeamTabTests(unittest.TestCase):
                 board_w = vm.eval("s.full.panel:child('kyohud_team_tab'):child('header'):w()")
                 self.assertEqual(vm.eval('tab.first_desc:w(), tab.first_desc:h()'), ((board_w-24-12)//3-58, 34))
                 self.assertLess(vm.eval('tab.first_desc:w()'), 271, 'the excerpt must fit the narrower card')
-                self.assertTrue(vm.eval('observe().visible'), list(vm.globals().tab.trace_lines.values()))
+                self.assertTrue(vm.eval('observe().visible'))
                 shown = vm.eval('tab.first_desc:text()')
                 self.assertTrue(shown.endswith('...') and source.startswith(shown[:-3]) and len(shown) > 3, shown)
                 self.assertNotEqual(shown, source + '...')
@@ -325,7 +318,6 @@ class TeamTabTests(unittest.TestCase):
                 vm.globals().check_board(*CARDS)
                 self.assertEqual(text(vm).count('7 / 10'), 3); self.assertIn('2/2', text(vm))
                 self.assertEqual(vm.globals().notice_gui.count('OPEN THE VAULT'), 0)
-                self.assertIn('reason=custom', vm.eval('tab.trace_lines[2]'))
                 edge(vm, 'release'); self.assertFalse(vm.eval('observe().found'))
                 self.assertEqual(vm.globals().notice_gui.count(CARDS[0]), 1)
 
@@ -358,44 +350,73 @@ class TeamTabTests(unittest.TestCase):
                     self.assertTrue(vm.eval('function() local p=tab.first_desc; local _,_,w,h=p:text_rect(); '
                                             'return w<=p:w()+.5 and h<=p:h()+.5 end')())
 
-    def test_trace_reports_a_missing_module_before_registering_routes(self):
+    def test_missing_module_keeps_native_tab_without_replacement_hooks(self):
         def setup(vm):
             vm.execute("tab={}; function HUDManager:_setup_stats_screen() error('unexpected stats factory call') end")
-            vm.execute(trace_recorder(True))
+            vm.execute("kyo_logs = {}; local previous = log; "
+                       "function log(...) kyo_logs[#kyo_logs + 1] = tostring((select(1, ...))); "
+                       "return previous(...) end")
+            vm.execute(marker_meter())
             vm.execute("local run=dofile; function dofile(p) if p~=ModPath..'lua/hud/team_tab_view.lua' then run(p) end end")
 
         vm = fixture.scene((), None, mod=True, contexts=(PD2,), before_mod=setup)
-        lines = list(vm.globals().tab.trace_lines.values())
-        self.assertEqual(len(lines), 1)
-        self.assertIn('phase=load reason=module.unavailable error=team_tab_view.lua: missing create', lines[0])
         self.assertIsNone(vm.eval('kyohud.team_tab_hides_cards'))
+        vm.execute('''
+            kyo_kept, kyo_kept_line = 0, nil
+            for _, line in ipairs(kyo_logs) do
+                if line:find('[KyoHUD] Keeping native Tab', 1, true) == 1 then
+                    kyo_kept = kyo_kept + 1; kyo_kept_line = line
+                end
+            end
+            local tab_ids = {'KyoHUD_ArmTeamTab', 'KyoHUD_BindTeamTab', 'KyoHUD_DisarmTeamTab',
+                'KyoHUD_CloseTeamTab', 'KyoHUD_RetireTeamTab', 'KyoHUD_TabReward_loot_value_updated',
+                'KyoHUD_TabReward_on_ext_inventory_changed'}
+            kyo_tab_hooks = 0
+            for _, id in ipairs(tab_ids) do
+                for _, entry in ipairs(Hooks._all) do
+                    if entry.id == id then kyo_tab_hooks = kyo_tab_hooks + 1 end
+                end
+            end
+        ''')
+        self.assertEqual(int(vm.eval('kyo_kept')), 1,
+                         'the incomplete module must log exactly one legitimate '
+                         '"[KyoHUD] Keeping native Tab" line')
+        self.assertIn('team_tab_view.lua: missing create', vm.eval('kyo_kept_line'))
+        self.assertEqual(int(vm.eval('kyo_tab_hooks')), 0,
+                         'an incomplete module must install zero replacement hooks')
+        self.assertEqual(int(vm.eval('kyo_marker_opens')), 0,
+                         'RED: the module load must attempt zero ModPath KYO_ marker '
+                         'file opens: ' + str(list(vm.globals().kyo_marker_paths.values())))
         vm.execute('hud:destroy()')
 
-    def test_trace_reports_the_rejected_writer_once_without_replacing_it(self):
-        chunks = game()
-        for marker in (True, False):
-            with self.subTest(marker=marker):
-                vm = trace_game(chunks, marker)
-                vm.execute('local previous=HUDStatsScreen.show; function HUDStatsScreen:show(...) '
-                           'tab.foreign_shows=(tab.foreign_shows or 0)+1; return previous(self,...) end',
-                           name='@mods/tab-test/foreign.lua')
-                for _ in range(3):
-                    edge(vm, 'press'); vm.execute('tab.frame(.4)')
-                    self.assertFalse(vm.eval('observe().found'))
-                    self.assertEqual(vm.globals().notice_gui.count('OPEN THE VAULT'), 1)
-                    edge(vm, 'release'); vm.execute('tab.frame(.4)')
-                self.assertEqual(vm.eval('tab.foreign_shows'), 3)
-                lines = list(vm.globals().tab.trace_lines.values())
-                if marker:
-                    self.assertEqual(len(lines), 2, lines)
-                    self.assertIn('phase=load reason=ready', lines[0])
-                    self.assertIn('phase=arm reason=writer.source method=show source=@mods/tab-test/foreign.lua', lines[1])
-                    self.assertTrue(vm.eval('tab.marker_closed'))
-                else:
-                    self.assertEqual(lines, [])
-                self.assertEqual(vm.eval('tab.marker_reads'), 1)
+    def test_module_load_opens_no_kyo_marker_file(self):
+        vm = boot(SIZES[0], game() + [('tab/kyo_marker_meter', marker_meter())], True, None, True)
+        prepare(vm)
+        edge(vm, 'press')
+        self.assertTrue(vm.eval('observe().visible'),
+                        'non-vacuous positive setup: the custom Tab must actually open')
+        self.assertGreater(vm.eval('observe().painted'), 0,
+                           'non-vacuous positive setup: the custom Tab must paint')
+        edge(vm, 'release')
+        self.assertIsNotNone(vm.eval('kyo_marker_opens'),
+                             'the forwarding meter must be installed before the mod loads')
+        self.assertEqual(int(vm.eval('kyo_marker_opens')), 0,
+                         'RED: the module load must attempt zero ModPath KYO_ marker '
+                         'file opens: ' + str(list(vm.globals().kyo_marker_paths.values())))
 
-    def test_trace_names_the_first_open_guard_before_native_cleanup(self):
+    def test_rejected_writer_is_not_replaced_and_stock_publishes_once(self):
+        vm = boot(SIZES[0], game(), True, None, True); prepare(vm)
+        vm.execute('local previous=HUDStatsScreen.show; function HUDStatsScreen:show(...) '
+                   'tab.foreign_shows=(tab.foreign_shows or 0)+1; return previous(self,...) end',
+                   name='@mods/tab-test/foreign.lua')
+        for _ in range(3):
+            edge(vm, 'press'); vm.execute('tab.frame(.4)')
+            self.assertFalse(vm.eval('observe().found'))
+            self.assertEqual(vm.globals().notice_gui.count('OPEN THE VAULT'), 1)
+            edge(vm, 'release'); vm.execute('tab.frame(.4)')
+        self.assertEqual(vm.eval('tab.foreign_shows'), 3)
+
+    def test_first_open_guard_falls_back_before_native_cleanup(self):
         chunks = game()
         cases = (
             ('managers.job.has_active_job=function() return false end; s.full.panel:set_alpha(0)', 'job.inactive'),
@@ -404,46 +425,37 @@ class TeamTabTests(unittest.TestCase):
             ('s.full.panel:set_w(900)', 'layout.width size=828'),
             ('managers.criminals.characters=function() return {} end', 'roster.empty'),
             ('managers.criminals.characters=function() return nil end', 'roster.characters'),
-            ("kyohud.team_tab_data.open=function() error('mount fault\\n'..string.rep('x',500),0) end", 'build.error error=mount fault '),
+            ("kyohud.team_tab_data.open=function() error('mount fault\\n'..string.rep('x',500),0) end", 'build.error'),
         )
         for fault, reason in cases:
             with self.subTest(reason=reason):
-                vm = trace_game(chunks); vm.execute(fault); edge(vm, 'press'); vm.execute('tab.frame(.4)')
+                vm = boot(SIZES[0], chunks, True, None, True); prepare(vm)
+                vm.execute(fault); edge(vm, 'press'); vm.execute('tab.frame(.4)')
                 self.assertFalse(vm.eval('observe().found'))
                 self.assertEqual(vm.globals().notice_gui.count('OPEN THE VAULT'), 1)
-                lines = list(vm.globals().tab.trace_lines.values())
-                self.assertEqual(len(lines), 2, lines)
-                self.assertIn('phase=open reason=' + reason, lines[1])
-                self.assertEqual(len(lines[1].splitlines()), 1)
-                self.assertLess(len(lines[1]), 270)
+                edge(vm, 'release'); vm.execute('tab.frame(.4)')
+                self.assertFalse(vm.eval('observe().found'))
 
-    def test_trace_catches_the_first_held_cell_without_logging_its_contents(self):
-        vm = trace_game(game()); vm.execute('kyohud.settings.enable_team_tab=false')
+    def test_first_held_cell_fallback_reopens_and_keeps_single_publication(self):
+        vm = boot(SIZES[0], game(), True, None, True); prepare(vm)
+        vm.execute('kyohud.settings.enable_team_tab=false')
         edge(vm, 'press'); edge(vm, 'release'); vm.execute('tab.frame(.4); kyohud.settings.enable_team_tab=true')
         edge(vm, 'press'); self.assertIn('KILLS', text(vm))
         vm.execute('for i=1,40 do tab.frame(.016) end')
-        lines = vm.globals().tab.trace_lines
-        self.assertEqual(len(lines), 3)
-        self.assertIn('reason=option.off', lines[2]); self.assertIn('reason=custom', lines[3])
-        vm.execute("local track=managers.music.current_track_string; tab.broken_logger=true; "
+        vm.execute("local track=managers.music.current_track_string; "
                    "managers.music.current_track_string=function() return string.rep('PrivateTrack',200) end; "
                    "tab.frame(.3); managers.music.current_track_string=track; tab.frame(.4)")
-        self.assertFalse(vm.eval('observe().found')); self.assertEqual(vm.globals().notice_gui.count('OPEN THE VAULT'), 1)
-        self.assertIn('phase=hold reason=text.fit cell=track', lines[4] or '')
-        for field in ('font=', 'measured=', 'box='):
-            self.assertIn(field, lines[4])
-        self.assertNotIn('PrivateTrack', lines[4])
+        self.assertFalse(vm.eval('observe().found'))
+        self.assertEqual(vm.globals().notice_gui.count('OPEN THE VAULT'), 1)
         edge(vm, 'release'); vm.execute('tab.frame(.4)'); edge(vm, 'press'); self.assertIn('KILLS', text(vm))
         vm.execute('s.full.panel:hide(); tab.frame(.3); tab.frame(.4)')
-        self.assertFalse(vm.eval('observe().found')); self.assertEqual(len(lines), 4)
-        self.assertEqual(vm.eval('tab.marker_reads'), 1)
+        self.assertFalse(vm.eval('observe().found'))
 
-    def test_trace_on_held_loot_error_preserves_the_single_native_publication(self):
-        vm = trace_game(game()); edge(vm, 'press'); self.assertIn('1/2', text(vm))
+    def test_held_loot_error_preserves_the_single_native_publication(self):
+        vm = boot(SIZES[0], game(), True, None, True); prepare(vm); edge(vm, 'press'); self.assertIn('1/2', text(vm))
         vm.execute("kyohud.team_tab_view.refresh_loot=function() error('loot fault',0) end; tab.bank('gold'); tab.frame(.4)")
         self.assertFalse(vm.eval('observe().found')); self.assertEqual(vm.globals().notice_gui.count('2/2'), 1)
         self.assertEqual(vm.eval('#managers.loot._global.secured'), 3)
-        self.assertIn('phase=hold reason=refresh.error method=loot_value_updated error=loot fault', vm.eval('tab.trace_lines[3]'))
         edge(vm, 'release'); self.assertFalse(vm.eval('hud:showing_stats_screen()'))
 
     def test_teardown_before_first_press_with_no_chunk_returns(self):
@@ -722,36 +734,33 @@ class TeamTabTests(unittest.TestCase):
                 self.assertEqual(count(cards[0]),0)
                 self.assertFalse(vm.eval('hud:showing_stats_screen() or hud._updators._hud_statsscreen ~= nil'))
 
-    def test_capture_distinguishes_held_updates_loot_and_release(self):
+    def test_held_roster_reuses_rows_on_refresh_and_inventory_not_on_throttle(self):
         vm = boot(SIZES[0], game(), True, None, True)
         prepare(vm)
         vm.execute('''
-            local rt, original = kyohud.hud.runtime, io.open
-            function io.open(path)
-                if path == ModPath..'KYO_RESIDUAL_PERF' then return {close=function() end} end
+            local data, first = kyohud.team_tab_data
+            local rows = data.rows
+            roster_calls = 0
+            function data:rows(...)
+                local result = assert(rows(self, ...))
+                roster_calls = roster_calls + 1
+                first = first or result
+                assert(result == first and next(result))
+                return result
             end
-            rt:_residual_load(); io.open=original
-            tab.frame(.1); tab.frame(6)
-            assert(rt._residual_probe.active)
         ''')
         edge(vm, 'press')
         vm.execute('''
-            hud._hud_statsscreen:update(s.time,.01)
-            hud._hud_statsscreen:update(s.time,.25)
+            assert(observe().visible and roster_calls == 1)
+            hud._hud_statsscreen:update(s.time, .01)
+            assert(roster_calls == 1)
+            hud._hud_statsscreen:update(s.time, .25)
+            assert(observe().visible and roster_calls == 2)
             hud:on_ext_inventory_changed()
-            assert(observe().visible)
+            assert(observe().visible and roster_calls == 3)
         ''')
         edge(vm, 'release')
-        from test_hud_residual_probe import INSTALL_REPORT_LOG
-        vm.execute(INSTALL_REPORT_LOG + '''
-            tab.reports=log_texts
-            tab.frame(.5); tab.frame(21); tab.frame(.5)
-            assert(not observe().visible and kyohud.hud.runtime._residual_probe.done)
-            assert(#tab.reports==1)
-        ''')
-        for phase, count in (('open', 1), ('close', 1), ('throttled', 1), ('refresh', 1),
-                             ('event', 1), ('roster', 3), ('xp', 2), ('payout', 2), ('estimate', 1), ('profile', 4), ('bot_read', 4), ('context', 2), ('loot', 2)):
-            self.assertIn(f'team_tab_{phase} {count} ', vm.eval('tab.reports[1]'))
+        vm.execute('tab.frame(.5); assert(not observe().visible and roster_calls == 3)')
 
     def test_held_loot_events_read_both_amounts_but_only_format_changes(self):
         vm = boot(SIZES[0], game(), True, None, False)

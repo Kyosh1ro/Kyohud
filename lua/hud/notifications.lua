@@ -18,9 +18,6 @@ local function stock(class, key, file)
     if path == "lib/managers/hud/" .. file then return fn end
 end
 
-local function stamp()
-    return rt._residual_probe and rt:_residual_stamp()
-end
 local function enabled()
     return not _G.IS_VR and kyohud.settings and kyohud.settings.enable_hud_foundation == true
         and managers and managers.hud and rt._manager == managers.hud and rt._mounted
@@ -73,11 +70,9 @@ end
 
 local function release(v)
     if not v then return end
-    local t = stamp()
     if M[v.key] == v then M[v.key] = nil end
     drop_edges(v)
     if v.panel then pcall(remove, v) end
-    if t then rt:_residual_record("notice_release", t) end
 end
 
 local function label(panel, name, value, x, y, w, h, size, color, align)
@@ -199,9 +194,7 @@ local function compose(v, title, body)
 end
 
 local function build(v, title, body)
-    local t = stamp()
     local ok = pcall(compose, v, title, body)
-    if t then rt:_residual_record("notice_build", t) end
     if not ok then release(v); return end
     M[v.key] = v
     return v
@@ -254,9 +247,7 @@ local function playback(v, seconds, hint)
             closing = closing-dt
             if closing <= 0 then release(v); return end
         end
-        local t = stamp()
         local ok, valid = pcall(frame,v,math.min(1,math.max(.01,elapsed/.12),closing and closing/.18 or 1))
-        if t then rt:_residual_record("notice_frame", t) end
         if not ok or not valid then
             release(v)
             if not closing then return seconds == -1 and -1 or math.max(.01,seconds-elapsed) end
@@ -300,9 +291,7 @@ local function reward_animation(panel,v)
         coroutine.yield()
         elapsed = elapsed + TimerManager:main():delta_time()
         if elapsed < 2.5 then
-            local t = stamp()
             panel:set_alpha(math.min(1,elapsed/.25,(2.5-elapsed)/.25))
-            if t then rt:_residual_record("notice_frame",t) end
         end
     end
     -- close() can synchronously construct the next entry.
@@ -335,7 +324,6 @@ local function wave_animation(panel,v)
     local elapsed = 0
     while elapsed < 3 and M.wave == v do
         local dt = coroutine.yield()
-        local t = stamp()
         if M.wave ~= v then return end
         if not enabled() or rt._root_panel ~= v.parent or managers.hud._hud_assault_corner ~= v.owner then break end
         if M.challenge then
@@ -345,7 +333,6 @@ local function wave_animation(panel,v)
             if not panel:visible() then panel:set_visible(true) end
             panel:set_alpha(math.max(0,math.min(1,elapsed/.25,(3-elapsed)/.25)))
         end
-        if t then rt:_residual_record("notice_frame",t) end
     end
     release(v)
 end

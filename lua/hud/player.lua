@@ -49,15 +49,6 @@ local CALL_OK = "ok"
 local CALL_MISSING = "missing"
 local CALL_ERROR = "error"
 
-local function maniac_diag(verifier, predicate, property, expected, actual, index, detail)
-    local rt = kyohud.hud.runtime
-    if rt and rt._stoic_trace_enabled == true and rt._maniac_diag_active == true
-        and rt._maniac_diag_done ~= true then
-        if type(detail) == "number" then detail = "ancestor_alpha=" .. tostring(detail) end
-        pcall(rt._maniac_diag_report, rt, verifier, predicate, property, expected, actual, index, detail)
-    end
-end
-
 local function is_vr()
     return _G.IS_VR == true
 end
@@ -94,72 +85,6 @@ local function is_finite(v)
     if v == math.huge or v == -math.huge then return false end
     return true
 end
-
--- One diagnostic continuation AFTER the unchanged depth refusal. Never a
--- certificate: even a nil found beyond hop 32 cannot accept the render.
-local function maniac_ancestry_snapshot(root, rt)
-    local objects, visited, path = {}, {}, {}
-    local function object_id(obj)
-        if obj == nil then return 0 end
-        for i = 1, #objects do
-            if objects[i] == obj then return i end
-        end
-        objects[#objects + 1] = obj
-        return #objects
-    end
-    local node, terminal, hops, repeat_from = root, "depth_limit", 0, 0
-    local raw_repeat = false
-    local last_entry
-    for hop = 1, 64 do
-        hops = hop
-        local id = object_id(node)
-        visited[id] = hop
-        local vs, visible = safe_call(node, "visible")
-        local als, alpha = safe_call(node, "alpha")
-        local ps, parent = safe_call(node, "parent")
-        local ns, name = safe_call(node, "name")
-        local label = ns == CALL_OK and type(name) == "string"
-            and name:gsub("[^%w_%-]", "_"):sub(1, 32) or type(node)
-        if node == root then label = "player_root" end
-        if node == rt._root_panel then label = "runtime_root" end
-        if node == rt._parent_panel then label = "runtime_parent" end
-        local parent_id = ps == CALL_OK and object_id(parent) or -1
-        last_entry = hop .. ":" .. id .. ":" .. label .. ":"
-            .. tostring(visible) .. ":" .. tostring(alpha) .. ">" .. parent_id
-        if hop <= 6 then path[#path + 1] = last_entry end
-        if ps ~= CALL_OK then terminal = "parent_unreadable"; break end
-        if vs ~= CALL_OK or als ~= CALL_OK then terminal = "exposure_unreadable"; break end
-        if parent == nil then terminal = "nil"; break end
-        if parent == node then
-            terminal, repeat_from, raw_repeat = "self_parent", hop, rawequal(parent, node)
-            break
-        end
-        if visited[parent_id] then
-            terminal, repeat_from = "cycle", visited[parent_id]
-            raw_repeat = rawequal(parent, objects[parent_id])
-            break
-        end
-        if not panel_alive(parent) then terminal = "parent_dead"; break end
-        node = parent
-    end
-    if hops > 6 then path[#path + 1] = "...;" .. last_entry end
-    return "chain_observation=after_refusal chain_terminal=" .. terminal
-        .. " chain_hops=" .. hops .. " chain_unique=" .. #objects
-        .. " chain_repeat_from=" .. repeat_from .. " chain_raw_repeat=" .. tostring(raw_repeat)
-        .. " chain_path=" .. table.concat(path, ";")
-end
-
-local function maniac_depth_diag(root)
-    local rt = kyohud.hud.runtime
-    if not rt or rt._stoic_trace_enabled ~= true or rt._maniac_diag_active ~= true
-        or rt._maniac_diag_done == true or rt._maniac_ancestry_captured == true then return end
-    rt._maniac_ancestry_captured = true
-    local ok, detail = pcall(maniac_ancestry_snapshot, root, rt)
-    if not ok then detail = "chain_observation=after_refusal chain_terminal=diagnostic_error" end
-    maniac_diag("perk", "ancestor_depth", "predicate", true, false, nil, detail)
-end
-
-
 
 local function loc_text(key)
     local ok, mgr = pcall(function() return managers.localization end)
@@ -499,12 +424,7 @@ function P:render(snapshot, multiplier, checked_gauge)
         peer_color = actors:get_local_peer_color()
     end
     if self._gauge then
-        local rt = kyohud.hud.runtime
-        local start = rt and rt._residual_probe and rt._residual_stamp and rt:_residual_stamp()
         self._gauge:render(health, armor, mode, multiplier, peer_color, snapshot and snapshot.health_effects or nil, checked_gauge)
-        if start and rt._residual_record then
-            rt:_residual_record(self._gauge._value_surface and "gauge_dds" or "gauge_rects", start)
-        end
     end
     local checked = checked_gauge and checked_gauge == self._gauge
     local downs_str = self:_resolve_downs_str(snapshot)
@@ -543,8 +463,7 @@ local function live_scalar(obj, key)
     return (method(obj))
 end
 
--- Keep the per-axis exception diagnostics when tracing. Otherwise the four
--- consecutive reads can share one protected call, not a geometry snapshot.
+-- Group the four live reads in one protected call, never cache a geometry snapshot.
 local function live_geometry(prim)
     local shape = prim.shape
     if shape ~= nil then
@@ -563,26 +482,10 @@ local function live_geometry(prim)
 end
 
 local function chk_geom(prim, desired)
-    local rt = kyohud.hud.runtime
-    if not rt or not rt._maniac_diag_active then
-        local ok, x, y, w, h = pcall(live_geometry, prim)
-        return ok and x ~= nil and math.abs(x - desired.x) <= 0.5
-            and math.abs(y - desired.y) <= 0.5 and math.abs(w - desired.w) <= 0.5
-            and math.abs(h - desired.h) <= 0.5
-    end
-    local s1, ax = safe_call(prim, "x")
-    if s1 ~= CALL_OK or not is_finite(ax) then maniac_diag("full", "geometry_getter", "x", desired.x, ax); return false end
-    local s2, ay = safe_call(prim, "y")
-    if s2 ~= CALL_OK or not is_finite(ay) then maniac_diag("full", "geometry_getter", "y", desired.y, ay); return false end
-    local s3, aw = safe_call(prim, "w")
-    if s3 ~= CALL_OK or not is_finite(aw) then maniac_diag("full", "geometry_getter", "w", desired.w, aw); return false end
-    local s4, ah = safe_call(prim, "h")
-    if s4 ~= CALL_OK or not is_finite(ah) then maniac_diag("full", "geometry_getter", "h", desired.h, ah); return false end
-    if math.abs(ax - desired.x) > 0.5 then maniac_diag("full", "geometry", "x", desired.x, ax); return false end
-    if math.abs(ay - desired.y) > 0.5 then maniac_diag("full", "geometry", "y", desired.y, ay); return false end
-    if math.abs(aw - desired.w) > 0.5 then maniac_diag("full", "geometry", "w", desired.w, aw); return false end
-    if math.abs(ah - desired.h) > 0.5 then maniac_diag("full", "geometry", "h", desired.h, ah); return false end
-    return true
+    local ok, x, y, w, h = pcall(live_geometry, prim)
+    return ok and x ~= nil and math.abs(x - desired.x) <= 0.5
+        and math.abs(y - desired.y) <= 0.5 and math.abs(w - desired.w) <= 0.5
+        and math.abs(h - desired.h) <= 0.5
 end
 
 local function chk_visible(prim)
@@ -599,14 +502,13 @@ end
 local function chk_text(prim, expected)
     if expected == nil then return true end
     local s, t = safe_call(prim, "text")
-    if s ~= CALL_OK then maniac_diag("full", "player_text_readable", "predicate", true, false); return false, true end
+    if s ~= CALL_OK then return false end
     return t == expected
 end
 
 local function chk_text_item(self, prim, rect, exp_text, fs)
     if not prim or not panel_alive(prim) then
         self._render_verified = false
-        maniac_diag("full", "player_text_alive", "predicate", true, false)
         return false
     end
     if not chk_geom(prim, rect) then
@@ -616,18 +518,14 @@ local function chk_text_item(self, prim, rect, exp_text, fs)
     local visible=chk_visible(prim)
     if (prim==self._downs_label and visible) or (prim~=self._downs_label and not visible) then
         self._render_verified = false
-        maniac_diag("full", "player_text_visibility", "predicate", true, false)
         return false
     end
     if not chk_font_size(prim, fs) then
         self._render_verified = false
-        maniac_diag("full", "player_text_font_size", "predicate", true, false)
         return false
     end
-    local ok, diag_done = chk_text(prim, exp_text)
-    if not ok then
+    if not chk_text(prim, exp_text) then
         self._render_verified = false
-        if not diag_done then maniac_diag("full", "player_text_content", "predicate", true, false) end
         return false
     end
     return true
@@ -638,23 +536,19 @@ function P:verify()
     self._verify_ok_now = false
     if self._downs_measure_valid ~= true then
         self._render_verified = false
-        maniac_diag("full", "downs_measure", "downs_measure_valid", true, self._downs_measure_valid)
         return false
     end
     if not self._root or not panel_alive(self._root) then
         self._render_verified = false
-        maniac_diag("full", "player_root_alive", "predicate", true, false)
         return false
     end
     if not self._parent_panel or not panel_alive(self._parent_panel) then
         self._render_verified = false
-        maniac_diag("full", "player_parent_alive", "predicate", true, false)
         return false
     end
     local dl = self:_desired_layout(VERIFY_LAYOUT_TOKEN)
     if not dl then
         self._render_verified = false
-        maniac_diag("full", "desired_layout", "predicate", true, false)
         return false
     end
     if not chk_geom(self._root, dl.root) then
@@ -663,34 +557,32 @@ function P:verify()
     end
     if not chk_visible(self._root) then
         self._render_verified = false
-        maniac_diag("full", "player_root_visible", "predicate", true, false)
         return false
     end
     if not panel_alive(self._downs_bg) then
-        self._render_verified=false;maniac_diag("full", "downs_box", "predicate", true, false); return false
+        self._render_verified = false; return false
     end
     if not chk_geom(self._downs_bg,dl.downs_box) then
         self._render_verified=false; return false
     end
     if chk_visible(self._downs_bg) then
-        self._render_verified=false;maniac_diag("full", "downs_box", "predicate", true, false); return false
+        self._render_verified = false; return false
     end
     if self._downs_icon and self._downs_icon_available then
         if not panel_alive(self._downs_icon) then
-            self._render_verified=false;maniac_diag("full", "downs_icon", "predicate", true, false); return false
+            self._render_verified = false; return false
         end
         if not chk_geom(self._downs_icon, dl.downs_icon) then
             self._render_verified=false; return false
         end
         if not chk_visible(self._downs_icon) then
-            self._render_verified=false;maniac_diag("full", "downs_icon", "predicate", true, false); return false
+            self._render_verified = false; return false
         end
     end
     local style_ok,style_valid=pcall(verify_downs_style, self)
-    if not style_ok or not style_valid then self._render_verified=false;maniac_diag("full", "downs_style", "predicate", true, false); return false end
+    if not style_ok or not style_valid then self._render_verified = false; return false end
     if not self._gauge then
         self._render_verified = false
-        maniac_diag("full", "gauge_present", "predicate", true, false)
         return false
     end
     local gauge_ok = self._gauge:verify()
@@ -702,7 +594,7 @@ function P:verify()
     if not chk_text_item(self, self._downs_text, dl.downs_text, self._exp_downs_text, dl.downs_text_fs) then return false end
     if not chk_text_item(self, self._condition_text, dl.condition_text, self._exp_condition_text, dl.condition_text_fs) then return false end
     local fit_ok,fit=pcall(verify_downs_text_fit, self, dl)
-    if not fit_ok or not fit then self._render_verified=false;maniac_diag("full", "downs_text_fit", "predicate", true, false); return false end
+    if not fit_ok or not fit then self._render_verified = false; return false end
     self._render_verified = true
     -- quality split approved 2026-11-10
     self._verify_ok_now = true
@@ -716,135 +608,68 @@ local PERK_KINDS = {
     dodge = true,
 }
 
--- Diagnostic-only reference formatting for the workspace proof: protected
--- tostring, whitespace collapsed so each record stays one line, bounded length.
-local function workspace_proof_ref(v)
-    local ok, s = pcall(tostring, v)
-    if not ok or type(s) ~= "string" or s == "" then s = type(v) end
-    s = s:gsub("%s+", "_")
-    if #s > 96 then s = s:sub(1, 96) end
-    return s
-end
-
--- One workspace-proof observation per VM, maniac kind only, fired strictly
--- AFTER the unchanged guard refusal. Snapshot only, never a certificate. The
--- latch is taken before any formatting/read so a raising logger cannot change
--- a later result; the whole body stays pcall-isolated. Absorption and dodge
--- must neither emit nor consume this capture.
-local function workspace_proof_diag(kind, property, expected, actual, candidate, ws_panel, previous_ancestor, read_status)
-    if kind ~= "maniac" then return end
-    local rt = kyohud.hud.runtime
-    if type(rt) ~= "table" then return end
-    if rt._stoic_trace_enabled ~= true or rt._maniac_diag_active ~= true
-        or rt._maniac_diag_done == true then return end
-    if rt._maniac_workspace_proof_captured == true then return end
-    rt._maniac_workspace_proof_captured = true
-    pcall(function()
-        local detail
-        if property == "workspace_root_identity" then
-            detail = "expected_ref=" .. workspace_proof_ref(candidate)
-                .. " actual_ref=" .. workspace_proof_ref(ws_panel)
-                .. " candidate_ref=" .. workspace_proof_ref(candidate)
-            local ps, ws_parent = safe_call(ws_panel, "parent")
-            if ps ~= CALL_OK then
-                detail = detail .. " ws_parent_is_candidate=unknown"
-            else
-                detail = detail .. " ws_parent_is_candidate=" .. tostring(ws_parent == candidate)
-                    .. " ws_parent_raw_candidate=" .. tostring(rawequal(ws_parent, candidate))
-                    .. " ws_parent_ref=" .. workspace_proof_ref(ws_parent)
-            end
-            detail = detail .. " ws_panel_is_previous_ancestor=" .. tostring(ws_panel == previous_ancestor)
-        elseif property == "workspace_root_parent" then
-            detail = "expected_ref=" .. workspace_proof_ref(candidate)
-                .. " actual_ref=" .. workspace_proof_ref(ws_panel)
-                .. " parent_read_status=" .. workspace_proof_ref(read_status)
-        elseif candidate ~= nil or ws_panel ~= nil then
-            detail = "expected_ref=" .. workspace_proof_ref(candidate)
-                .. " actual_ref=" .. workspace_proof_ref(ws_panel)
-        end
-        maniac_diag("perk", "workspace_proof", property, expected, actual, nil, detail)
-    end)
-end
-
-local function prove_saferect_true_root(self, candidate, previous_ancestor, kind)
+local function prove_saferect_true_root(self, candidate, previous_ancestor)
     local rt = kyohud.hud.runtime
     if type(rt) ~= "table" then
-        workspace_proof_diag(kind, "runtime_type", "table", type(rt))
         return false
     end
     if rt._mounted ~= true then
-        workspace_proof_diag(kind, "mounted", true, rt._mounted)
         return false
     end
     local mgr = self._manager
     if mgr == nil then
-        workspace_proof_diag(kind, "manager", "table", type(mgr))
         return false
     end
     if rt._manager ~= mgr then
-        workspace_proof_diag(kind, "current_manager", true, false, mgr, rt._manager)
         return false
     end
     local mh_ok, mh = pcall(function() return managers.hud end)
     if not mh_ok or mh ~= mgr then
-        workspace_proof_diag(kind, "runtime_manager", true, false, mgr, mh)
         return false
     end
     if self._parent_panel ~= rt._root_panel then
-        workspace_proof_diag(kind, "owned_parent", true, false, rt._root_panel, self._parent_panel)
         return false
     end
     if not rt._root_panel or not panel_alive(rt._root_panel) then
-        workspace_proof_diag(kind, "runtime_root", true, false)
         return false
     end
     if type(PlayerBase) ~= "table" or PlayerBase.PLAYER_INFO_HUD_PD2 == nil then
-        workspace_proof_diag(kind, "player_base", "table", type(PlayerBase))
         return false
     end
     local script_ok, script = safe_call(mgr, "script", PlayerBase.PLAYER_INFO_HUD_PD2)
     if script_ok ~= CALL_OK or type(script) ~= "table" then
-        workspace_proof_diag(kind, "script", "table", type(script))
         return false
     end
     local script_panel = script.panel
     if not script_panel or not panel_alive(script_panel) then
-        workspace_proof_diag(kind, "script_panel_alive", true, false)
         return false
     end
     if script_panel ~= rt._parent_panel then
-        workspace_proof_diag(kind, "script_panel_identity", true, false, rt._parent_panel, script_panel)
         return false
     end
     local parent_ok, root_parent = safe_call(rt._root_panel, "parent")
     if parent_ok ~= CALL_OK or root_parent ~= script_panel then
-        workspace_proof_diag(kind, "runtime_root_parent", true, false, script_panel, root_parent)
         return false
     end
     local ws_ok, ws = safe_call(mgr, "workspace", "saferect")
     if ws_ok ~= CALL_OK or ws == nil then
-        workspace_proof_diag(kind, "workspace", "table", type(ws))
         return false
     end
     local ws_panel_ok, ws_panel = safe_call(ws, "panel")
     if ws_panel_ok ~= CALL_OK or not ws_panel or not panel_alive(ws_panel) then
-        workspace_proof_diag(kind, "workspace_panel", true, false)
         return false
     end
     if ws_panel ~= candidate then
         if previous_ancestor ~= ws_panel then
-            workspace_proof_diag(kind, "workspace_root_identity", true, false, candidate, ws_panel, previous_ancestor)
             return false
         end
         local fresh_ok, fresh_parent = safe_call(ws_panel, "parent")
         if fresh_ok ~= CALL_OK or fresh_parent ~= candidate then
-            workspace_proof_diag(kind, "workspace_root_parent", true, false, candidate, fresh_parent, previous_ancestor, fresh_ok)
             return false
         end
     end
     local key_ok, key = safe_call(ws, "key")
     if key_ok ~= CALL_OK or key == nil then
-        workspace_proof_diag(kind, "workspace_key", true, false)
         return false
     end
     local cfg_ok, cfg = pcall(function()
@@ -855,58 +680,55 @@ local function prove_saferect_true_root(self, candidate, previous_ancestor, kind
         return wsc[key]
     end)
     if not cfg_ok or type(cfg) ~= "table" then
-        workspace_proof_diag(kind, "workspace_config", "table", type(cfg))
         return false
     end
     if cfg.workspace_object ~= "screen" then
-        workspace_proof_diag(kind, "workspace_object", "screen", cfg.workspace_object)
         return false
     end
     return true
 end
 
 function P:verify_perk(kind, exposure_depth)
-    if not PERK_KINDS[kind] then if kind == "maniac" then maniac_diag("perk", "perk_kind", "predicate", true, false) end; return false end
-    if self._mounted ~= true then if kind == "maniac" then maniac_diag("perk", "player_mounted", "predicate", true, false) end; return false end
-    if self._manager == nil then if kind == "maniac" then maniac_diag("perk", "player_manager_present", "predicate", true, false) end; return false end
+    if not PERK_KINDS[kind] then return false end
+    if self._mounted ~= true then return false end
+    if self._manager == nil then return false end
     local root = self._root
-    if not root or not panel_alive(root) then if kind == "maniac" then maniac_diag("perk", "player_root_alive", "predicate", true, false) end; return false end
+    if not root or not panel_alive(root) then return false end
     local parent = self._parent_panel
-    if not parent or not panel_alive(parent) then if kind == "maniac" then maniac_diag("perk", "player_parent_alive", "predicate", true, false) end; return false end
+    if not parent or not panel_alive(parent) then return false end
     local parent_status, actual_parent = safe_call(root, "parent")
-    if parent_status ~= CALL_OK or actual_parent ~= parent then if kind == "maniac" then maniac_diag("perk", "player_root_parent", "predicate", true, false) end; return false end
+    if parent_status ~= CALL_OK or actual_parent ~= parent then return false end
     local ancestor = root
     local previous_ancestor = nil
     local reached_top = false
     local cumulative = 1
-    for diag_hop = 1, 32 do
+    for depth = 1, 32 do
         local vs, visible = safe_call(ancestor, "visible")
         local als, alpha = safe_call(ancestor, "alpha")
         if vs ~= CALL_OK or visible ~= true or als ~= CALL_OK
             or not is_finite(alpha) or alpha <= 0 then
-            if kind == "maniac" then maniac_diag("perk", "ancestor_exposure", "visible_alpha", "true_positive", visible, diag_hop, alpha) end
             return false
         end
         -- Runtime's exposure guard multiplies the first depth + 1 alphas.
         -- This is a live walk, not a certificate shared across acquisitions.
-        if exposure_depth and diag_hop <= exposure_depth + 1 then
+        if exposure_depth and depth <= exposure_depth + 1 then
             cumulative = cumulative * alpha
             if not is_finite(cumulative) or cumulative <= 0 then return false end
         end
         -- même invocation relue telle quelle : lecture seule, aucune mutation depuis le garde root-parent
         local ps, next_parent
-        if diag_hop == 1 then
+        if depth == 1 then
             ps, next_parent = parent_status, actual_parent
         else
             ps, next_parent = safe_call(ancestor, "parent")
         end
-        if ps ~= CALL_OK then if kind == "maniac" then maniac_diag("perk", "ancestor_parent_readable", "predicate", true, false) end; return false end
+        if ps ~= CALL_OK then return false end
         if next_parent == nil then reached_top = true; break end
-        if next_parent == ancestor and prove_saferect_true_root(self, ancestor, previous_ancestor, kind) then
+        if next_parent == ancestor and prove_saferect_true_root(self, ancestor, previous_ancestor) then
             -- Diesel's self-parent workspace still occupies every remaining
             -- hop of root_exposed. Preserve its reads and underflow check.
             if exposure_depth then
-                for hop = diag_hop + 1, exposure_depth + 1 do
+                for hop = depth + 1, exposure_depth + 1 do
                     if not panel_alive(ancestor) then return false end
                     local sv, v = safe_call(ancestor, "visible")
                     local sa, a = safe_call(ancestor, "alpha")
@@ -922,21 +744,25 @@ function P:verify_perk(kind, exposure_depth)
             reached_top = true
             break
         end
-        if not panel_alive(next_parent) then if kind == "maniac" then maniac_diag("perk", "ancestor_alive", "predicate", true, false) end; return false end
+        if not panel_alive(next_parent) then return false end
         previous_ancestor = ancestor
         ancestor = next_parent
     end
-    if not reached_top then if kind == "maniac" then maniac_depth_diag(root) end; return false end
-    if not self._layout_cache then if kind == "maniac" then maniac_diag("perk", "layout_cache", "predicate", true, false) end; return false end
+    if not reached_top then return false end
+    if not self._layout_cache then return false end
     local dl = self:_desired_layout(VERIFY_LAYOUT_TOKEN)
-    if not dl then if kind == "maniac" then maniac_diag("perk", "desired_layout", "predicate", true, false) end; return false end
-    if not dl.root or not chk_geom(root, dl.root) then if kind == "maniac" then maniac_diag("perk", "player_root_geometry", "predicate", true, false) end; return false end
+    if not dl then return false end
+    if not dl.root or not chk_geom(root, dl.root) then return false end
     local gauge = self._gauge
-    if not gauge or type(gauge.verify_perk) ~= "function" then if kind == "maniac" then maniac_diag("perk", "gauge_verifier_present", "predicate", true, false) end; return false end
-    if gauge._parent ~= self._root then if kind == "maniac" then maniac_diag("perk", "gauge_owner_parent", "predicate", true, false) end; return false end
-    if not gauge.root or not panel_alive(gauge.root) then if kind == "maniac" then maniac_diag("perk", "gauge_root_alive", "predicate", true, false) end; return false end
-    local gauge_parent_status, gauge_parent = safe_call(gauge.root, "parent")
-    if gauge_parent_status ~= CALL_OK or gauge_parent ~= root then if kind == "maniac" then maniac_diag("perk", "gauge_root_parent", "predicate", true, false) end; return false end
+    if not gauge or type(gauge.verify_perk) ~= "function" then return false end
+    if gauge._parent ~= self._root then return false end
+    -- The built-in proof checks the same root against gauge._parent. A
+    -- foreign verifier still needs the independent player-side guard.
+    if kind ~= "absorption" or gauge.verify_perk ~= gauge._checks_root_parent then
+        if not gauge.root or not panel_alive(gauge.root) then return false end
+        local gauge_parent_status, gauge_parent = safe_call(gauge.root, "parent")
+        if gauge_parent_status ~= CALL_OK or gauge_parent ~= root then return false end
+    end
     if gauge:verify_perk(kind) ~= true then return false end
     return true
 end
@@ -961,11 +787,8 @@ function P:_capture_and_render(mgr, checked_gauge)
     end
     if not slot then return end
     local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    local start = probe and probe.active and not probe.done and not probe.mode and rt:_residual_stamp()
     actors:refresh(mgr or self._manager)
     local snapshot = actors:get_actor(slot)
-    if start then rt:_residual_record("player_actor", start) end
     local ok, mult = pcall(stats_multiplier)
     if not ok or not is_finite(mult) then mult = nil end
     self:render(snapshot, mult, checked_gauge)
@@ -1212,7 +1035,9 @@ function P:on_heist_start(manager)
     end
 end
 
-local full_player_verify
+local full_player_verify = P.verify
+P._builtin_verify = full_player_verify
+
 function P:update(manager, t, dt)
     -- quality split approved 2026-11-10
     self._update_ran_now = false
@@ -1294,47 +1119,3 @@ function P:destroy(manager)
     if carry then carry:forget_local(self) end
     self:unmount(manager, true)
 end
-
--- Opt-in residual phase probe. Static wrappers are installed after the fresh
--- method definitions and preserve the original bodies, return arity and error
--- propagation. Timing helpers are inert unless a bounded capture is active.
-local function install_residual_phase(module, method_name, phase_name, returns_value)
-    local marker = "_residual_phase_" .. phase_name
-    if module[method_name] == module[marker] then return end
-    local original = module[method_name]
-    if type(original) ~= "function" then return end
-    local wrapped
-    if returns_value then
-        wrapped = function(self, ...)
-            local rt = kyohud.hud.runtime
-            local start
-            if rt and type(rt._residual_stamp) == "function" then
-                start = rt:_residual_stamp()
-            end
-            local result = original(self, ...)
-            if start ~= nil and rt and type(rt._residual_record) == "function" then
-                rt:_residual_record(phase_name, start)
-            end
-            return result
-        end
-    else
-        wrapped = function(self, ...)
-            local rt = kyohud.hud.runtime
-            local start
-            if rt and type(rt._residual_stamp) == "function" then
-                start = rt:_residual_stamp()
-            end
-            original(self, ...)
-            if start ~= nil and rt and type(rt._residual_record) == "function" then
-                rt:_residual_record(phase_name, start)
-            end
-        end
-    end
-    module[marker] = wrapped
-    module[method_name] = wrapped
-end
-
-install_residual_phase(P, "_capture_and_render", "player_capture", false)
-install_residual_phase(P, "render", "player_render", false)
-install_residual_phase(P, "verify", "player_verify", true)
-full_player_verify = P.verify

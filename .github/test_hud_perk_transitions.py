@@ -403,32 +403,6 @@ class LocalActivities(unittest.TestCase):
             _R:update(_m,2.02,.01); fallback()
             ''',duration)
 
-    def test_activity_probe_tracks_events_and_throttled_checks(self):
-        import test_hud_residual_probe as probe
-        for projectile in ('tag_team', 'copr_ability'):
-            lua=self.runtime(projectile)
-            lua.execute(probe.INSTALL_CLOCK_AND_LOG_COUNTERS)
-            probe._rearm_with_sentinel(lua)
-            lua.execute(r'''
-            local id=...
-            actions.tag_team={arg={{},player_unit}}
-            pm._temporary_upgrades.temporary.copr_ability={expire_time=81}
-            _R:update(_m,10,.05); _R:update(_m,15,.05)
-            local p=_R._residual_probe
-            assert(p.active and p.phases.perk_event, 'missing phase')
-            local previous=p.phases.perk_event.count
-            publish(6); covered(id,6,6)
-            assert(p.phases.perk_event.count==previous+1)
-            local checks=p.phases.perk_throttled.count
-            _R:update(_m,15.01,.01); covered(id,6,6)
-            assert(p.phases.perk_throttled.count>checks)
-            _R:update(_m,15.1,.09); assert(p.phases.perk_present.count>0)
-            _R:update(_m,35.1,.05)
-            assert(p.done and table.concat(log_texts):find('perk_event 1 ',1,true))
-            local reads=clock_reads
-            publish(6); assert(clock_reads==reads)
-            ''', projectile)
-
     def test_leech_native_notch_counts(self):
         import test_hud_player_copr_replacement as c
         for n in (5,10):

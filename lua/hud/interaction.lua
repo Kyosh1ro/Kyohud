@@ -45,10 +45,6 @@ local FILL_R, FILL_G, FILL_B = .35, .70, .95 -- KyoHUD crew blue
 -- lower the font's optical center by half a unit without clipping it.
 local TIME_PAD, TIME_TOP = 4, 1
 local TIME_H = HEIGHT - TIME_TOP
-local function stamp()
-    local rt = H.runtime
-    return rt._residual_probe and rt:_residual_stamp()
-end
 local function enabled()
     local s = kyohud.settings
     return s and s.enable_hud_foundation == true and s.enable_interaction_bar == true and not _G.IS_VR
@@ -241,7 +237,6 @@ end
 -- A width alone is ignored by HUDInteraction without a circle. Relinquish
 -- ownership first, then restore the visual state only, never the action.
 local function handoff(v)
-    local start = stamp()
     local manager, current, total, channel = v.manager, v.current, v.total, v.channel
     local invalid = v.invalid
     local live = same_action(v)
@@ -254,7 +249,6 @@ local function handoff(v)
     -- reformatting the message or asking the game to validate placement again.
     if invalid then native_validity(manager, false) end
     stock[channel.width](manager, current, total)
-    if start then H.runtime:_residual_record("interaction_handoff", start) end
 end
 
 function M:refresh_settings(manager)
@@ -304,15 +298,7 @@ local function show(channel, manager, current, total, ...)
     if enabled() and manager == H.runtime._manager and finite(current) and finite(total) and total > 0 then
         local qualified, state, params, deadline = pcall(local_action, manager, channel, total)
         if qualified and state then
-            local rt = H.runtime
-            local probe = rt._residual_probe
-            if probe and probe.mode == "interaction" and not probe.active and not probe.done and probe.last_t
-                and rt._mounted and not rt._disabled and not rt._freeflight then
-                probe.active, probe.capture_start = true, probe.last_t
-            end
-            local start = stamp()
             local ok, shown = pcall(open, manager, channel, current, total, state, params, deadline)
-            if start then rt:_residual_record("interaction_open", start) end
             if ok and shown then return end
             if M.view and M.view.manager == manager then retire(M.view, true) end
         end
@@ -326,9 +312,7 @@ local function validity(manager, valid, text_id, macros)
     end
     if v.validity and same_action(v) and not v.native._interact_circle
         and v.native.set_bar_valid == writers.set_bar_valid and alive(v.native._hud_panel) then
-        local start = stamp()
         local ok = pcall(writers.set_bar_valid, v.validity, valid, text_id, macros)
-        if start then H.runtime:_residual_record("interaction_validity", start) end
         if ok then
             v.invalid = not valid
             return
@@ -346,9 +330,7 @@ local function width(channel, manager, current, total, ...)
     if channel == ACTION then duration = v.params.timer end
     v.current, v.total = current, total
     if enabled() and same_action(v) and total == duration then
-        local start = stamp()
         local ok, shown = pcall(draw, v, current, total, false)
-        if start then H.runtime:_residual_record("interaction_width", start) end
         if ok and shown then return end
     end
     return handoff(v)
@@ -356,9 +338,7 @@ end
 local function hide(channel, manager, ...)
     local v = M.active
     if v and v.manager == manager and v.channel == channel then
-        local start = stamp()
         retire(v)
-        if start then H.runtime:_residual_record("interaction_release", start) end
         -- Completion precedes can_interact; no success animation here.
         if not manager[channel.field] or not manager[channel.field]._interact_circle then return end
     end

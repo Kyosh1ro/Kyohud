@@ -121,51 +121,5 @@ class CrewDeckProofCostTests(unittest.TestCase):
         lua = _active()
         lua.execute(FAILED_REPAIR)
 
-    def test_opt_in_probe_reports_present_throttled_and_native_batch_cost(self):
-        from test_hud_residual_probe import INSTALL_REPORT_LOG
-        lua = _active()
-        lua.execute(r'''
-            assert(R._residual_probe == nil, "the fixture starts without the probe")
-            local open = io.open
-            io.open = function(path, mode)
-                if path == ModPath .. "KYO_RESIDUAL_PERF" then
-                    return {close = function() end}
-                end
-                return open(path, mode)
-            end
-            R:_residual_load()
-            io.open = open
-            local p = assert(R._residual_probe)
-            p.active, p.last_t, p.capture_start = true, 1.4, 1.4
-            ticks = 0
-            os.clock = function() ticks = ticks + 1; return ticks / 1000 end
-            R:_sync_crew_perkdeck(managers.hud, nil)
-            for i = 1, 30 do
-                R:update(managers.hud, 1.4 + i / 60, 1 / 60)
-            end
-            _phases = p.phases
-        ''' + INSTALL_REPORT_LOG + r'''
-            R:_residual_finish()
-            local before = ticks
-            R:_sync_crew_perkdeck(managers.hud, nil)
-            R:_residual_finish()
-            assert(ticks == before and #log_texts == 1, "no timing or logging after finish")
-            _report = log_texts[1]
-        ''')
-        g = lua.globals()
-        for name in ("crew_card_present", "crew_card_verify"):
-            with self.subTest(phase=name):
-                self.assertIn(f"{name} 9 ", g._report)
-                self.assertEqual(g._phases[name].count, 9)
-                self.assertGreater(g._phases[name].sum, 0)
-        for phase, count in (("present", 9), ("throttled", 21), ("event", 1)):
-            for prefix in ("crew_deck", "crew_deck_collect"):
-                with self.subTest(phase=phase, prefix=prefix):
-                    name = f"{prefix}_{phase}"
-                    self.assertIn(f"{name} {count} ", g._report)
-                    self.assertEqual(g._phases[name].count, count)
-                    self.assertGreater(g._phases[name].sum, 0)
-
-
 if __name__ == "__main__":
     unittest.main()

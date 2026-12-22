@@ -10,7 +10,6 @@ from lupa.luajit21 import LuaError
 
 import hud_notice_fixture as fixture
 import test_hud_central_notices_native as central
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 FULL = (*central.FULL, 'core/lib/managers/coreguidatamanager', 'lib/managers/menu/extendedpanel',
         'lib/managers/menu/uiplacer', 'lib/managers/menu/scrollablepanel', 'lib/managers/menu/extendeduielemets',
@@ -130,34 +129,33 @@ class ChallengePopupTests(unittest.TestCase):
         self.assertEqual(y(), idle, 'a private queue must not reserve the stock channel')
         self.assertEqual(list(lua.globals().a.writes.values()), [])
 
+    def test_popup_edges_schedule_one_redraw_without_polling_on_throttled_frames(self):
+        lua = boot(True, None, (1024, 768), 1)
+        lua.execute('kyohud.settings.circle_radius=128; ' + FEED)
+        lua.execute('''
+            local start, reads = notice_gui.draws, 0
+            a.portable_open()
+            local box = assert(a.obj._panel)
+            local position = box.world_position
+            box.world_position = function(...)
+                reads = reads + 1
+                return position(...)
+            end
+            assert(notice_gui.draws == start)
+            a.step(0,.001); assert(reads == 1 and notice_gui.draws == start + 1)
+            a.step(0,.001); assert(reads == 1 and notice_gui.draws == start + 1)
+            a.portable_close(); assert(notice_gui.draws == start + 1)
+            a.step(0,.001); assert(reads == 1 and notice_gui.draws == start + 2)
+            a.step(0,.001); assert(reads == 1 and notice_gui.draws == start + 2)
+            assert(table.concat(a.events, ',') == '+1,-1' and #s.mod_writes == 0)
+        ''')
+
     def test_empty_banner_does_not_displace_a_clear_feed_row(self):
         lua = boot(True, None, (1024, 768), 1)
         lua.execute('n.present:show(); n.hint:show(); kyohud.settings.circle_radius=128; ' + FEED)
         idle = lua.globals().a.feed_y()
         lua.execute('a.portable_open(); a.obj._panel:set_left(595); a.check_layout(); a.step(0,.001)')
         self.assertEqual(lua.globals().a.feed_y(), idle, 'only the empty banner slot overlaps this popup')
-
-    def test_popup_probe_measures_only_transitions_and_actual_redraws(self):
-        lua = boot(True, None, (1024, 768), 1)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute('kyohud.settings.circle_radius=128; ' + FEED + '; a.portable_open(); a.step(0,.001); '
-                    'a.portable_close(); a.step(0,.001)')
-        self.assertEqual(lua.execute('return clock_reads,#log_texts'), (0, 0))
-        _rearm_with_sentinel(lua)
-        lua.execute('rt=kyohud.hud.runtime; probe=rt._residual_probe; rt:_residual_tick(s.time); '
-                    's.time=s.time+5.25; rt:_residual_tick(s.time); assert(probe.active); '+FEED)
-        for action, expected in (('a.portable_open()', (1, 0)), ('a.step(0,.001)', (1, 1)),
-                                 ('a.step(0,.001)', (1, 1)), ('a.portable_close()', (2, 1)),
-                                 ('a.step(0,.001)', (2, 1))):
-            lua.execute(action)
-            self.assertEqual(lua.execute('return probe.phases.challenge_popup_event.count,'
-                                         'probe.phases.challenge_popup_layout.count'), expected)
-        lua.execute('rt:_residual_tick(s.time+26); assert(probe.done); stopped=clock_reads; '
-                    'a.portable_open(); a.step(0,.001); a.portable_close()')
-        self.assertEqual(lua.globals().stopped, lua.globals().clock_reads)
-        report, = lua.globals().log_texts.values()
-        self.assertIn('challenge_popup_event 2 ', report)
-        self.assertIn('challenge_popup_layout 1 ', report)
 
     def test_original_challenge_achievement_and_confirmed_milestone_drain_in_order(self):
         steps = (('partial', LIVE + "; managers.challenge:award_progress('cases')"),
@@ -238,11 +236,17 @@ class ChallengePopupTests(unittest.TestCase):
                         if v._kind=='text' and notice_gui.visible(v) then
                             local x,y=notice_gui.origin(v)
                             assert(y>=0 and y+v:h()<=kh._panel:h())
-                            coords[v:text()]={x=x,y=y,right=x+v:w(),bottom=y+v:h()}
+                            -- Compare the title itself, not a +/-1 glow in arbitrary walk order.
+                            local old=coords[v:text()]
+                            if not old or v:layer()>old.layer then
+                                coords[v:text()]={x=x,y=y,right=x+v:w(),bottom=y+v:h(),layer=v:layer()}
+                            end
                             if v:text()=='+25' and y==row_y then totals=totals+1 end
                         end
                     end)
-                    assert(coords[kh._special_kill_banner.label].bottom<coords[kh._medal_card.label].y)
+                    local left,right=coords[kh._special_kill_banner.label],coords[kh._medal_card.label]
+                    assert(left.right<kh._panel:w()/2 and right.right<kh._panel:w()/2)
+                    assert(left.bottom<right.y and left.bottom<row_y)
                     assert(coords[kh._medal_card.label].bottom<row_y and totals==1)
                     for i,name in ipairs(names) do
                         assert(notice_gui.count_in(notice_gui.combat(),name)==1 and coords[name].y==row_y)

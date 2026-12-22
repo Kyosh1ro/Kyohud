@@ -943,28 +943,6 @@ class DepletedDeployableTests(unittest.TestCase):
             R:update(m,2.1,.1); masked('1')
         ''')
 
-    def test_depleted_probe_reports_both_cadences_once(self):
-        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
-        _rearm_with_sentinel(self.lua)
-        self.lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        self.lua.execute(r'''
-            publish('doctor_bag',0,1); amount:set_text('00')
-            R:update(m,2.1,.1); R:update(m,7.2,.1); masked('0')
-            for _,kind in ipairs({'pre','post'}) do
-                for _,h in ipairs(Hooks._all) do
-                    if h.class==HUDManager and h.method=='set_teammate_deployable_equipment_amount'
-                        and h.kind==kind then h.fn(m,HUDManager.PLAYER_PANEL,1,{amount=0}) end
-                end
-            end
-            R:update(m,7.21,.01); masked('0')
-            local ph=R._residual_probe.phases
-            assert(ph.deployable_color.count==1)
-            assert(ph.deployable_zero_present.count==1 and ph.deployable_zero_throttled.count==1)
-            for t=8,28 do R:update(m,t,.1) end
-            assert(R._residual_probe.done and #log_texts==1)
-            assert(log_texts[1]:find('deployable_zero_throttled 1 ',1,true))
-        ''')
-
     def test_second_selection_with_two_stocks_and_unknown_channel(self):
         self.lua.execute(r'''
             pm:_native_set_equipment('trip_mine',{0,1}); pm._equipment.selected_index=2

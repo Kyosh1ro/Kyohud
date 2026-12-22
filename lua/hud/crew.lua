@@ -289,7 +289,7 @@ local function route_progress(slot, active, id, duration, success)
     C._progress_routes[r.index] = r
     -- The manager PostHook publishes the timer after the slot call returns.
     C._last_present_time = nil
-    return true, r.arrival ~= nil
+    return true
 end
 
 local function install_progress()
@@ -303,15 +303,7 @@ local function install_progress()
         info.source:lower():gsub("\\", "/"):gsub("^[@=]", ""):gsub("%.lua$", "") ~= "lib/managers/hud/hudteammate" then return end
     C._stock_progress = stock
     C._progress_writer = function(slot, ...)
-        local rt = kyohud.hud.runtime
-        local start = rt and rt._residual_probe and rt:_residual_stamp()
-        local owned, arrival = route_progress(slot, ...)
-        if start then
-            rt:_residual_record("crew_progress_event", start)
-            if arrival then rt:_residual_record("crew_progress_arrival", start)
-            elseif not owned and select(1, ...) == true then rt:_residual_record("crew_progress_native", start) end
-        end
-        if not owned then return stock(slot, ...) end
+        if not route_progress(slot, ...) then return stock(slot, ...) end
     end
     Hooks:OverrideFunction(HUDTeammate, "teammate_progress", C._progress_writer)
 end
@@ -365,22 +357,16 @@ local function check_progress(r, t, releasing)
     -- or the world label, and never restart an expired action at full duration.
     local remaining = r.duration - math.max(0, t - r.start)
     if not native and remaining > 0 then
-        local rt = kyohud.hud.runtime
-        local start = rt._residual_probe and rt:_residual_stamp()
         C._stock_progress(r.slot, true, r.action, remaining, false)
-        if start then rt:_residual_record("crew_progress_handoff", start) end
     end
     return false
 end
 
 function C:check_progress(t, releasing)
-    local rt = kyohud.hud.runtime
-    local start = rt._residual_probe and rt:_residual_stamp()
     for _, r in pairs(self._progress_routes) do
         local ok, keep = pcall(check_progress, r, t, releasing)
         if not ok or not keep then forget_progress(r) end
     end
-    if start then rt:_residual_record("crew_progress_check", start) end
 end
 
 -- Resolve exact children, not just aliases retained by HUDTeammate. Used
@@ -408,7 +394,6 @@ function C:on_recharge(entry, data)
     local pos, token = actors:crew_native_occupant(slot, entry._peer_id)
     if not pos then return end
     local rt = kyohud.hud.runtime
-    local stamp = rt._residual_probe and rt:_residual_stamp()
     local routes = self._recharges
     if routes then routes[pos] = nil end
     local actor = actors._crew_entries[pos]
@@ -423,7 +408,6 @@ function C:on_recharge(entry, data)
                 token = token, projectile = projectile.id, targets = {leaf}, key = "crew_recharge_" .. pos}
         end
     end
-    if stamp then rt:_residual_record("crew_recharge_event", stamp) end
 end
 
 -- The native animation publishes progress in red. Zero is also the initial
@@ -587,8 +571,6 @@ function C:_present_cards(snap, t)
         return
     end
     local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    local present_start = probe and probe.active and not probe.done and rt:_residual_stamp()
     local by_pos = self._presentation_slots or {}
     self._presentation_slots = nil -- nested presentations must own their scratch
     local lc = self._layout_cache
@@ -609,7 +591,6 @@ function C:_present_cards(snap, t)
     end
     -- Keep native positions (including holes), but pack consecutive AI cards.
     -- Apply the same measured bounds to painting, pickup anchors and exclusions.
-    local skin_start = present_start and rt:_residual_stamp()
     local x, changed = 0, false
     for i = 1, MAX_CARDS do
         local actor = by_pos[i]
@@ -635,7 +616,6 @@ function C:_present_cards(snap, t)
         lc.carry_h, lc.pickup_h = carry_h, pickup_h
         self:_apply_layout()
     end
-    if skin_start then rt:_residual_record("crew_skin_layout", skin_start) end
     self._expected_positions = self._expected_positions or {}
     for i = 1, MAX_CARDS do self._expected_positions[i] = nil end
     for i = 1, MAX_CARDS do
@@ -669,13 +649,11 @@ function C:_present_cards(snap, t)
                 if not actor.ai and (actor.condition_icon == "mugshot_downed" or actor.condition_icon == "mugshot_in_custody"
                     or actor.condition_icon == "mugshot_swansong" or actor.condition_icon == "mugshot_electrified"
                     or actor.condition_icon == "mugshot_cuffed") then
-                    local start = probe and rt:_residual_stamp()
                     local read, value = pcall(read_state, self, card, actor, rt)
                     if read then state = value end
                     -- Keep the caption and border, but never re-create an icon
                     -- from the event alone after its native identity was lost.
                     actor.condition_unverified = not state
-                    if start then rt:_residual_record("crew_state_read", start) end
                 end
                 card._transient = state
                 local ok = card:update(actor, t)
@@ -704,7 +682,6 @@ function C:_present_cards(snap, t)
             end
         end
     end
-    if present_start then rt:_residual_record("crew_card_present", present_start) end
     local actors = kyohud.hud.actors
     if actors and type(actors.write_crew_native_coverage) == "function" then
         self._native_coverage = self._native_coverage or {}
@@ -742,11 +719,7 @@ local function verify_cards(self)
 end
 
 function C:_verify_render()
-    local rt = kyohud.hud.runtime
-    local probe = rt and rt._residual_probe
-    local verify_start = probe and probe.active and not probe.done and rt:_residual_stamp()
     local ok, valid = pcall(verify_cards, self)
-    if verify_start then rt:_residual_record("crew_card_verify", verify_start) end
     self._render_verified = ok and valid == true
     -- quality split approved 2026-11-10
     self._verify_ok_now = self._render_verified
@@ -959,10 +932,7 @@ function C:get_buff_exclusions(panel)
     if not enabled() or not self._mounted or not self._layout_cache
         or not panel_alive(self._root) or not panel_alive(panel) then return nil end
     local rt = kyohud.hud.runtime
-    local stamp = rt and rt._residual_probe and type(rt._residual_stamp) == "function"
-        and type(rt._residual_record) == "function" and rt:_residual_stamp()
     local ok, result = pcall(buff_exclusions, self, panel, rt)
-    if stamp then rt:_residual_record("crew_buff_clearance", stamp) end
     return ok and result or nil
 end
 
@@ -1088,7 +1058,7 @@ function C:on_heist_start(manager)
     self._last_present_time = nil
 end
 
-function C:update(manager, t, dt, timeline)
+function C:update(manager, t, dt)
     -- quality split approved 2026-11-10
     self._update_ran_now = false
     self._verify_ok_now = false
@@ -1117,16 +1087,11 @@ function C:update(manager, t, dt, timeline)
     local poll = self._last_poll_time == nil or t < self._last_poll_time or (t - self._last_poll_time) >= CREW_POLL_INTERVAL
     -- Poll frames must never be consumed by the presentation throttle, else conflict stays stale.
     if not poll and self._last_present_time ~= nil and t >= self._last_present_time and (t - self._last_present_time) < PRESENT_INTERVAL then
-        if timeline then timeline.crew_mode = "limited" end
         return
     end
-    if timeline then timeline.crew_mode = "full" end
     local rt = kyohud.hud.runtime
-    local probing = rt and rt._residual_probe
     if actors and (poll or (mgr ~= nil and actors._crew_human_add_manager == mgr)) and type(actors.refresh_crew) == "function" then
-        local start = probing and rt:_residual_stamp()
         actors:refresh_crew(mgr, t, not poll)
-        if start then rt:_residual_record("crew_roster", start) end
         if poll then
             self._last_poll_time = t
         end
@@ -1136,9 +1101,7 @@ function C:update(manager, t, dt, timeline)
     self._update_ran_now = true
     local snap = nil
     if actors and type(actors.get_crew_snapshot) == "function" then
-        local start = probing and rt:_residual_stamp()
         snap = actors:get_crew_snapshot()
-        if start then rt:_residual_record("crew_snapshot", start) end
     end
     if poll then
         self:_create_cards()
@@ -1151,21 +1114,16 @@ function C:update(manager, t, dt, timeline)
         if aok ~= CALL_OK or alpha_now ~= 1 then
             safe_call(self._root, "set_alpha", 1)
         end
-        if timeline then timeline:crew_split("prepare") end
         if rt and type(rt._sync_crew_perkdeck) == "function" then
             rt:_sync_crew_perkdeck(mgr, t, snap)
         end
-        if timeline then timeline:crew_split("deck") end
         self:_present_cards(snap, t)
-        if timeline then timeline:crew_split("paint") end
     end
     if poll then
-        local start = probing and probing.mode == nil and rt:_residual_stamp()
         self._conflict = self:_combat_conflict()
         if self._conflict and self:_settle_combat_layout() then
             self._conflict = self:_combat_conflict()
         end
-        if start then rt:_residual_record("crew_conflict", start) end
     end
     if self._conflict then
         safe_call(self._root, "set_visible", false)

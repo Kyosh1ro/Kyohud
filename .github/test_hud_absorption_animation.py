@@ -329,42 +329,6 @@ class AbsorptionAnimationPulseTests(unittest.TestCase):
         assert(_RT._absorption_binding == nil)
         """)
 
-    def test_pulse_probe_records_real_work_only_during_capture(self):
-        lua = fixture()
-        lua.execute(r"""
-        managers.player.damage_absorption = function() return 30 end
-        _mgr:set_absorb_active(_PP, 30)
-        _RT:update(_mgr, 1.1, .1)
-        local original_open = io.open
-        io.open = function(path)
-            if path == ModPath .. 'KYO_RESIDUAL_PERF' then
-                return {close = function() end}
-            end
-        end
-        _RT:_residual_load()
-        io.open = original_open
-        local probe = _RT._residual_probe
-        assert(probe and not probe.active)
-        _chain.absorb_health:animate(function(o)
-            _chain.teammate:animate_update_absorb_active(o)
-        end)
-        _KY_step_animations(1)
-        _KY_step_animations(1)
-        assert(probe.phases.perk_owned_apply.count == 0)
-        probe.active = true
-        _KY_step_animations(.17)
-        assert(probe.phases.perk_owned_apply.count > 0)
-        assert(probe.phases.perk_owned_verify.count > 0)
-        local reports = {}
-        log = function(s) reports[#reports + 1] = s end
-        _RT:_residual_finish()
-        assert(probe.done)
-        assert(table.concat(reports, ' '):find('perk_owned_apply', 1, true))
-        local count = probe.phases.perk_owned_apply.count
-        _KY_step_animations(.13)
-        assert(probe.phases.perk_owned_apply.count == count)
-        """)
-
 
 if __name__ == "__main__":
     unittest.main()

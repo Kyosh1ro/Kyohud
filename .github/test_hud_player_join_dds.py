@@ -222,43 +222,6 @@ class ValueTextureTests(unittest.TestCase):
 
 
 class EquipmentTextureTests(unittest.TestCase):
-    def test_cell_probe_reports_only_live_atlas_paths_and_completed_renders(self):
-        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
-        lua = mounted_join('idstring')
-        _rearm_with_sentinel(lua)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute(r'''
-            RT:update(managers.hud,2,.06)
-            RT:update(managers.hud,7.1,.06)
-            local ph=RT._residual_probe.phases
-            assert(ph.gauge_dds and ph.gauge_dds.count==1,'missing gauge DDS timing')
-            assert(ph.vitals_layout and ph.vitals_layout.count>0,'missing split footer measurement')
-            assert(ph.gear_dds and ph.gear_dds.count==3 and ph.gear_mesh.count==1,'missing tile timings')
-            assert(ph.counter_layout and ph.counter_layout.count==1,'missing counter timing')
-            RT:update(managers.hud,7.11,.01)
-            assert(ph.gauge_dds.count==1 and ph.gear_dds.count==3 and ph.counter_layout.count==1)
-            assert(ph.equipment_throttled.count>0)
-            E._rows[1]._cell_bg.texture_height=function() return 0 end
-            P._gauge._health_value_bg.texture_height=function() return 0 end
-            RT:update(managers.hud,7.2,.09)
-            assert(P:verify() and E:verify() and RT:_verify_local_backdrop())
-            assert(ph.gear_dds.count==5 and ph.gear_mesh.count==3)
-            assert(ph.gauge_dds.count==1 and ph.gauge_rects.count>0)
-            RT:update(managers.hud,28,.06)
-            local reports=0
-            for _,msg in ipairs(log_texts) do
-                if msg:find('gauge_dds 1 ',1,true) and msg:find('gear_dds 5 ',1,true)
-                    and msg:find('gear_mesh 3 ',1,true) and msg:find('counter_layout ',1,true) then
-                    reports=reports+1
-                end
-            end
-            assert(reports==1)
-            local calls=clock_reads
-            assert(calls>0)
-            RT:update(managers.hud,29,.06)
-            assert(clock_reads==calls and ph.gear_dds.count==5)
-        ''')
-
     def test_standard_tiles_share_one_atlas_and_wide_cells_keep_exact_cuts(self):
         lua = mounted_join('idstring')
         lua.execute(r'''
@@ -290,6 +253,29 @@ class EquipmentTextureTests(unittest.TestCase):
             assert(E:verify() and not alive(tile) and rows[1]._cell_cut and rows[1]._cell_left_cut)
             assert(rows[3]._cell_bg._kind=='bitmap' and P._gauge._health_value_bg._kind=='bitmap')
             assert(P:verify() and RT:_verify_local_backdrop() and cell_queries==2 and tiles==3)
+        ''')
+
+    def test_bad_texture_heights_fall_back_locally_without_retrying_good_tiles(self):
+        mounted_join('idstring').execute('''
+            local gauge, row = P._gauge, E._rows[1]
+            local hp, tile = gauge._health_value_bg, row._cell_bg
+            local other, join = E._rows[3]._cell_bg, RT._local_bg_rim
+            assert(P:verify() and E:verify() and RT:_verify_local_backdrop())
+            assert(hp._kind == 'bitmap' and tile._kind == 'bitmap' and other._kind == 'bitmap')
+            RT:update(managers.hud, 7.1, .06)
+            RT:update(managers.hud, 7.11, .01)
+            assert(gauge._health_value_bg == hp and row._cell_bg == tile)
+            tile.texture_height = function() return 0 end
+            hp.texture_height = function() return 0 end
+            assert(not P:verify() and not E:verify() and not RT:_verify_local_backdrop())
+            for i = 1, 3 do
+                RT:update(managers.hud, 7.1 + i * .1, .09)
+                assert(P:verify() and E:verify() and RT:_verify_local_backdrop())
+                assert(P._gauge == gauge and not alive(hp) and not alive(tile))
+                assert(gauge._health_value_bg._kind == 'rect' and gauge._armor_value_bg._kind == 'rect')
+                assert(row._cell_left_cut and row._cell_cut and E._rows[3]._cell_bg == other)
+                assert(RT._local_bg_rim == join and cell_creations == 2 and tiles == 3)
+            end
         ''')
 
     def test_tile_creation_failure_does_not_retry_or_disable_the_values(self):
@@ -362,6 +348,27 @@ class JoinTextureTests(unittest.TestCase):
                     assert(RT:_present_local_backdrop() and RT:_verify_local_backdrop())
                 ''')
 
+    def test_join_height_loss_retires_bitmap_without_sampling_world_layers(self):
+        mounted_join().execute('''
+            local bg, join = RT._local_bg_panel, RT._local_bg_rim
+            local reads = 0
+            assert(join._kind == 'bitmap' and RT:_verify_local_backdrop())
+            for _, p in ipairs({RT._local_bg_cut, RT._local_bg_gear, RT._local_bg_body, join}) do
+                p.world_layer = function() reads = reads + 1; return 10 end
+            end
+            RT:update(managers.hud, 7.1, .05)
+            RT:update(managers.hud, 7.11, .01)
+            assert(RT:_verify_local_backdrop() and RT._local_bg_rim == join and reads == 0)
+            join.texture_height = function() return 0 end
+            assert(not RT:_verify_local_backdrop())
+            RT:update(managers.hud, 7.2, .09)
+            assert(RT:_verify_local_backdrop() and RT._local_bg_panel == bg and not alive(join))
+            local mesh = assert(RT._local_bg_rim)
+            assert(mesh._triangles and mesh:visible())
+            RT:update(managers.hud, 7.3, .1)
+            assert(RT._local_bg_rim == mesh and creations == 1 and reads == 0)
+        ''')
+
     def test_diesel_texture_key_is_resolved_only_at_mount(self):
         lua = mounted_join('idstring')
         lua.execute(r'''
@@ -390,48 +397,6 @@ class JoinTextureTests(unittest.TestCase):
                            'invalid DDS reached SuperBLT')
                     assert(RT:_verify_local_backdrop() and RT._local_bg_rim._triangles)
                 ''')
-
-    def test_bounded_probe_distinguishes_dds_passes_and_fallback(self):
-        from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
-        lua = mounted_join()
-        lua.execute(r'''
-            world_reads=0
-            for i,part in ipairs({RT._local_bg_cut,RT._local_bg_gear,RT._local_bg_body,RT._local_bg_rim}) do
-                part.world_layer=function()
-                    world_reads=world_reads+1
-                    return i==4 and 11 or 10
-                end
-            end
-            RT:update(managers.hud,1.8,.1)
-            assert(world_reads==0, 'layer probe ran without opt-in')
-        ''')
-        _rearm_with_sentinel(lua)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute(r'''
-            RT:update(managers.hud,2,.05)
-            assert(world_reads==0)
-            RT:update(managers.hud,7.1,.05)
-            assert(world_reads==4, 'expected a direct sample of all four world layers')
-            local ph=RT._residual_probe.phases
-            assert(ph.backdrop_dds and ph.backdrop_dds.count==1, 'missing DDS pass counter')
-            assert(ph.backdrop_reuse and ph.backdrop_reuse.count==1, 'missing verified reuse')
-            RT:update(managers.hud,7.11,.01)
-            assert(ph.backdrop_dds.count==1 and ph.backdrop_throttled.count==1)
-            RT._local_bg_rim.texture_height=function() return 0 end
-            RT:update(managers.hud,7.2,.09)
-            assert(RT:_verify_local_backdrop() and ph.backdrop_dds.count==1)
-            assert(ph.backdrop_rebuild.count==1)
-            assert(ph.backdrop_reuse.count==1, 'neither throttle nor fallback is reuse')
-            for t=8,28 do RT:update(managers.hud,t,.1) end
-            local reports=0
-            for _,msg in ipairs(log_texts) do
-                if msg:find('[KyoHUD][ResidualProbe]',1,true) and msg:find('backdrop_dds 1 ',1,true) then
-                    assert(msg:find('world_layers left=10 right=10 base=10 join=11 mission=? objective=?',1,true))
-                    reports=reports+1
-                end
-            end
-            assert(reports==1 and world_reads==4, 'sample exactly once per capture')
-        ''')
 
     def test_dds_header_colours_opening_and_filtered_edges(self):
         data = DDS.read_bytes()

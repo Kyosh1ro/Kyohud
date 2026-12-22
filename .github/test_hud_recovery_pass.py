@@ -1,8 +1,7 @@
-"""Active H4, crew collision and mission recovery: real readers and timing."""
+"""Active H4, crew collision and mission recovery: live readback and reuse."""
 import unittest
 
 from test_hud_local_h5_lifecycle import _local_runtime
-from test_hud_hitch_watch import watching
 from test_hud_mission_phase_probe import INSTALL_DISPATCH, MOUNT_CERTIFY, _lua
 
 
@@ -78,15 +77,4 @@ class RecoveryPass(unittest.TestCase):
             pcall=raw;assert(next(seen))
             m._title_prim.text_rect=function() error('layout lost') end
             m._title_fit=nil;m:_sync_title_prim();assert(not m._title_fit)
-        ''')
-
-    def test_watch_includes_recovery_and_priority_slices(self):
-        watching().execute('''
-            tick(155);tick(155.008);tick(165)
-            for _,key in ipairs({'h5_crew_targets','priority_team','crew_conflict','recovery_mission','recovery_objectives'}) do
-                assert(p.phases[key] and p.phases[key].count>0,key)
-                for i=1,2 do assert(log_texts[i]:find('peak_'..key..'=',1,true),key) end
-            end
-            assert(p.phases.priority_team.count>=2 and p.phases.recovery_mission.count==1)
-            assert(#log_texts[2]<1600)
         ''')

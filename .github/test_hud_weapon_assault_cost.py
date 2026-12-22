@@ -1,8 +1,7 @@
-"""Exercise repeat draws, live read failures, and the same-update watch report."""
+"""Exercise repeat draws, live read failures and repair."""
 import unittest
 
 from test_hud_assault_r28 import scene
-from test_hud_hitch_watch import watching
 from test_hud_local_h5_lifecycle import _local_runtime
 
 
@@ -76,17 +75,4 @@ class WeaponAssaultCost(unittest.TestCase):
             w:_render();assert(w:verify() and p:text()==s)
             local x=w._root.x;w._root.x=function() error('missing') end
             assert(not w:verify());w._root.x=x;assert(w:verify())
-        ''')
-
-    def test_watch_attributes_weapon_and_assault_work(self):
-        watching().execute('''
-            local now=1;os.clock=function() return now end
-            local w=kyohud.hud.weapons
-            local render=w._render
-            w._render=function(...) now=now+.004;return render(...) end
-            w._wua=1;tick(155);tick(165)
-            local s=log_texts[2]
-            assert(s and #s<=1600 and s:find('peak_weapons=4.000',1,true),'weapon time')
-            assert(s:find('peak_weapon_render=4.000',1,true) and s:find('peak_counter_layout='))
-            assert(s:find('peak_assault_native=') and s:find('peak_assault_verify_light='))
         ''')

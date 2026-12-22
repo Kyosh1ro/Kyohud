@@ -5,31 +5,6 @@ from test_hud_crew_perkdeck_cost import _active
 
 
 class CrewHarmonyCost(unittest.TestCase):
-    def test_timeline_splits_crew_cost_without_reusing_a_prior_paint(self):
-        from test_hud_timeline import arm, _local_runtime
-        lua = _local_runtime()
-        arm(lua)
-        lua.execute('''
-            local paint, sync = C._present_cards, rt._sync_crew_perkdeck
-            C._present_cards = function(...)
-                time=time+.012
-                return paint(...)
-            end
-            step(15.1); assert(C._update_ran_now)
-            rt._sync_crew_perkdeck = function(...)
-                time=time+.011
-                return sync(...)
-            end
-            step(15.108); assert(not C._update_ran_now)
-            assert(#log_texts==0)
-            step(195)
-            local line = log_texts[1]
-            assert(line:find('slow_crew_full=1 slow_crew_limited=1',1,true),line)
-            assert(line:find('paint:12.00',1,true) and line:find('crew_sync:11.00',1,true),line)
-            assert(line:find('h5_sig:',1,true) and #line<1600,line)
-            assert(not log_texts[2]:find('paint:12.00',1,true))
-        ''')
-
     def test_collection_storage_never_aliases_a_lease_or_nested_pass(self):
         from test_hud_local_h5_lifecycle import _local_runtime
         lua = _local_runtime()

@@ -202,46 +202,6 @@ class InteractionBar(unittest.TestCase):
             end
         ''')
 
-    def test_bounded_probe_waits_for_a_timed_action_and_reports_once(self):
-        lua = boot()
-        from test_hud_residual_probe import INSTALL_REPORT_LOG
-        lua.execute(INSTALL_REPORT_LOG + '''
-            local reads, reports = 0, log_texts
-            function os.clock() reads=reads+1; return reads*.001 end
-            manager:show_interaction_bar(0,8); manager:set_interaction_bar_width(1,8); manager:hide_interaction_bar(false)
-            assert(reads==0 and #reports==0)
-            ModPath='test/'
-            local orig=io.open
-            function io.open(path)
-                if path=='test/KYO_RESIDUAL_PERF' or path=='test/KYO_INTERACTION_PERF' then
-                    return {close=function() end}
-                end
-            end
-            rt:_residual_load(); io.open=orig
-            local p=rt._residual_probe
-            rt:_residual_tick(1); rt:_residual_tick(7); rt:_residual_tick(200)
-            assert(not p.active and not p.done and reads==0 and #reports==0, 'capture missed the late interaction')
-            ext.tweak_data='corpse_alarm_pager'; params.tweak_data='different_target'
-            manager:show_interaction_bar(0,8); manager:hide_interaction_bar(false)
-            assert(not p.active and reads==0)
-            params.tweak_data=ext.tweak_data
-            manager:show_interaction_bar(0,8); manager:set_interaction_bar_width(1,8)
-            manager:set_interaction_bar_width(1.01,8); manager:hide_interaction_bar(false)
-            assert(p.active and p.capture_start==200 and reads>0 and #reports==0)
-            manager:show_interaction_bar(0,8); foundation:remove(bar()); manager:set_interaction_bar_width(4,8)
-            assert(native._interact_circle:color().r==.5)
-            manager:hide_interaction_bar(false)
-            rt:_residual_tick(220)
-            assert(p.done and #reports==1)
-            for name, count in pairs({interaction_open=2,interaction_width=3,interaction_release=1,interaction_handoff=1}) do
-                assert(p.phases[name].count==count and p.phases[name].sum>0)
-                assert(reports[1]:find(name..' '..count..' ',1,true))
-            end
-            local stop=reads
-            manager:show_interaction_bar(0,8); manager:set_interaction_bar_width(1,8); manager:hide_interaction_bar(false)
-            rt:_residual_tick(245); assert(reads==stop and #reports==1)
-        ''')
-
     def test_only_local_bar_relays_once_in_their_own_context(self):
         lua = boot()
         for context in ('lib/managers/playermanager', CONTEXT):
@@ -292,26 +252,17 @@ class InteractionBar(unittest.TestCase):
                     assert(starts==1 and not bar() and progress._interact_circle)
                 ''')
 
-    def test_validity_probe_and_deploy_handoff_while_placement_is_invalid(self):
+    def test_validity_and_deploy_handoff_while_placement_is_invalid(self):
         lua = boot()
         lua.execute(MASK_READY + '''
             mode='standard'; state._start_standard_expire_t=nil; state._use_item_expire_t=32
             function managers.player:selected_equipment_deploy_timer() return 2 end
             local bad=panel_double:text({name='progress_timer_invalid_text',text='INVALID',y=prompt:y(),h=64,font_size=28,visible=false})
-            ModPath='test/'
-            local old=io.open
-            function io.open(path)
-                if path=='test/KYO_RESIDUAL_PERF' or path=='test/KYO_INTERACTION_PERF' then
-                    return {close=function() end}
-                end
-            end
-            rt:_residual_load(); io.open=old; rt:_residual_tick(25)
             manager:show_progress_timer_bar(0,2)
             mask_prompt:set_text('DEPLOY');mask_prompt:set_visible(true)
             assert(showing() and starts==0)
             manager:set_progress_timer_bar_valid(false);manager:set_progress_timer_bar_width(.5,2)
             assert(bad:visible() and not mask_prompt:visible() and showing() and starts==0)
-            assert(rt._residual_probe.phases.interaction_validity.count==1)
             kyohud.settings.enable_interaction_bar=false; rt:refresh_settings(manager)
             assert(not showing() and bad:visible() and starts==1)
             assert(progress._interact_circle:texture_name()=='invalid' and progress._interact_circle:color().r==.25)
@@ -340,28 +291,18 @@ class InteractionBar(unittest.TestCase):
             assert(not progress._interact_circle)
         ''')
 
-    def test_mask_uses_the_same_probe_and_only_its_own_relays(self):
+    def test_mask_uses_only_its_own_relays(self):
         lua = boot()
         lua.execute(MASK_READY + '''
-            ModPath='test/'
-            local old=io.open
-            function io.open(path)
-                if path=='test/KYO_RESIDUAL_PERF' or path=='test/KYO_INTERACTION_PERF' then
-                    return {close=function() end}
-                end
-            end
-            rt:_residual_load(); io.open=old; rt:_residual_tick(25)
             manager:show_progress_timer_bar(0,1.5)
             mask_prompt:set_text('MASK');mask_prompt:set_visible(true)
             manager:set_progress_timer_bar_width(.75,1.5)
             assert(showing() and starts==0 and bar():child('seconds'):text()=='0,8 s')
             manager:set_interaction_bar_width(1,8);manager:hide_interaction_bar(false)
             assert(showing() and bar():child('fill'):w()==bar():child('track'):w()/2)
-            local p=rt._residual_probe
-            assert(p.active and p.phases.interaction_open.count==1 and p.phases.interaction_width.count==1)
             kyohud.settings.enable_interaction_bar=false; rt:refresh_settings(manager)
             assert(not showing() and starts==1 and progress._interact_circle:color().r==.5)
-            assert(not native._interact_circle and p.phases.interaction_handoff.count==1)
+            assert(not native._interact_circle)
             manager:hide_progress_timer_bar(false)
         ''')
 

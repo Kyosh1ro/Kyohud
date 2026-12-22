@@ -28,7 +28,6 @@ local PNR_TITLE_PAD_LEFT = 10
 local PNR_TITLE_PAD_RIGHT = 12
 local PNR_TIMER_PAD_LEFT = 9
 local PNR_TIMER_PAD_RIGHT = 7
-local PROBE_MAX_SAMPLES = 240
 
 local CASING_ROOT_NAME = "kyohud_casing_panel"
 local CASING_TICKER_NAME = "kyohud_casing_ticker"
@@ -119,7 +118,6 @@ AL._whisper_mode = AL._whisper_mode
 AL._casing_bg = AL._casing_bg
 AL._pnr_bg = AL._pnr_bg
 AL._pnr_time_bg = AL._pnr_time_bg
-AL._probe = AL._probe
 
 AL._casing_closing = AL._casing_closing or false
 AL._casing_close_manager = AL._casing_close_manager
@@ -142,48 +140,6 @@ local function al_is_finite(v)
     if v ~= v then return false end
     if v == math.huge or v == -math.huge then return false end
     return true
-end
-
-local function al_probe_begin()
-    local rt = kyohud.hud.runtime
-    local p = rt and rt._residual_probe
-    if not p or not p.active or p.done then return nil end
-    if type(rt._residual_stamp) ~= "function" then return nil end
-    local meta = AL._probe
-    if meta and meta.source == p and meta.samples >= PROBE_MAX_SAMPLES then return nil end
-    local ok, start = pcall(rt._residual_stamp, rt)
-    if not ok or not al_is_finite(start) then return nil end
-    return start
-end
-
-local function al_probe_end(phase, start)
-    if start == nil then return end
-    local rt = kyohud.hud.runtime
-    local p = rt and rt._residual_probe
-    if not p or not p.active or p.done then return end
-    if type(rt._residual_stamp) ~= "function" then return end
-    local meta = AL._probe
-    if not meta or meta.source ~= p then
-        meta = {source = p, samples = 0, phases = {}}
-        AL._probe = meta
-    end
-    if meta.samples >= PROBE_MAX_SAMPLES then return end
-    local ok, now = pcall(rt._residual_stamp, rt)
-    if not ok or not al_is_finite(now) then return end
-    local delta = now - start
-    if not al_is_finite(delta) or delta < 0 then return end
-    local agg = meta.phases[phase]
-    if not agg then
-        agg = {count = 0, sum = 0, max = 0}
-        meta.phases[phase] = agg
-    end
-    agg.count = agg.count + 1
-    agg.sum = agg.sum + delta
-    if delta > agg.max then agg.max = delta end
-    meta.samples = meta.samples + 1
-    if type(rt._residual_record) == "function" and type(p.phases) == "table" and p.phases[phase] then
-        rt:_residual_record(phase, start)
-    end
 end
 
 local function is_finite_nonneg(v)
@@ -792,7 +748,7 @@ local function sync_text_prim(prim, new_text, cached_text)
     return cached_text, changed
 end
 
-local function al_sync_primitives_body(self)
+function AL:_sync_primitives()
     local g = self._layout_cache
     if not g then return end
     al_font_size(self._timer_prim, g.timer_font)
@@ -835,12 +791,6 @@ local function al_sync_primitives_body(self)
     al_style(self._pnr_time_bg, DARK_R,DARK_G,DARK_B,DARK_A,0)
     al_style(self._title_prim, INK_R,INK_G,INK_B,1,1)
     al_style(self._timer_prim, PNR_R,PNR_G,PNR_B,1,1)
-end
-
-function AL:_sync_primitives()
-    local started = al_probe_begin()
-    al_sync_primitives_body(self)
-    if started then al_probe_end("alerts_pnr_sync", started) end
 end
 
 function AL:_update_layout()
@@ -906,7 +856,7 @@ function AL:_verify_render()
     return false
 end
 
-local function al_verify_pnr_body(self)
+function AL:_verify_pnr_render()
     if not self._layout_cache then
         self._render_verified = false
         return false
@@ -1021,13 +971,6 @@ local function al_verify_pnr_body(self)
 
     self._render_verified = true
     return true
-end
-
-function AL:_verify_pnr_render()
-    local started = al_probe_begin()
-    local ok = al_verify_pnr_body(self)
-    if started then al_probe_end("alerts_verify_pnr", started) end
-    return ok
 end
 
 function AL:_verify_decoration(prim, child_name, region, er, eg, eb, ea)
@@ -1799,7 +1742,7 @@ function AL:_sync_casing_ticker_text()
     end
 end
 
-local function al_sync_casing_primitives_body(self)
+function AL:_sync_casing_primitives()
     local g = self._casing_layout_cache
     if not g then return end
     self:_sync_casing_ticker_text()
@@ -1823,13 +1766,7 @@ local function al_sync_casing_primitives_body(self)
     al_style(self._casing_b,CASING_R,CASING_G,CASING_B,1,1)
 end
 
-function AL:_sync_casing_primitives()
-    local started = al_probe_begin()
-    al_sync_casing_primitives_body(self)
-    if started then al_probe_end("alerts_casing_sync", started) end
-end
-
-local function al_update_casing_ticker_body(self, dt)
+function AL:_update_casing_ticker(dt)
     if not self._casing_a or not al_panel_alive(self._casing_a) then return end
     if not self._casing_b or not al_panel_alive(self._casing_b) then return end
     if not self._casing_ticker_panel or not al_panel_alive(self._casing_ticker_panel) then return end
@@ -1849,13 +1786,7 @@ local function al_update_casing_ticker_body(self, dt)
     self._casing_x_b = bx
 end
 
-function AL:_update_casing_ticker(dt)
-    local started = al_probe_begin()
-    al_update_casing_ticker_body(self, dt)
-    if started then al_probe_end("alerts_casing_tick", started) end
-end
-
-local function al_verify_casing_body(self)
+function AL:_verify_casing_render()
     if not self._casing_layout_cache then
         self._casing_render_verified = false
         return false
@@ -2004,13 +1935,6 @@ local function al_verify_casing_body(self)
     end
     self._casing_render_verified = true
     return true
-end
-
-function AL:_verify_casing_render()
-    local started = al_probe_begin()
-    local ok = al_verify_casing_body(self)
-    if started then al_probe_end("alerts_verify_casing", started) end
-    return ok
 end
 
 function AL:_verify_casing_decoration(prim, child_name, region, er, eg, eb, ea, _, expected_color_alpha)
@@ -2429,7 +2353,6 @@ function AL:unmount()
     self._timer_prim = nil
     self._pnr_bg = nil
     self._pnr_time_bg = nil
-    self._probe = nil
     self._parent_panel = nil
     self._mounted = false
     self._layout_cache = nil

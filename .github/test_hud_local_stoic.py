@@ -10,7 +10,6 @@ from test_hud_final_integration import (
     NATIVE_CONSUMABLES_FIXTURE, EVENTS,
 )
 from test_hud_revised_e_composition import SETUP
-from test_hud_player_delayed_trace import PREAMBLE
 
 ROOT = Path(__file__).resolve().parents[1]
 HUD = 'lib/managers/hudmanagerpd2'
@@ -234,7 +233,7 @@ def mounted(before='', native=''):
 
 
 def combat(armored=False, coupled=True, extra=''):
-    return mounted(PREAMBLE + (ARMORED if armored else '') + DRIVER +
+    return mounted((ARMORED if armored else '') + DRIVER +
                    '\ndebt_coupled=' + str(coupled).lower() + '\n' + extra, WRITERS)
 
 
@@ -244,7 +243,6 @@ class LocalDebtTests(unittest.TestCase):
             with self.subTest(armored=armored):
                 lua = combat(armored=armored, extra='base_coupled=true')
                 lua.execute('''
-                    RT._stoic_trace_enabled=false
                     debt(0) -- PlayerDamage:init publishes an explicit zero
                     local chain=RT._delayed_native_chain
                     local reads=0
@@ -374,24 +372,6 @@ class LocalDebtTests(unittest.TestCase):
                     assert(dh:alpha()==1 and not shown(P._root))
                 ''')
 
-    def test_bounded_writer_probe(self):
-        lua = combat()
-        lua.execute('''
-            local open=io.open
-            io.open=function(path)
-                if path==ModPath..'KYO_RESIDUAL_PERF' then return {close=function() end} end
-            end
-            RT:_residual_load(); io.open=open
-            local p=RT._residual_probe
-            debt(12); assert(p and not p.active)
-            p.active=true; debt(18); health(96); RT:update(mgr,1.1,.1)
-            local logs={}; log=function(s) logs[#logs+1]=s end
-            RT:_residual_finish()
-            assert(p.done and table.concat(logs):find('local_debt_write 2 ',1,true),'missing debt phase')
-            assert(table.concat(logs):find('local_base_write 1 ',1,true))
-            debt(19); assert(p.phases.local_debt_write.count==2)
-        ''')
-
     def test_second_hit_and_tick_never_yield_the_loadout(self):
         for coupled in (False, True):
             for armored in (False, True):
@@ -404,14 +384,13 @@ class LocalDebtTests(unittest.TestCase):
                         check_block('96%'); check_debt(12)
                         local gen=RT._delayed_binding.lease_gen
                         debt(18); health(94); RT:update(mgr,1.2,.1)
-                        assert(shown(P._root), KYO_TRACE_TEXT)
+                        assert(shown(P._root))
                         check_block('94%'); check_debt(18)
                         cd.debt=16.38; health(92.38); debt(16.38)
                         check_debt(16.38); check_block('92%')
                         RT:update(mgr,1.201,.001); check_debt(16.38); check_block('92%')
                         RT:update(mgr,1.3,.099); check_debt(16.38); check_block('92%')
                         assert(gen==RT._delayed_binding.lease_gen and #sent==3)
-                        assert(not KYO_TRACE_TEXT:find('FIRSTFAIL',1,true),KYO_TRACE_TEXT)
                     ''')
 
     def test_first_activation_purge_and_exact_restore_before_update(self):

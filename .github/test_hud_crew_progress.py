@@ -2,7 +2,6 @@
 import unittest
 from test_hud_crew_header_buff_lag import ACTORS_PATH, NATIVE_PROGRESS
 from test_hud_crew_online_native import online_runtime
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 
 SLOT = r'''
@@ -339,31 +338,16 @@ class CrewProgressTests(unittest.TestCase):
             assert(other_starts==1 and other:visible() and not C._progress_routes)
         ''')
 
-    def test_probe_separates_early_start_from_stock_and_throttled_handoff(self):
+    def test_early_start_stock_handoff_and_throttled_repair(self):
         vm = progress_runtime(ARRIVAL)
-        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        _rearm_with_sentinel(vm)
         vm.execute('''
             frame(2); frame(7); arrive(); incoming(true); frame(7.1)
             assert(other_starts==0 and C._cards[3]._interaction_fill:visible())
             C._cards[3]._interaction_fill:set_visible(false); frame(7.11)
             assert(other_starts==1 and not C._update_ran_now)
             incoming(false); guest._custom_player_panel=guest._panel; incoming(true)
-            assert(other_starts==2); frame(27.1)
+            assert(other_starts==2)
         ''')
-        report = vm.eval("table.concat(log_texts,'\\n')")
-        for phase in ('arrival', 'native', 'handoff'):
-            self.assertIn('; crew_progress_' + phase + ' 1 ', report)
-
-    def test_probe_includes_active_and_throttled_checks_only(self):
-        vm = progress_runtime()
-        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        vm.execute('progress(true); frame(1.25); progress(false); frame(1.4); assert(clock_reads==0)')
-        _rearm_with_sentinel(vm)
-        vm.execute('frame(2); frame(7); progress(true); frame(7.1); frame(7.11); progress(false); frame(7.2); frame(27.1)')
-        log = vm.eval("table.concat(log_texts,'\\n')")
-        self.assertIn('; crew_progress_check 2 ', log)
-        self.assertIn('; crew_progress_event 2 ', log)
 
     def test_presentation_buffers_reused_but_never_count_as_live_proof(self):
         progress_runtime().execute('''
@@ -389,15 +373,6 @@ class CrewProgressTests(unittest.TestCase):
             assert(C:_verify_render() and not card._down_top:visible() and boxes.down_top_geo.w==0)
             assert(not card._exp.condition_icon_texture and not card._exp.down_top_color)
         ''')
-
-    def test_roster_and_snapshot_probes_distinguish_throttled_updates(self):
-        vm = progress_runtime()
-        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        _rearm_with_sentinel(vm)
-        vm.execute('frame(2); frame(7); frame(7.01); frame(7.1); frame(7.6); frame(27.1)')
-        report = vm.eval("table.concat(log_texts,'\\n')")
-        self.assertIn('; crew_roster 2 ', report)
-        self.assertIn('; crew_snapshot 3 ', report)
 
     def test_crew_readers_forward_args_without_pack_unpack(self):
         progress_runtime().execute('''

@@ -386,40 +386,6 @@ class NativePerkWriteSafetyTests(unittest.TestCase):
         assert(not _P._root:visible())
         """)
 
-    def test_perf_uses_real_bounded_recorder_and_is_silent_outside_capture(self):
-        lua = fixture()
-        lua.execute("""
-        local original_open = io.open
-        io.open = function(path, mode)
-            if path == ModPath .. 'KYO_RESIDUAL_PERF' then
-                return {close=function() end}
-            end
-            return nil
-        end
-        _RT:_residual_load()
-        io.open = original_open
-        local p = _RT._residual_probe
-        assert(p and not p.active)
-        assert(p.phases.perk_native_write and p.phases.perk_native_sync)
-        _mgr:set_info_meter(_PP,{current=.6,total=.8,max=1})
-        assert(p.phases.perk_native_write.count == 0)
-        p.active = true
-        _KY_step_animations(.1)
-        _RT:update(_mgr,1.1,.1)
-        assert(p.phases.perk_native_write.count > 0)
-        assert(p.phases.perk_native_sync.count > 0)
-        _probe_logs = {}
-        log = function(s) _probe_logs[#_probe_logs+1] = s end
-        _RT:_residual_finish()
-        assert(p.done)
-        local report = table.concat(_probe_logs,' ')
-        assert(report:find('perk_native_write',1,true))
-        assert(report:find('perk_native_sync',1,true))
-        local count = p.phases.perk_native_write.count
-        _KY_step_animations(.1)
-        assert(p.phases.perk_native_write.count == count)
-        """)
-
     def test_native_info_meter_dispatch_never_unmasks_leaves_before_runtime_tick(self):
         lua = fixture()
         lua.execute("""

@@ -6,18 +6,6 @@ local function loc(key, args) return managers.localization:text(key, args) end
 local function upper(key) return managers.localization:to_upper_text(key) end
 local function cash(n) return managers.experience:cash_string(n) end
 
-local function reject(view, reason, ...)
-    if view.report then view.report(reason, ...) end
-    return false
-end
-
--- Called only by the armed, protected one-shot trace. Do not log player names,
--- achievement descriptions or track titles; the cell and its dimensions suffice.
-local function text_detail(p, size, w, h)
-    return string.format("cell=%s font=%g measured=%sx%s box=%gx%g", tostring(p:name()), size,
-        tostring(w or "?"), tostring(h or "?"), p:w(), p:h())
-end
-
 local function cell(p, key, x, y, w, h, size, color, align, wrap)
     local text = p:text({name = key, text = "", x = x, y = y, w = w, h = h, font_size = size,
         font = tweak_data.menu.pd2_medium_font, color = color, layer = 2, align = align or "left",
@@ -67,7 +55,7 @@ function V:put(c, value, allow_excerpt)
     local str = value ~= nil and tostring(value) or DASH
     p:set_text(str)
     c.value = value
-    if p:text() ~= str then self.fits = reject(self, "text.readback", text_detail, p, size); return end
+    if p:text() ~= str then self.fits = false; return end
     if str == "" then return end
     local minimum = math.min(size, 13)
     while true do
@@ -78,7 +66,7 @@ function V:put(c, value, allow_excerpt)
         if fits then return w end
         if size == minimum then
             if allow_excerpt and w > 0 and w < math.huge and h > 0 and h < math.huge and fit_description(p, str) then return end
-            self.fits = reject(self, "text.fit", text_detail, p, size, w, h); return
+            self.fits = false; return
         end
         size = math.max(minimum, size - 2)
     end
@@ -159,7 +147,7 @@ local function footer_text(view, c, value)
     value = value:gsub("[\r\n]+", " ")
     if c.value == value then return end
     c.p:set_text(value)
-    if c.p:text() ~= value then view.fits = reject(view, "text.readback", text_detail, c.p, FOOTER_FONT); return end
+    if c.p:text() ~= value then view.fits = false; return end
     c.value, c.measured_at, view.xp.dirty = value, nil, true
 end
 
@@ -180,11 +168,11 @@ local function fit_footer(view)
                     p:set_w(x.width) -- measure uncropped, not inside last tick's cell
                     local _, _, w, h = p:text_rect()
                     if not (w > 0 and w < math.huge and h > 0 and h < math.huge) then
-                        return reject(view, "text.fit", text_detail, p, size, w, h)
+                        return false
                     end
                     c.advance, c.ink_h = math.ceil(w), h
                     if size == 13 and (c.advance > x.width or h > x.text_h + .5) then
-                        return reject(view, "text.fit", text_detail, p, size, w, h)
+                        return false
                     end
                 end
                 c.measured_at = size
@@ -207,14 +195,14 @@ local function fit_footer(view)
             return true
         end
     end
-    return reject(view, "footer.width", "available=%g", x.width)
+    return false
 end
 
 function V:header()
     local job = managers.job
     local level = job:current_level_data()
-    if not level or not level.name_id then return reject(self, "job.level_name") end
-    if not job:current_stage_data() then return reject(self, "job.stage") end
+    if not level or not level.name_id then return false end
+    if not job:current_stage_data() then return false end
     local stars = job:current_difficulty_stars()
     local id = tweak_data.difficulties[stars + 2]
     local difficulty_id, one_down = tweak_data.difficulty_name_ids[id], Global.game_settings.one_down
@@ -255,7 +243,6 @@ function V:header()
         if self.ghost_color ~= color then self.ghost:set_color(color); self.ghost_color = color end
     end
     if self.shadow ~= shadow or changed or self.context_due then
-        local rt, start = self.stamp()
         if self.shadow ~= shadow or changed then
             self:put(self.context, upper(shadow and "ky_tab_pagers" or "ky_tab_converts"))
             if self.pager_icon then self.pager_icon:set_visible(shadow) end
@@ -274,13 +261,11 @@ function V:header()
             local count = player.num_local_minions and player:num_local_minions()
             self:put(self.context_count, count or 0)
         end
-        if start then rt:_residual_record("team_tab_context", start) end
     end
     return self.fits
 end
 
 function V:refresh_loot(defer)
-    local rt, start = self.stamp()
     local loot = managers.loot
     local req, bonus = loot:get_mandatory_bags_data(), loot:get_secured_bonus_bags_amount()
     local bags = req and req.amount and req.amount > 0 and (loot:get_secured_mandatory_bags_amount() .. "/" .. req.amount
@@ -296,7 +281,6 @@ function V:refresh_loot(defer)
     self.bags = bags
     self.pending_payout = defer
     if defer then self:put(self.payout, DASH) else self:read_payout() end
-    if start then rt:_residual_record("team_tab_loot", start) end
     return self.fits
 end
 
@@ -310,7 +294,6 @@ function V:read_payout(reopen)
     local shadow = managers.groupai:state():whisper_mode()
     local previous = self.data.payout
     local getter = money.get_potential_payout_from_current_stage
-    local rt, start = self.stamp()
     local payout
     if reopen and previous and now and now >= previous.time and now - previous.time < 1
         and previous.shadow == shadow and previous.money == money and previous.getter == getter and previous.loot == loot
@@ -318,14 +301,17 @@ function V:read_payout(reopen)
         and previous.bags == self.bags and previous.small == self.small_amount then
         payout = previous.value
         self.recheck_payout = true
-        if start then rt:_residual_record("team_tab_payout_hit", start) end
     else
         self.data.payout, self.recheck_payout = nil, nil
         payout = getter(money)
-        if start then rt:_residual_record("team_tab_payout", start) end
         if now and now >= 0 and now < math.huge and type(payout) == "number" and payout >= 0 and payout < math.huge then
-            self.data.payout = {money=money, shadow=shadow, getter=getter, loot=loot, job=job, contract=contract, stage=stage, id=id,
-                stars=stars, bags=self.bags, small=self.small_amount, value=payout, time=now}
+            -- Reuse the private record only after the getter and validation.
+            local record = self._payout_record or {}
+            self._payout_record = record
+            record.money, record.shadow, record.getter, record.loot = money, shadow, getter, loot
+            record.job, record.contract, record.stage, record.id, record.stars = job, contract, stage, id, stars
+            record.bags, record.small, record.value, record.time = self.bags, self.small_amount, payout, now
+            self.data.payout = record
         end
     end
     if self.payout.value == nil or self.payout_amount ~= payout then
@@ -335,44 +321,52 @@ function V:read_payout(reopen)
 end
 
 -- Incomplete job/profile data can make a native estimate unavailable mid-heist.
-local function xp_number(xp, key, ...)
-    local fn = xp and xp[key]
+local function read_xp(xp, fn, ...)
     if type(fn) ~= "function" then return end
     local ok, n = pcall(fn, xp, ...)
     if ok and type(n) == "number" and n >= 0 and n < math.huge then return math.floor(n) end
 end
 
+local function xp_number(xp, key, ...)
+    return read_xp(xp, xp and xp[key], ...)
+end
+
 function V:experience()
-    local rt, start = self.stamp()
     local xp, x = managers.experience, self.xp
     local level, cap = xp_number(xp, "current_level"), xp_number(xp, "level_cap")
-    -- Reuse a recent projection on rapid reopens. Recheck the cheap mission
-    -- amount every second, and bound staleness for other XP multipliers.
-    local mission = xp_number(xp, "mission_xp")
-    local job, previous = managers.job, self.data.estimate
-    local now = Application:time()
-    local contract = job:current_job_id()
-    local stage, id, stars = job:current_stage(), job:current_level_id(), job:current_difficulty_stars()
-    local shadow = managers.groupai:state():whisper_mode()
+    -- The opening pass paints actual progress only. Do not query mission,
+    -- contract or alarm state for a projection we cannot publish yet.
     local gain
-    if self.pending_payout then
-        gain = nil -- actual level and progress are ready before the projection
-    elseif previous and now and now >= previous.time and now - previous.time < 5
-        and previous.shadow == shadow and previous.bags == self.bags
-        and previous.manager == xp and previous.getter == xp.get_xp_dissected
-        and previous.mission == mission and previous.level == level and previous.job == job
-        and previous.contract == contract and previous.stage == stage and previous.id == id and previous.stars == stars
-        and previous.payout == self.payout_amount and previous.small == self.small_amount then
-        gain = previous.gain
-        if start then rt:_residual_record("team_tab_estimate_hit", start) end
-    else
-        local timer, begin = self.stamp()
-        gain = xp_number(xp, "get_xp_dissected", true, 0, true)
-        if begin then timer:_residual_record("team_tab_estimate", begin) end
-        self.data.estimate = gain and now and now >= 0 and now < math.huge and mission and level and {
-            manager=xp, getter=xp.get_xp_dissected, shadow=shadow, bags=self.bags,
-            time=now, mission=mission, level=level, job=job, contract=contract, stage=stage, id=id, stars=stars,
-            payout=self.payout_amount, small=self.small_amount, gain=gain} or nil
+    if not self.pending_payout then
+        -- Reuse a recent projection on rapid reopens. Recheck the cheap mission
+        -- amount every second, and bound staleness for other XP multipliers.
+        local mission = xp_number(xp, "mission_xp")
+        local job, previous = managers.job, self.data.estimate
+        local now = Application:time()
+        local contract = job:current_job_id()
+        local stage, id, stars = job:current_stage(), job:current_level_id(), job:current_difficulty_stars()
+        local shadow = managers.groupai:state():whisper_mode()
+        local getter = xp.get_xp_dissected
+        if previous and now and now >= previous.time and now - previous.time < 5
+            and previous.shadow == shadow and previous.bags == self.bags
+            and previous.manager == xp and previous.getter == getter
+            and previous.mission == mission and previous.level == level and previous.job == job
+            and previous.contract == contract and previous.stage == stage and previous.id == id and previous.stars == stars
+            and previous.payout == self.payout_amount and previous.small == self.small_amount then
+            gain = previous.gain
+        else
+            self.data.estimate = nil
+            gain = read_xp(xp, getter, true, 0, true)
+            if gain and now and now >= 0 and now < math.huge and mission and level then
+                local record = self._estimate_record or {}
+                self._estimate_record = record
+                record.manager, record.getter, record.shadow, record.bags = xp, getter, shadow, self.bags
+                record.time, record.mission, record.level, record.job = now, mission, level, job
+                record.contract, record.stage, record.id, record.stars = contract, stage, id, stars
+                record.payout, record.small, record.gain = self.payout_amount, self.small_amount, gain
+                self.data.estimate = record
+            end
+        end
     end
     local capped = level and cap and cap > 0 and level >= cap
     local pool = capped and (xp_number(xp, "current_rank") or 0) > 0
@@ -397,15 +391,12 @@ function V:experience()
         footer_text(self, x.estimate, gain and ("+" .. xp:experience_string(gain) .. " XP") or DASH); x.gain = gain
     end
     x.ready = true
-    if start then rt:_residual_record("team_tab_xp", start) end
 end
 
 function V:crew()
-    local rt, start = self.stamp()
-    local src = self.data:rows(self.hud, self.report, self.stamp, self.roster)
-    if start then rt:_residual_record("team_tab_roster", start) end
-    if not src then return reject(self, "roster.unavailable") end
-    if not next(src) then return reject(self, "roster.empty") end
+    local src = self.data:rows(self.hud, self.roster)
+    if not src then return false end
+    if not next(src) then return false end
     local p1 = src[1] and src[1].perk or ""
     local p2 = src[2] and src[2].perk or ""
     local p3 = src[3] and src[3].perk or ""
@@ -439,12 +430,8 @@ function V:crew()
                     r.name.p:set_color(v.color); r.rule:set_color(v.color); r.color = v.color
                 end
             end
-            local wrt, wstart = self.stamp()
             self:render_weapons(r, v, now)
-            if wstart then wrt:_residual_record("team_tab_weapon_render", wstart) end
-            local art, astart = self.stamp()
             self:render_armor(r, v, now)
-            if astart then art:_residual_record("team_tab_armor_render", astart) end
             if r.shown ~= (v ~= nil) then r.p:set_visible(v ~= nil); r.shown = v ~= nil end
             r.painted_bot = bot and (not v.primary_weapon or r.wp.path)
                 and (not v.bot_ability or r.ws.bot) and (not v.bot_boost or r.vest.bot) and bot or nil
@@ -459,9 +446,9 @@ function V:progress(a)
     local max = type(prog.max) == "function" and prog:max() or prog.max
     local percent = max == nil
     max = max or 1
-    if type(max) ~= "number" or max <= 0 then self.fits = reject(self, "achievement.maximum"); return end
+    if type(max) ~= "number" or max <= 0 then self.fits = false; return end
     local v = a.info.awarded and max or prog:get()
-    if type(v) ~= "number" or v ~= v then self.fits = reject(self, "achievement.progress"); return end
+    if type(v) ~= "number" or v ~= v then self.fits = false; return end
     v = math.max(0, math.min(v, max))
     if a.last ~= v or a.max ~= max then
         self:put(a.value, percent and string.format("%d%%", 100*v/max) or string.format("%d / %d", v, max))
@@ -474,7 +461,7 @@ function V:add_track(panel, id)
     local info = managers.achievment:get_info(id)
     local w = panel:w()
     local art = icon(panel, "icon", 6, 8, 36, tweak_data.hud_icons:get_icon_or(v.icon_id, "guis/dlcs/unfinished/textures/placeholder"))
-    if not art then return reject(self, "achievement.icon", "id=%s", id) end
+    if not art then return false end
     if not info.awarded then
         art:set_alpha(.28)
         icon(panel, "locked", 6, 8, 36, "guis/dlcs/trk/textures/pd2/lock")
@@ -495,9 +482,7 @@ function V:add_track(panel, id)
 end
 
 function V:refit_footer()
-    local rt, start = self.stamp()
     self.fits = fit_footer(self)
-    if start then rt:_residual_record("team_tab_footer", start) end
 end
 
 function V:update(t, dt)
@@ -524,9 +509,9 @@ function V:update(t, dt)
         return self.fits, false
     end
     self.elapsed = 0
-    if managers.mutators:are_mutators_active() then return reject(self, "mode.mutators"), true end
-    if managers.crime_spree:is_active() then return reject(self, "mode.crime_spree"), true end
-    if managers.skirmish:is_skirmish() then return reject(self, "mode.skirmish"), true end
+    if managers.mutators:are_mutators_active() then return false, true end
+    if managers.crime_spree:is_active() then return false, true end
+    if managers.skirmish:is_skirmish() then return false, true end
     if not paid and self.xp_elapsed >= 1 then
         if self.recheck_payout then
             self:read_payout()
@@ -553,7 +538,7 @@ local function measure_grid(self, root)
             and previous.w == w and previous.h == h and previous.deck == self.perk_label
             and previous.kill == self.kills_label and previous.special == self.specials_label
             and previous.protection == self.armor_label and previous.latency == self.ping_label then
-        return previous, true
+        return previous
     end
     local valid = sample > 0
     local function tw(str, size)
@@ -580,7 +565,6 @@ end
 -- Keep both weapon lanes, armor and ping distinct. The deck may wrap inside
 -- its existing two-line row without resizing the board during a press.
 function V:compute_columns()
-    local rt, start = self.stamp()
     local g, rw = self.grid, self.row_w
     local first, kills, specials, weapons, armor, ping = g.first, g.kills, g.specials, g.weapons, g.armor, g.ping
     local fixed, perk = g.fixed, g.perk_min
@@ -589,7 +573,7 @@ function V:compute_columns()
     end
     local budget = rw - fixed
     if budget < g.perk_min then
-        self.fits = reject(self, "columns.geometry", "row_w=%g perk_min=%g", rw, g.perk_min)
+        self.fits = false
     end
     perk = math.max(g.perk_min, math.min(perk, budget))
     local gap = math.max(0, rw - fixed - perk) / 6
@@ -604,7 +588,6 @@ function V:compute_columns()
         armor = armor, ping = ping, x_perk = x_perk, x_kills = x_kills,
         x_specials = x_specials, x_weapons = x_weapons, x_armor = x_armor, x_ping = x_ping}
     self._col_rw = rw
-    if start then rt:_residual_record("team_tab_columns", start) end
 end
 
 local BOT_INSET = (WEAPON_LANE_W - WEAPON_LANE_H) / 2
@@ -724,13 +707,12 @@ function V:render_armor(row, v, now)
     row.risk, row.risk_color = risk, color
 end
 
-function V.create(root, hud, data, build, stamp, report)
+function V.create(root, hud, data, build)
     local tracked = managers.achievment:get_tracked_fill()
     if type(tracked) ~= "table" or #tracked > 4 then
-        if report then report("achievements.list", "type=%s count=%s", type(tracked), type(tracked) == "table" and #tracked or "-") end
         return
     end
-    local self = setmetatable({hud = hud, data = data, stamp = stamp, report = report, fits = true, elapsed = 0, slow = 0, xp_elapsed = 1, rows = {}, loot = {},
+    local self = setmetatable({hud = hud, data = data, fits = true, elapsed = 0, slow = 0, xp_elapsed = 1, rows = {}, loot = {},
         realtime = {}, seconds = {}, ink = Color.white, soft = Color(.76,.81,.82), muted = Color(.25,.32,.34),
         accent = kyohud.HUD_ACCENT_COLOR, ai = loc("ky_hud_crew_ai"), cash_label = loc("hud_instant_cash")}, V)
     self.perk_label = upper("ky_tab_perk")
@@ -746,12 +728,10 @@ function V.create(root, hud, data, build, stamp, report)
     self.measure = root:text({name = "measure", text = "", font = tweak_data.menu.pd2_medium_font,
         font_size = SKILLS_SIZE, x = 0, y = 0, w = root:w(), h = 1, wrap = false, word_wrap = false})
     self.measure:set_visible(false)
-    local rt, start = stamp()
-    local grid, reused = measure_grid(self, root)
+    local grid = measure_grid(self, root)
     self.grid = grid
-    if start then rt:_residual_record("team_tab_columns", start, reused and "team_tab_grid_hit" or "team_tab_grid_build") end
     local preferred = 16 + self.grid.fixed + math.max(96, self.grid.perk_min)
-    local b = build(root, #tracked, report, preferred)
+    local b = build(root, #tracked, preferred)
     if not b then return end
     local w = b.header:w()
     local mid, pay = math.floor(w*.27), b.loot:right()+6
@@ -795,7 +775,7 @@ function V.create(root, hud, data, build, stamp, report)
         local lx = (i-1)*cw
         self:put(cell(b.loot,"label"..i,lx,2,cw-4,18,15,self.soft),upper(key))
         if not icon(b.loot,"symbol"..i,lx,symbol_y,symbol_size,tweak_data.hud_icons:get_icon_data(i==1 and "bag_icon" or "equipment_body_bag")) then
-            reject(self, "loot.icon", "slot=%d", i); return
+            return
         end
         self.loot[i] = cell(b.loot,"value"..i,lx+20,20,cw-24,26,21,self.ink)
     end

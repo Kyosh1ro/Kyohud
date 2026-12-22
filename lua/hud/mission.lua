@@ -64,10 +64,6 @@ M._bags_label_fit = M._bags_label_fit
 M._bg_oblique = M._bg_oblique
 M._bg_mesh = M._bg_mesh
 M._bg_mesh_geom = M._bg_mesh_geom
-M._trace_checked = M._trace_checked or false
-M._trace_enabled = M._trace_enabled or false
-M._trace_state = M._trace_state
-M._trace_native_reason = M._trace_native_reason
 
 local REQUIRED_CONTEXT = "lib/managers/hudmanagerpd2"
 local LOOT_CONTEXT = "lib/managers/lootmanager"
@@ -113,38 +109,8 @@ local BAGS_SQUARE_BORDER_ALPHA = 112/255
 local BAGS_SQUARE_FILL_ALPHA = 28/255
 local BACKGROUND_KEYS = {"timer", "title", "bags"}
 
-local TRACE_SENTINEL = "KYO_MISSION_TRACE"
-local TRACE_PREFIX = "[KyoHUD][MissionTrace]"
-local TRACE_LINE_CAP = 24
-local OBJECTIVE_LEAF_SPECS = {
-    {"objective_text", "title"},
-    {"amount_text", "amount"}
-}
-local FRAME_LEAF_SPECS = {
-    {"bg", "bg"},
-    {"left_top", "framecorners"},
-    {"left_bottom", "framecorners"},
-    {"right_top", "framecorners"},
-    {"right_bottom", "framecorners"}
-}
-
-if not M._trace_checked then
-    M._trace_checked = true
-    local open_ok, handle = pcall(function()
-        if type(ModPath) ~= "string" then return nil end
-        return io.open(ModPath .. TRACE_SENTINEL, "r")
-    end)
-    if open_ok and handle ~= nil then
-        M._trace_enabled = true
-        pcall(function()
-            if type(handle) == "table" and type(handle.close) == "function" then
-                handle:close()
-            elseif type(handle) == "userdata" then
-                io.close(handle)
-            end
-        end)
-    end
-end
+local OBJECTIVE_LEAVES = {"objective_text", "amount_text"}
+local FRAME_LEAVES = {"bg", "left_top", "left_bottom", "right_top", "right_bottom"}
 
 local function is_valid_time_value(v)
     if type(v) ~= "number" then return false end
@@ -231,76 +197,6 @@ local function safe_call(obj, method_name, ...)
     local ok_call, result = pcall(method_or_err, obj, ...)
     if not ok_call then return CALL_ERROR, nil end
     return CALL_OK, result
-end
-
-local function trace_scalar(v)
-    if v == nil then return "nil" end
-    local kind = type(v)
-    if kind == "boolean" then return v and "true" or "false" end
-    if kind == "number" then
-        if v ~= v then return "nan" end
-        if v == math.huge then return "inf" end
-        if v == -math.huge then return "-inf" end
-        return string.format("%.17g", v)
-    end
-    return kind
-end
-
-local function trace_read(obj, method_name)
-    local status, value = safe_call(obj, method_name)
-    if status ~= CALL_OK then return nil end
-    return value
-end
-
-local function mission_trace_line(self, reason)
-    local want = self._layout_cache
-    local root = panel_alive(self._root_panel) and self._root_panel or nil
-    local parts = {
-        TRACE_PREFIX,
-        "reason=" .. tostring(reason),
-        "render_failed=" .. trace_scalar(self._render_failed),
-        "native_acquired=" .. trace_scalar(self._native_acquired),
-        "root_visible=" .. trace_scalar(trace_read(root, "visible")),
-        "root_x=" .. trace_scalar(trace_read(root, "x")),
-        "root_y=" .. trace_scalar(trace_read(root, "y")),
-        "root_w=" .. trace_scalar(trace_read(root, "w")),
-        "root_h=" .. trace_scalar(trace_read(root, "h")),
-        "want_x=" .. trace_scalar(want and want.root_x or nil),
-        "want_y=" .. trace_scalar(want and want.root_y or nil),
-        "want_w=" .. trace_scalar(want and want.root_w or nil),
-        "want_h=" .. trace_scalar(want and want.root_h or nil),
-    }
-    return table.concat(parts, " ")
-end
-
-function M:_mission_trace_verdict(ok, reason)
-    local result = ok == true
-    if not self._trace_enabled then return result end
-    local early_state = self._trace_state
-    if early_state and early_state.total >= TRACE_LINE_CAP then return result end
-    pcall(function()
-        local state = self._trace_state
-        if not state then
-            state = { last_reason = nil, total = 0 }
-            self._trace_state = state
-        end
-        local verdict_reason = result and "ok" or tostring(reason)
-        local should_emit = false
-        if result then
-            if state.last_reason ~= nil and state.last_reason ~= "ok" then
-                should_emit = true
-            end
-        elseif state.last_reason ~= verdict_reason then
-            should_emit = true
-        end
-        state.last_reason = verdict_reason
-        if not should_emit or state.total >= TRACE_LINE_CAP then return end
-        state.total = state.total + 1
-        local format_ok, line = pcall(mission_trace_line, self, verdict_reason)
-        if not format_ok or type(line) ~= "string" then return end
-        pcall(log, line)
-    end)
-    return result
 end
 
 local function get_title_fallback()
@@ -972,33 +868,11 @@ function M:_verify_labels(check_timer)
     return true
 end
 
-local function trace_native_reject(self, diag, failure, role, stage, depth)
-    if not diag then return end
-    local reason = "native:" .. tostring(failure or "reject")
-    if role then reason = reason .. ":" .. role end
-    if stage then reason = reason .. ":" .. stage end
-    if depth ~= nil then reason = reason .. "@" .. tostring(depth) end
-    self._trace_native_reason = reason
-end
-
-local function reject_native(self, diag, failure, role, stage, depth)
-    trace_native_reject(self, diag, failure, role, stage, depth)
-    return true
-end
-
-local function reject_bounds(self, diag)
-    if not diag then return true end
-    return reject_native(self, diag, diag.failure or "bounds", diag.role,
-        diag.stage, diag.depth)
-end
-
 -- Native objective observations are read-only and bounded to known leaves.
 -- During a release handshake, observe the values about to be restored, not
 -- merely the still-masked values. This prevents a one-frame overlap.
-local function objective_node_state(node, restoring, owner, entries, diag, common)
-    if diag then diag.stage = "visible" end
+local function objective_node_state(node, restoring, owner, entries, common)
     local visible = node:visible()
-    if diag then diag.stage = "alpha" end
     local alpha = node:alpha()
     if restoring and owner and entries then
         for _, entry in ipairs(entries) do
@@ -1008,15 +882,10 @@ local function objective_node_state(node, restoring, owner, entries, diag, commo
             end
         end
     end
-    if diag then diag.stage = "x" end
     local x = node:x()
-    if diag then diag.stage = "y" end
     local y = node:y()
-    if diag then diag.stage = "w" end
     local w = node:w()
-    if diag then diag.stage = "h" end
     local h = node:h()
-    if diag then diag.stage = "parent" end
     local parent = nil
     if node ~= common then
         parent = node:parent()
@@ -1024,78 +893,31 @@ local function objective_node_state(node, restoring, owner, entries, diag, commo
     return visible, alpha, x, y, w, h, parent
 end
 
-local function objective_bounds(node, restoring, owner, entries, diag, common)
+local function objective_bounds(node, restoring, owner, entries, common)
     local x, y, w, h = 0, 0, nil, nil
     local shown = true
     for depth = 1, 16 do
-        if not panel_alive(node) then
-            if diag then diag.failure = "missing"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
+        if not panel_alive(node) then return nil end
         local ok, visible, alpha, nx, ny, nw, nh, parent =
-            pcall(objective_node_state, node, restoring, owner, entries, diag, common)
-        if not ok then
-            if diag then diag.failure = "read_error"; diag.depth = depth end
-            return nil
-        end
-        if type(visible) ~= "boolean" then
-            if diag then diag.failure = "visible_type"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if not is_finite_num(alpha) then
-            if diag then diag.failure = "alpha_invalid"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if not is_finite_num(nx) then
-            if diag then diag.failure = "x_invalid"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if not is_finite_num(ny) then
-            if diag then diag.failure = "y_invalid"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if not is_finite_num(nw) then
-            if diag then diag.failure = "w_invalid"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if not is_finite_num(nh) then
-            if diag then diag.failure = "h_invalid"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if nw < 0 or nh < 0 then
-            if diag then diag.failure = "negative_size"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
+            pcall(objective_node_state, node, restoring, owner, entries, common)
+        if not ok then return nil end
+        if type(visible) ~= "boolean" then return nil end
+        if not is_finite_num(alpha) then return nil end
+        if not is_finite_num(nx) then return nil end
+        if not is_finite_num(ny) then return nil end
+        if not is_finite_num(nw) then return nil end
+        if not is_finite_num(nh) then return nil end
+        if nw < 0 or nh < 0 then return nil end
         if not visible or alpha <= 0 or nw == 0 or nh == 0 then shown = false end
         x, y = x + nx, y + ny
-        if not is_finite_num(x) then
-            if diag then diag.failure = "coordinate_overflow_x"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
-        if not is_finite_num(y) then
-            if diag then diag.failure = "coordinate_overflow_y"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
+        if not is_finite_num(x) then return nil end
+        if not is_finite_num(y) then return nil end
         if depth == 1 then w, h = nw, nh end
         if node == common then return x, y, w, h, node, shown end
-        if parent == nil then
-            if diag then diag.failure = "root_mismatch"; diag.stage = nil; diag.depth = depth end
-            return nil
-        end
+        if parent == nil then return nil end
         node = parent
     end
-    if diag then diag.failure = "depth_limit"; diag.stage = nil; diag.depth = 16 end
     return nil
-end
-
-local function observed_bounds(node, restoring, owner, entries, diag, role, common)
-    if diag then
-        diag.role = role
-        diag.stage = nil
-        diag.depth = nil
-        diag.failure = nil
-    end
-    return objective_bounds(node, restoring, owner, entries, diag, common)
 end
 
 local function objective_source(manager)
@@ -1107,75 +929,50 @@ end
 
 function M:_native_objectives_conflict(restoring)
     if kyohud.settings.enable_objectives ~= true then return false end
-    local diag = nil
-    local trace_state = self._trace_state
-    if self._trace_enabled and not (trace_state and trace_state.total >= TRACE_LINE_CAP) then
-        diag = { role = nil, stage = nil, depth = nil, failure = nil }
-        self._trace_native_reason = nil
-    end
     local ok, source, hud_panel, box, common = pcall(objective_source, self._manager)
-    if not ok then return reject_native(self, diag, "source_read_error") end
+    if not ok then return true end
     if not source then return false end
-    if not common or not panel_alive(common) then
-        return reject_native(self, diag, "root_mismatch")
-    end
+    if not common or not panel_alive(common) then return true end
     local owner = kyohud.hud.objectives
     local nv = kyohud.hud.native_visibility
     local entries = nv and nv._entries
-    local _, _, _, _, _, hud_shown = observed_bounds(hud_panel, restoring, owner, entries, diag, "hud", common)
+    local _, _, _, _, _, hud_shown = objective_bounds(hud_panel, restoring, owner, entries, common)
     if hud_shown == false then return false end
-    if hud_shown == nil then return reject_bounds(self, diag) end
+    if hud_shown == nil then return true end
     local status, panel = safe_call(hud_panel, "child", "objectives_panel")
-    if status ~= CALL_OK or not panel then
-        return reject_native(self, diag,
-            status == CALL_ERROR and "leaf_read_error" or "leaf_missing", "panel")
-    end
-    local _, _, _, _, _, panel_shown = observed_bounds(panel, restoring, owner, entries, diag, "panel", common)
+    if status ~= CALL_OK or not panel then return true end
+    local _, _, _, _, _, panel_shown = objective_bounds(panel, restoring, owner, entries, common)
     if panel_shown == false then return false end
-    if panel_shown == nil then return reject_bounds(self, diag) end
-    local mx, my, mw, mh = observed_bounds(self._root_panel, nil, nil, nil, diag, "missionroot", common)
-    if mx == nil then return reject_bounds(self, diag) end
-    for _, spec in ipairs(OBJECTIVE_LEAF_SPECS) do
-        local name, role = spec[1], spec[2]
+    if panel_shown == nil then return true end
+    local mx, my, mw, mh = objective_bounds(self._root_panel, nil, nil, nil, common)
+    if mx == nil then return true end
+    for _, name in ipairs(OBJECTIVE_LEAVES) do
         local leaf_status, leaf = safe_call(panel, "child", name)
-        if leaf_status ~= CALL_OK or not leaf then
-            return reject_native(self, diag,
-                leaf_status == CALL_ERROR and "leaf_read_error" or "leaf_missing", role)
-        end
-        local x, y, w, h, root, shown = observed_bounds(leaf, restoring, owner, entries, diag, role, common)
-        if shown == nil then return reject_bounds(self, diag) end
+        if leaf_status ~= CALL_OK or not leaf then return true end
+        local x, y, w, h, root, shown = objective_bounds(leaf, restoring, owner, entries, common)
+        if shown == nil then return true end
         if shown then
             local text_status, text = safe_call(leaf, "text")
-            if text_status ~= CALL_OK or type(text) ~= "string" then
-                return reject_native(self, diag,
-                    text_status == CALL_ERROR and "text_read_error" or "text_type", role)
-            end
+            if text_status ~= CALL_OK or type(text) ~= "string" then return true end
             if text ~= "" then
-                if root ~= common then return reject_native(self, diag, "root_mismatch", role) end
-                if x < mx + mw and mx < x + w and y < my + mh and my < y + h then
-                    return reject_native(self, diag, "overlap", role)
-                end
+                if root ~= common then return true end
+                if x < mx + mw and mx < x + w and y < my + mh and my < y + h then return true end
             end
         end
     end
     -- An opening/closing frame can remain after its text has disappeared.
-    if not box then return reject_native(self, diag, "frame_box_missing", "frame") end
-    local x, y, w, h, root, shown = observed_bounds(box, restoring, owner, entries, diag, "frame", common)
-    if shown == nil then return reject_bounds(self, diag) end
+    if not box then return true end
+    local x, y, w, h, root, shown = objective_bounds(box, restoring, owner, entries, common)
+    if shown == nil then return true end
     if shown then
-        for _, spec in ipairs(FRAME_LEAF_SPECS) do
-            local name, role = spec[1], spec[2]
+        for _, name in ipairs(FRAME_LEAVES) do
             local leaf_status, leaf = safe_call(box, "child", name)
-            if leaf_status ~= CALL_OK or not leaf then
-                return reject_native(self, diag,
-                    leaf_status == CALL_ERROR and "leaf_read_error" or "leaf_missing", role)
-            end
-            local _, _, _, _, _, leaf_shown = observed_bounds(leaf, restoring, owner, entries, diag, role, common)
-            if leaf_shown == nil then return reject_bounds(self, diag) end
+            if leaf_status ~= CALL_OK or not leaf then return true end
+            local _, _, _, _, _, leaf_shown = objective_bounds(leaf, restoring, owner, entries, common)
+            if leaf_shown == nil then return true end
             if leaf_shown and (root ~= common
                 or (x < mx + mw and mx < x + w and y < my + mh and my < y + h)) then
-                return reject_native(self, diag,
-                    root ~= common and "root_mismatch" or "overlap", role)
+                return true
             end
         end
     end
@@ -1185,83 +982,81 @@ end
 function M:_verify_render(restoring_objectives)
     if not self._layout_cache then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "layout_missing")
+        return false
     end
     if not self:_verify_backgrounds() then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "backgrounds")
+        return false
     end
     local check_timer = self._timer_known and self:_is_timer_enabled() or false
     if not self:_verify_labels(check_timer) then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "labels")
+        return false
     end
     local root_geom = self._layout_cache
     if not panel_alive(self._root_panel) then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "root_missing")
+        return false
     end
     local visible_status, root_visible = safe_call(self._root_panel, "visible")
     if visible_status ~= CALL_OK or root_visible ~= true then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "root_visible")
+        return false
     end
     if not panel_alive(self._root_panel) or not actual_shape_matches(self._root_panel, {
         x=root_geom.root_x, y=root_geom.root_y, w=root_geom.root_w, h=root_geom.root_h
     }) then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "root_shape")
+        return false
     end
     if not check_timer then
         if self:_native_objectives_conflict(restoring_objectives) then
             self._render_verified = false
-            return self:_mission_trace_verdict(false,
-                self._trace_native_reason or "native_conflict")
+            return false
         end
         self._render_verified = true
-        return self:_mission_trace_verdict(true, "ok")
+        return true
     end
     if not self._timer_prim or not panel_alive(self._timer_prim) then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_missing")
+        return false
     end
     local geom = self._layout_cache
     if geom.timer.w <= 0 or geom.timer.h <= 0 or geom.timer_font_size <= 0 then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_geometry")
+        return false
     end
     -- The active timer shape was already read by _verify_labels above.
     local ok_text, text = pcall(read_text, self._timer_prim)
     if not ok_text or type(text) ~= "string" then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_text_read")
+        return false
     end
     local expected = self._timer_text or ""
     if text ~= expected then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_text")
+        return false
     end
     local ok_vis, vis = pcall(read_visible, self._timer_prim)
     if not ok_vis or vis ~= true then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_visible")
+        return false
     end
     local ok_fs, fs = pcall(read_font_size, self._timer_prim)
     if not ok_fs or type(fs) ~= "number" or fs <= 0 then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_font_size")
+        return false
     end
     if math.abs(fs - geom.timer_font_size) > 0.5 then
         self._render_verified = false
-        return self:_mission_trace_verdict(false, "timer_font_size")
+        return false
     end
     if self:_native_objectives_conflict(restoring_objectives) then
         self._render_verified = false
-        return self:_mission_trace_verdict(false,
-            self._trace_native_reason or "native_conflict")
+        return false
     end
     self._render_verified = true
-    return self:_mission_trace_verdict(true, "ok")
+    return true
 end
 
 function M:_handle_render_failure()
@@ -2562,24 +2357,7 @@ if RequiredScript == REQUIRED_CONTEXT then
         end
     end
 
-    local function wrapped_feed(self, time)
-        local rt = kyohud.hud.runtime
-        if not rt or type(rt._residual_stamp) ~= "function"
-            or type(rt._residual_record) ~= "function" then
-            cb_feed(self, time)
-            return
-        end
-        local probe = rt._residual_probe
-        if not probe or probe.done or not probe.active then
-            cb_feed(self, time)
-            return
-        end
-        local start = rt:_residual_stamp()
-        cb_feed(self, time)
-        rt:_residual_record("mission_feed", start)
-    end
-
-    safe_hook(HUDManager, "feed_heist_time", "KyohHUD_Mission_FeedHeistTime", wrapped_feed)
+    safe_hook(HUDManager, "feed_heist_time", "KyohHUD_Mission_FeedHeistTime", cb_feed)
     safe_hook(HUDManager, "modify_heist_time", "KyohHUD_Mission_ModifyHeistTime", cb_modify)
     safe_hook(HUDManager, "loot_value_updated", "KyohHUD_Mission_LootValueUpdated", cb_loot_value)
     safe_hook(HUDManager, "_create_heist_timer", "KyohHUD_Mission_CreateHeistTimer", cb_create_timer)
@@ -2625,60 +2403,3 @@ if RequiredScript == GPC_CONTEXT then
     safe_hook(GamePlayCentralManager, "load", "KyohUD_Mission_GPCLoad", cb_gpc_load)
     safe_hook(GamePlayCentralManager, "sync_heist_time", "KyohUD_Mission_GPCSync", cb_gpc_sync)
 end
-
-local function install_residual_phase_wrappers()
-    local wrappers = M._residual_phase_wrappers
-    if type(wrappers) ~= "table" then
-        wrappers = {}
-        M._residual_phase_wrappers = wrappers
-    end
-    local function install(name, phase, returns_value)
-        local current = M[name]
-        if type(current) ~= "function" then return end
-        if current == wrappers[name] then return end
-        local original = current
-        local wrapper
-        if returns_value then
-            wrapper = function(self, ...)
-                local rt = kyohud.hud.runtime
-                if not rt or type(rt._residual_stamp) ~= "function"
-                    or type(rt._residual_record) ~= "function" then
-                    return original(self, ...)
-                end
-                local probe = rt._residual_probe
-                if not probe or probe.done or not probe.active then
-                    return original(self, ...)
-                end
-                local start = rt:_residual_stamp()
-                local result = original(self, ...)
-                rt:_residual_record(phase, start)
-                return result
-            end
-        else
-            wrapper = function(self, ...)
-                local rt = kyohud.hud.runtime
-                if not rt or type(rt._residual_stamp) ~= "function"
-                    or type(rt._residual_record) ~= "function" then
-                    original(self, ...)
-                    return
-                end
-                local probe = rt._residual_probe
-                if not probe or probe.done or not probe.active then
-                    original(self, ...)
-                    return
-                end
-                local start = rt:_residual_stamp()
-                original(self, ...)
-                rt:_residual_record(phase, start)
-            end
-        end
-        wrappers[name] = wrapper
-        M[name] = wrapper
-    end
-    install("_sync_primitives", "mission_sync", false)
-    install("_sync_title_prim", "mission_title_sync", false)
-    install("_update_layout", "mission_layout", true)
-    install("_verify_render", "mission_verify", true)
-    install("_verify_labels", "mission_labels_verify", true)
-end
-install_residual_phase_wrappers()

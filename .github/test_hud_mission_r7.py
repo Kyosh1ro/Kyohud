@@ -15,10 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_hud_mission import _lua
 from test_hud_mission_phase_probe import INSTALL_DISPATCH, MOUNT_CERTIFY
-from test_hud_residual_probe import (
-    INSTALL_CLOCK_AND_LOG_COUNTERS,
-    _rearm_with_sentinel,
-)
 
 R7_FIXTURE = r'''
 _G._r7 = _G._r7 or {
@@ -1073,58 +1069,6 @@ class MissionR7PolygonBackgroundTests(unittest.TestCase):
         self.assertEqual(g.kind, "rect")
         self.assertIs(g.old_dead, True)
         self.assertIs(g.leaked, False)
-
-
-class MissionR7ProbeTests(unittest.TestCase):
-    def test_opt_in_mission_probe_counts_r7_sync_and_verify(self):
-        lua, ok = _r7_lua(icon=True, polygon=True)
-        self.assertTrue(ok)
-        lua.execute("managers.player = { player_unit = function() return { _alive = true } end }")
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        _rearm_with_sentinel(lua)
-        lua.execute(r'''
-            local RT = kyohud.hud.runtime
-            RT:_residual_tick(2)
-            RT:_residual_tick(7.1)
-            _probe = { active = RT._residual_probe.active == true }
-            _G._r7_reset()
-            _G._dispatch_feed(125)
-            _G._dispatch_feed(125)
-            _G._dispatch_feed(125)
-        ''')
-        lua.execute(r'''
-            local RT = kyohud.hud.runtime
-            local p = RT._residual_probe
-            local function count(name)
-                local ph = p and p.phases and p.phases[name]
-                return ph and ph.count or -1
-            end
-            _probe.mission_sync = count("mission_sync")
-            _probe.mission_verify = count("mission_verify")
-            _probe.mission_labels_verify = count("mission_labels_verify")
-            _probe.mission_title_sync = count("mission_title_sync")
-            _probe.clear_calls = _G._r7.clear_calls
-            _probe.add_calls = _G._r7.add_calls
-            _probe.set_image_calls = _G._r7.set_image_calls
-            _probe.polygon_calls = _G._r7.polygon_calls
-            _probe.rect_calls = _G._r7.rect_calls
-            local M = kyohud.hud.mission
-            _probe.same_icon = M._bags_icon_prim ~= nil
-            _probe.same_bg = M._backgrounds.timer ~= nil
-                and M._backgrounds.title ~= nil and M._backgrounds.bags ~= nil
-            _probe.verified = M:_verify_render()
-        ''')
-        g = lua.globals()._probe
-        self.assertIs(g.active, True)
-        self.assertEqual(int(g.mission_sync), 3)
-        self.assertEqual(int(g.mission_verify), 3)
-        self.assertEqual(int(g.mission_labels_verify), 3)
-        self.assertEqual(int(g.mission_title_sync), 3)
-        for key in ("clear_calls", "add_calls", "set_image_calls", "polygon_calls", "rect_calls"):
-            self.assertEqual(int(getattr(g, key)), 0)
-        self.assertIs(g.same_icon, True)
-        self.assertIs(g.same_bg, True)
-        self.assertIs(g.verified, True)
 
 
 if __name__ == "__main__":

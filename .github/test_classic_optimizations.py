@@ -197,13 +197,13 @@ class SharedReadsTests(unittest.TestCase):
 
     def test_popup_surface_is_verified_once_per_draw(self):
         notifications().execute(r"""
-            announcements();feed();local a=popup(383);a._box._panel.shown=true
+            announcements();feed();local a=popup(425);a._box._panel.shown=true
             local reads=0;function a._panel:alpha() reads=reads+1;return self.opacity end
-            tick(100.25);local c=assert(label('Card'));close(top(c)-561.4775,495-470.4375)
+            tick(100.25);local c=assert(label('Card'));close(top(c),537)
             assert(reads==1,'duplicate popup walk: '..reads)
-            a._panel.opacity=0;settle(100.35);close(top(c),561.4775)
+            a._panel.opacity=0;settle(100.35);close(top(c),525.9375)
             a._panel.opacity=1;a._box._panel.owner=element(0,0,400,120,full.root)
-            a._box._panel.owner.shown=false;settle(100.75);close(top(c),561.4775)
+            a._box._panel.owner.shown=false;settle(100.75);close(top(c),525.9375)
         """)
 
     def test_non_text_leaf_uses_native_size_when_available(self):

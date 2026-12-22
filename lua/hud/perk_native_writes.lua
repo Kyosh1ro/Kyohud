@@ -73,7 +73,6 @@ local function panel_proxy(entry, panel)
                             if not setters[method] then return fn(leaf, ...) end
                             local rt = runtime()
                             local token
-                            local stamp = rt and rt:_residual_stamp()
                             if rt then
                                 token = rt:_perk_native_before(entry, panel, leaf, kind)
                             end
@@ -89,7 +88,6 @@ local function panel_proxy(entry, panel)
                             if token and rt then
                                 rt:_perk_native_after(token, result[1])
                             end
-                            if stamp then rt:_residual_record("perk_native_write", stamp) end
                             if not result[1] then error(result[2], 0) end
                             return unpack(result, 2, result.n)
                         end
@@ -312,7 +310,7 @@ local function invalidate(rt, rec)
         binding.certified = false
     end
 end
-local function check_ready(rt, rec)
+local function ready(rt, rec)
     if rec.blocked then return false end
     local first, second, a1, a2, now = inspect_leaves(rec.radial, rec.kind, rec.pending ~= nil)
     if not first then invalidate(rt, rec); return false end
@@ -334,14 +332,6 @@ local function check_ready(rt, rec)
     end
     return true
 end
-local function ready(rt, rec)
-    local probe = rt._residual_probe
-    if not probe or not probe.peak or not probe.active or probe.done then return check_ready(rt, rec) end
-    local stamp = rt:_residual_stamp()
-    local ok = check_ready(rt, rec)
-    if stamp then rt:_residual_record("perk_ready", stamp) end
-    return ok
-end
 local function binding_for(rt, kind)
     if kind == "maniac" then return rt._maniac_binding end
     if kind == "absorption" then return rt._absorption_binding end
@@ -353,6 +343,9 @@ local function same_leaves(list, leaves)
         if list[i] ~= leaves[i] then return false end
     end
     return true
+end
+local function read_absorb_amount(entry)
+    return entry._absorb_active_amount
 end
 local function source_fresh(rt, rec)
     local P = H.player
@@ -390,9 +383,7 @@ local function source_fresh(rt, rec)
         local ab = effects.absorption
         if type(ab) ~= "table" or ab.known ~= true then return false end
         if not finite(ab.amount) or ab.amount < 0 then return false end
-        local amount_ok, amount = pcall(function()
-            return rec.entry._absorb_active_amount
-        end)
+        local amount_ok, amount = pcall(read_absorb_amount, rec.entry)
         if not amount_ok then return false end
         if not finite(amount) or amount < 0 then return false end
         if math.abs(amount - ab.amount) > 0.00001 then return false end
@@ -421,13 +412,6 @@ local function clear_binding(rt, rec)
     if binding then
         binding.leased = false
         binding.certified = false
-    end
-end
-local function record_txn(rt, rec)
-    local stamp = rec._txn_stamp
-    if stamp then
-        rec._txn_stamp = nil
-        rt:_residual_record("perk_native_txn", stamp)
     end
 end
 -- One validated release at the outer boundary, nested setters write directly.
@@ -459,7 +443,6 @@ local function enter_txn(rt, rec, leaf)
     rec.stable = stable_source(rt, rec)
     clear_binding(rt, rec)
     rec.txn = 1
-    rec._txn_stamp = rt:_residual_stamp()
     if rec.kind == "dodge" then
         rec._dodge_outcome = nil
         rec._dodge_ratio = nil
@@ -472,10 +455,9 @@ end
 -- Immediate certified re-acquisition before control returns to the renderer.
 local function exit_txn(rt, rec, succeeded)
     if type(rec) ~= "table" then return end
-    if not rec.txn then record_txn(rt, rec); return end
+    if not rec.txn then return end
     if not succeeded or rec.generation ~= rt._generation then
         invalidate(rt, rec)
-        record_txn(rt, rec)
         return
     end
     rec.txn = rec.txn - 1
@@ -502,12 +484,10 @@ local function exit_txn(rt, rec, succeeded)
             rec.pending = nil
             rec.stable = nil
             rec._dodge_ratio = nil
-            record_txn(rt, rec)
             return
         end
         if outcome ~= "ok" then
             invalidate(rt, rec)
-            record_txn(rt, rec)
             return
         end
     end
@@ -526,54 +506,46 @@ local function exit_txn(rt, rec, succeeded)
             clear_maniac_publication(rt)
             rec.pending = nil
             rec.stable = nil
-            record_txn(rt, rec)
             return
         end
     end
-    local now = snapshot(rec.radial, rec.kind)
-    if not now then
+    -- The post-write check publishes identities and pulse alphas only.
+    -- inspect_leaves still validates every live colour and visibility.
+    local first, second, alpha1, alpha2 = inspect_leaves(rec.radial, rec.kind)
+    if not first then
         invalidate(rt, rec)
-        record_txn(rt, rec)
         return
     end
     if rec.kind == "absorption" and not source_fresh(rt, rec) then
         clear_binding(rt, rec)
         rec.pending = nil
         rec.stable = nil
-        record_txn(rt, rec)
         return
     end
-    local targets = {}
-    for i = 1, #now do targets[i] = now[i].leaf end
+    local targets = {first, second}
     local P = H.player
     if rec.kind == "absorption" then
         local gauge = P and P._gauge
-        local stamp = rt:_residual_stamp()
         local applied_ok, applied = false, false
         if gauge and type(gauge.apply_absorption_pulse) == "function" then
             applied_ok, applied = pcall(gauge.apply_absorption_pulse, gauge,
-                now[1].alpha, now[2].alpha)
+                alpha1, alpha2)
         end
-        if stamp then rt:_residual_record("perk_owned_apply", stamp) end
         if not applied_ok or applied ~= true then
             clear_binding(rt, rec)
             rec.pending = nil
             rec.stable = nil
-            record_txn(rt, rec)
             return
         end
     end
     local verify_ok, verify_value = false, nil
     if P and type(P.verify_perk) == "function" then
-        local stamp = rt:_residual_stamp()
         verify_ok, verify_value = pcall(P.verify_perk, P, rec.kind)
-        if stamp then rt:_residual_record("perk_owned_verify", stamp) end
     end
     if not verify_ok or verify_value ~= true then
         clear_binding(rt, rec)
         rec.pending = nil
         rec.stable = nil
-        record_txn(rt, rec)
         return
     end
     if rec.kind ~= "dodge" and not source_fresh(rt, rec) then
@@ -588,7 +560,6 @@ local function exit_txn(rt, rec, succeeded)
         end
         rec.pending = nil
         rec.stable = nil
-        record_txn(rt, rec)
         return
     end
     rt:_h5_acquire_group(GROUPS[rec.kind], targets, {
@@ -597,7 +568,6 @@ local function exit_txn(rt, rec, succeeded)
     local state = rt._h5_groups and rt._h5_groups[GROUPS[rec.kind]]
     if not state or state._release_pending then
         invalidate(rt, rec)
-        record_txn(rt, rec)
         return
     end
     local stable = rec.stable
@@ -630,7 +600,6 @@ local function exit_txn(rt, rec, succeeded)
     rec.pending = nil
     rec.stable = nil
     if rec.kind == "dodge" then rec._dodge_ratio = nil end
-    record_txn(rt, rec)
 end
 local function owned_verified(kind)
     local rt = runtime()
@@ -653,6 +622,7 @@ local function clear_sync_receipt(rt)
     scratch.generation = nil
     scratch.property = nil
     scratch.entries = nil
+    scratch.trim_epoch = nil
     scratch.count = nil
 end
 -- Prove that ready()'s strict nv:acquire just validated and holds this exact
@@ -711,6 +681,7 @@ local function publish_sync_receipt(rt, group_key, state, property)
     scratch.generation = state.generation
     scratch.property = property
     scratch.entries = nv._entries
+    scratch.trim_epoch = nv._trim_epoch
     scratch.count = #nv._entries
     rt._perk_sync_receipt = scratch
     return true
@@ -1177,7 +1148,15 @@ function S:attach(rt)
         end
         local shield, health = inspect_leaves(radial, "absorption")
         if not shield then self:_release_local_absorption(); return end
-        local targets = {shield, health}
+        -- Reuse identities only, never certification. A foreign acquisition
+        -- may retain arguments, so it always receives its own array.
+        local old = self._absorption_binding
+        local reuse = self._h5_acquire_group == self._builtin_h5_acquire_group
+            and old and old.manager == mgr and old.entry == entry and old.radial == radial
+            and old.entry_panel == entry._panel and old.root_gen == self._generation
+            and old.leased == true and old.certified == true and type(old.leaves) == "table"
+            and #old.leaves == 2 and rawequal(old.leaves[1], shield) and rawequal(old.leaves[2], health)
+        local targets = reuse and old.leaves or {shield, health}
         local held = self._h5_groups and self._h5_groups[key]
         if held and not held._release_pending then
             local publish_ok, published = pcall(publish_sync_receipt, self, key, held, "alpha")
@@ -1194,6 +1173,8 @@ function S:attach(rt)
         local state = self._h5_groups and self._h5_groups[key]
         if state and not state._release_pending then
             rec.pending = nil
+            if reuse and self._absorption_binding == old and old.leased and old.certified
+                and old.leaves == targets and targets[1] == shield and targets[2] == health then return end
             self._absorption_binding = {manager = mgr, entry = entry,
                 entry_panel = entry._panel, radial = radial, leaves = targets,
                 root_gen = self._generation, leased = true, certified = true}
@@ -1204,7 +1185,6 @@ function S:attach(rt)
     local sync = rt._sync_local_maniac
     function rt:_sync_local_maniac(...)
         if managed_maniac_enabled(self) then install_info_manager(self) end
-        local stamp = self:_residual_stamp()
         local mgr = self._manager
         local entry = mgr and mgr._teammate_panels and mgr._teammate_panels[HUDManager.PLAYER_PANEL]
         local player = entry and read(entry._panel, "child", "player")
@@ -1233,7 +1213,6 @@ function S:attach(rt)
             end
         end
         self:_sync_local_absorption()
-        if stamp then self:_residual_record("perk_native_sync", stamp) end
     end
     rt._perk_native_maniac_wrapper = rt._sync_local_maniac
     local dodge_sync = rt._sync_local_dodge
@@ -1247,7 +1226,6 @@ function S:attach(rt)
                 self:_release_local_dodge()
                 return
             end
-            local stamp = self:_residual_stamp()
             local fresh = managed and fresh_dodge_source() or nil
             -- Once a real managed publication proved the authoritative channel,
             -- an ordinary sync with a missing/invalid source must keep failing
@@ -1255,11 +1233,9 @@ function S:attach(rt)
             -- Only an exact current entry/radial/root record consults the marker.
             if managed and fresh == nil and dodge_source_policy(self) then
                 self:_release_local_dodge()
-                if stamp then self:_residual_record("perk_native_sync", stamp) end
                 return
             end
             local result = dodge_sync(self, fresh)
-            if stamp then self:_residual_record("perk_native_sync", stamp) end
             return result
         end
         rt._perk_native_dodge_wrapper = rt._sync_local_dodge
@@ -1374,7 +1350,7 @@ local function crew_color_leaf_current(source, panel, branch, name, leaf)
     return ok and matches == true
 end
 
-local function crew_finish_color(source, panel, branch, name, leaf, state, root, nv, record, stamp, ok, ...)
+local function crew_finish_color(source, panel, branch, name, leaf, state, root, nv, record, ok, ...)
     local rt = source.rt
     local current = rt._h5_groups and rt._h5_groups[source.key]
     if ok and select(1, ...) ~= false and current == state and H.native_visibility == nv then
@@ -1392,14 +1368,11 @@ local function crew_finish_color(source, panel, branch, name, leaf, state, root,
             rt:_h5_release_group(source.key)
         end
     end
-    if stamp then rt:_residual_record(source.clock and "crew_clock_flash" or "crew_native_color", stamp) end
     if not ok then error((...), 0) end
     return ...
 end
 
 local function crew_call_color_writer(source, panel, branch, name, leaf, fn, receiver, ...)
-    local rt = source.rt
-    local stamp = rt:_residual_stamp()
     local state, root = crew_color_group(source)
     local nv = H.native_visibility
     if state and nv and type(nv._begin_native_color) == "function"
@@ -1407,7 +1380,7 @@ local function crew_call_color_writer(source, panel, branch, name, leaf, fn, rec
         and crew_color_leaf_current(source, panel, branch, name, leaf) then
         local record = nv:_begin_native_color(state.owner, state.generation, leaf)
         if record then
-            return crew_finish_color(source, panel, branch, name, leaf, state, root, nv, record, stamp,
+            return crew_finish_color(source, panel, branch, name, leaf, state, root, nv, record,
                 pcall(fn, receiver, ...))
         end
     end
@@ -1416,29 +1389,41 @@ end
 
 local function crew_color_proxy(source, panel, names, weapon)
     local children = {}
-    return setmetatable({}, {__index = function(_, key)
+    -- Retain forwarding functions, not a result or a native property. Resolve
+    -- the child and its current setter again on every lookup, including heals.
+    return setmetatable({}, {__index = function(object, key)
         if key == "child" then
-            return function(_, name)
+            local function child(_, name)
                 local leaf = panel:child(name)
                 if not leaf or not names[name] then return leaf end
                 local cached = children[name]
-                if cached and cached.leaf == leaf then return cached.proxy end
-                local proxy = setmetatable({}, {__index = function(_, method)
+                if cached and rawequal(cached.leaf, leaf) then return cached.proxy end
+                local proxy = setmetatable({}, {__index = function(object, method)
                     local fn = leaf[method]
                     if type(fn) ~= "function" then return fn end
                     if method == "set_color" then
+                        local item = children[name]
+                        if item and item.proxy == object and item.setter == fn then return item.forward end
+                        local forward
                         if source.local_writer then
-                            return function(_, ...) return source.local_writer(source, name, leaf, fn, ...) end
+                            forward = function(_, ...) return source.local_writer(source, name, leaf, fn, ...) end
+                        else
+                            forward = function(_, ...)
+                                return crew_call_color_writer(source, panel, weapon, name, leaf, fn, leaf, ...)
+                            end
                         end
-                        return function(_, ...)
-                            return crew_call_color_writer(source, panel, weapon, name, leaf, fn, leaf, ...)
+                        if source.field == "_armor_data" and item and item.proxy == object then
+                            item.setter, item.forward = fn, forward
                         end
+                        return forward
                     end
                     return function(_, ...) return fn(leaf, ...) end
                 end})
                 children[name] = {leaf = leaf, proxy = proxy}
                 return proxy
             end
+            if source.field == "_armor_data" then rawset(object, "child", child) end
+            return child
         end
         local fn = panel[key]
         if type(fn) == "function" then return function(_, ...) return fn(panel, ...) end end
@@ -1589,16 +1574,17 @@ end
 local function base_current(s, rt, state, name, leaf, refresh)
     local entry = s.entry
     local r = H.player and H.player._delayed_source_receipt
-    return eligible(entry) and rt._manager == s.mgr and r and r.unit == s.unit and r.damage == s.damage
+    local valid = eligible(entry) and rt._manager == s.mgr and r and r.unit == s.unit and r.damage == s.damage
         and not state._release_pending and state.manager == s.mgr and state.root_gen == rt._generation
         and state.entry_panel == entry._panel and s.panel == entry._panel
         and entry[s.field] == s.data and s.name == name and finite(s.data.current) and s.data.current >= 0
         and finite(s.data.total) and s.data.total == r[s.total]
         and crew_deck_leaf_current(entry, s.radial, s.radial, name, leaf)
         and rt:_local_vitals_for_write(entry, refresh)
+    return valid
 end
 
-local function base_done(s, rt, state, name, leaf, nv, record, stamp, ok, ...)
+local function base_done(s, rt, state, name, leaf, nv, record, ok, ...)
     if not ok or select(1, ...) == false or not record or H.native_visibility ~= nv
         or not rt._h5_groups or rt._h5_groups.local_p_p ~= state
         or record.owner ~= state.owner or record.generation ~= state.generation
@@ -1608,7 +1594,6 @@ local function base_done(s, rt, state, name, leaf, nv, record, stamp, ok, ...)
         local conflict = finite(actual) and actual ~= 0 and actual ~= 1
         rt:_local_radial_refusal(state, conflict and leaf, name)
     end
-    if stamp then rt:_residual_record("local_base_write", stamp) end
     if not ok then error((...), 0) end
     return ...
 end
@@ -1619,7 +1604,6 @@ local function base_color(s, name, leaf, fn, ...)
     local rt, nv = runtime(), H.native_visibility
     local state = rt and rt._h5_groups and rt._h5_groups.local_p_p
     if not state or state.entry_panel ~= s.panel or not nv then return fn(leaf, ...) end
-    local stamp = rt:_residual_stamp()
     local record = nv:_begin_native_color(state.owner, state.generation, leaf)
     if not record then
         -- An unknown armor channel has no lease at all. A held but changed
@@ -1631,7 +1615,7 @@ local function base_color(s, name, leaf, fn, ...)
         return fn(leaf, ...)
     end
     if not base_current(s, rt, state, name, leaf, true) then record = nil end
-    return base_done(s, rt, state, name, leaf, nv, record, stamp, pcall(fn, leaf, ...))
+    return base_done(s, rt, state, name, leaf, nv, record, pcall(fn, leaf, ...))
 end
 
 local function restore_base(s, proxy, ok, ...)
@@ -1701,7 +1685,7 @@ local function crew_deck_state(entry, radial, leaf)
     return state, rt
 end
 
-local function crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv, record, stamp, alpha, ok, ...)
+local function crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv, record, alpha, ok, ...)
     if ok and select(1, ...) ~= false and H.native_visibility == nv
         and crew_deck_state(entry, radial, leaf) == state
         and crew_deck_leaf_current(entry, radial, parent, name, leaf)
@@ -1710,7 +1694,6 @@ local function crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv
         -- so the native leaf, not a half-masked one, is what remains.
         rt:_release_crew_perkdeck(entry._id)
     end
-    if stamp then rt:_residual_record("crew_native_color", stamp) end
     if not ok then error((...), 0) end
     return ...
 end
@@ -1754,7 +1737,7 @@ local function crew_deck_write(entry, radial, parent, name, leaf, method, fn, ..
             local alpha = nil
             if method == "set_alpha" then alpha = (...) end
             return crew_deck_finish(entry, radial, parent, name, leaf, state, rt, nv, record,
-                rt:_residual_stamp(), alpha, pcall(fn, leaf, ...))
+                alpha, pcall(fn, leaf, ...))
         end
     end
     return fn(leaf, ...)
@@ -1795,7 +1778,9 @@ local function crew_deck_after_batch(entry, radial)
             end
         end
     end
-    if not changed then return end
+    if not changed then
+        return
+    end
     local pos, token = crew_color_position(rt, entry)
     if not pos or token == nil or type(rt._sync_crew_perkdeck) ~= "function" then return end
     pcall(rt._sync_crew_perkdeck, rt, rt._manager, nil)
@@ -1967,7 +1952,7 @@ local function local_debt_leaf(entry, radial, panel, name, leaf)
     end})
 end
 
-local function end_local_debt(rt, entry, current, proxy, gen, stamp, first, ok, ...)
+local function end_local_debt(rt, entry, current, proxy, gen, first, ok, ...)
     if proxy and entry._radial_health_panel == proxy then entry._radial_health_panel = current end
     local b = rt._delayed_binding
     local valid = ok and gen ~= false and entry._radial_health_panel == current and eligible(entry)
@@ -2016,7 +2001,6 @@ local function end_local_debt(rt, entry, current, proxy, gen, stamp, first, ok, 
             rt:_coordinate_h5_native_duplicates()
         end
     end
-    if stamp then rt:_residual_record("local_debt_write", stamp) end
     if not ok then error((...), 0) end
     return ...
 end
@@ -2027,14 +2011,13 @@ local function local_debt_call(native, entry, current, proxies, ...)
     if not eligible(entry) or (not (b and b.leased) and (entry._delayed_damage or 0) == 0) then
         return native(entry, ...)
     end
-    local stamp = rt:_residual_stamp()
     local radial = crew_deck_real_radial(entry)
     local outer = type(current) == "table" and rawget(current, BASE_SOURCE)
     if not radial or (current ~= radial and not (outer and outer.entry == entry and outer.radial == radial))
         or (b and (b.release_pending or b.conflict or b.radial ~= radial or b.entry ~= entry))
         or not rt:_local_vitals_for_write(entry, true) then
         rt:_release_delayed_replacement(false)
-        return end_local_debt(rt, entry, current, nil, false, stamp, nil, pcall(native, entry, ...))
+        return end_local_debt(rt, entry, current, nil, false, nil, pcall(native, entry, ...))
     end
     local proxy, first
     local gen = b and b.leased and b.lease_gen or nil
@@ -2055,7 +2038,7 @@ local function local_debt_call(native, entry, current, proxies, ...)
         end
         if not first or not finite(first.a) or not finite(first.h) then gen = false end
     end
-    return end_local_debt(rt, entry, current, proxy, gen, stamp, first, pcall(native, entry, ...))
+    return end_local_debt(rt, entry, current, proxy, gen, first, pcall(native, entry, ...))
 end
 
 local function crew_deck_restore_delayed(entry, radial, current, proxy, ok, ...)

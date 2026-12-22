@@ -209,41 +209,6 @@ class CrewNativeColorTests(unittest.TestCase):
             assert(_crew_shield:alpha()==0 and _crew_clip:alpha()==0)
         ''')
 
-    def test_residual_probe_counts_deferred_and_synchronous_color_writes_once(self):
-        from test_hud_residual_probe import INSTALL_REPORT_LOG
-        lua = crew_color_runtime()
-        lua.execute(INSTALL_REPORT_LOG)
-        lua.execute(r'''
-            local mgr = managers.hud
-            local raw_open = io.open
-            io.open = function(path, mode)
-                if path == ModPath .. "KYO_RESIDUAL_PERF" then return {close=function() end} end
-                return raw_open(path, mode)
-            end
-            local clocks, reports = 0, log_texts
-            os.clock = function() clocks = clocks + 1; return clocks / 1000 end
-            R:_residual_load()
-            io.open = raw_open
-            local probe = R._residual_probe
-            assert(probe and not probe.active)
-            local before = clocks
-            mgr:set_teammate_armor(2,{current=.85,total=1})
-            assert(clocks==before and #reports==0)
-            R:update(mgr,2,.1)
-            R:update(mgr,7.1,.1)
-            assert(probe.active)
-            mgr:set_teammate_health(2,{current=.75,total=1})
-            _KY_step_animations(.08)
-            mgr:set_teammate_armor(2,{current=.9,total=1})
-            mgr:set_teammate_ammo_amount(2,1,30,6,66,120)
-            assert(probe.phases.crew_native_color.count==4 and #reports==0)
-            R:update(mgr,27.2,.1)
-            assert(probe.done and #reports==1 and reports[1]:find("crew_native_color 4 ",1,true))
-            before = clocks
-            mgr:set_teammate_armor(2,{current=.95,total=1})
-            assert(probe.phases.crew_native_color.count==4 and clocks==before and #reports==1)
-        ''')
-
     def test_native_slot_can_differ_from_the_stable_owned_card_position(self):
         lua = crew_color_runtime()
         lua.execute(r'''

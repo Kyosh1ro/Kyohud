@@ -2545,7 +2545,7 @@ end
 -- ══════════════════════════════════════════════════
 -- Dessin du HUD
 -- ═══════════════════════════════════════════════════
-local function draw_unprofiled(self, capture)
+function KH:draw()
     if not (self._panel and alive(self._panel)) then return end
 
     local s = self.settings
@@ -2734,7 +2734,6 @@ local function draw_unprofiled(self, capture)
     KH:render_killfeed(self._panel, w, h, size, alpha, radius)
 
     if #buff_list > 0 then
-        local cell_start = capture and capture:_residual_stamp()
         local frame_pad_x = layout.frame_pad_x
         local frame_pad_y = layout.frame_pad_y
         for idx = 1, layout.visible_count do
@@ -2768,7 +2767,6 @@ local function draw_unprofiled(self, capture)
             if self._buff_views then drop_timer(self._buff_views, layout.slot_count) end
             present_cell(self, layout.slot_count, nil, layout.positions[layout.slot_count], layout, size, alpha)
         end
-        if cell_start then capture:_residual_record("buff_cells", cell_start) end
     else
         if self._buff_views then self:TrimBuffViews(0) end
         if self._placement then
@@ -2783,21 +2781,6 @@ local function draw_unprofiled(self, capture)
         if self._heist_score_view and self._heist_score_view:release() then self._heist_score_view = nil end
         if self._placement then self._placement.score.target, self._placement.score.start = nil, nil end
     end
-end
-
-function KH:draw()
-    local hud = self.hud
-    local rt = hud and hud.runtime
-    local probe = rt and rt._residual_probe
-    if not rt or not probe or probe.done or not probe.active
-            or type(rt._residual_stamp) ~= "function"
-            or type(rt._residual_record) ~= "function" then
-        return draw_unprofiled(self)
-    end
-    local start = rt:_residual_stamp()
-    local result = draw_unprofiled(self, rt)
-    rt:_residual_record("combat_draw", start)
-    return result
 end
 
 -- ═══════════════════════════════════════════════════
@@ -3114,12 +3097,7 @@ end)
 
 Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
     if KH.hudlist and KH.hudlist.update then
-        local rt = KH.hud and KH.hud.runtime
-        local probe = rt and rt._residual_probe
-        local start = probe and probe.active and not probe.done and type(rt._residual_stamp) == "function"
-            and type(rt._residual_record) == "function" and rt:_residual_stamp()
         KH.hudlist:update()
-        if start then rt:_residual_record("buff_provider_update", start) end
     end
     local sync_due = false
     if not KH._gameinfo_bridge_active then

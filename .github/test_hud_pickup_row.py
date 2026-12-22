@@ -3,7 +3,6 @@ import unittest
 from test_hud_carry import HUD, ROOT, NATIVE, runtime
 from test_hud_final_integration import _crew_lua
 from test_hud_mission import LOOTMANAGER_FIXTURE
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 # The stock writer targets its receiver's _panel/list, with native 32-unit items.
 # Full stock bodies are not shipped with the mod or required for CI.
@@ -178,22 +177,17 @@ class CrewPickupRowTests(unittest.TestCase):
             pm:remove_equipment_possession(1,'key'); assert(#host_slot._special_equipment==0)
         ''')
 
-    def test_remote_probe_skips_throttled_frames_and_preserves_idle_widgets(self):
+    def test_remote_rows_skip_throttled_frames_and_preserve_idle_widgets(self):
         lua = runtime(before_hooks=STOCK + REMOTE)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute("pm:set_synced_equipment_possession(1,'key',1); frame(1.06); assert(clock_reads==0)")
-        _rearm_with_sentinel(lua)
         lua.execute('''
-            frame(2); frame(7); pm:set_synced_equipment_possession(1,'saw',1); frame(7.06)
+            pm:set_synced_equipment_possession(1,'key',1)
+            pm:set_synced_equipment_possession(1,'saw',1); frame(1.06)
             local box=assert(peer_row()):child('saw'); local reads,orig=0,box.y
             function box:y() reads=reads+1; return orig(self) end
-            for i=1,20 do R:update(mgr,7.06+i*.002,.002) end; frame(7.20)
+            for i=1,20 do R:update(mgr,1.06+i*.002,.002) end; frame(1.20)
             assert(reads==0 and box==peer_row():child('saw'))
-            pm:remove_equipment_possession(1,'saw'); frame(7.26); frame(27.1)
+            pm:remove_equipment_possession(1,'saw'); frame(1.26)
         ''')
-        report = lua.eval("table.concat(log_texts,'\\n')")
-        self.assertIn('; crew_pickup_event 2 ', report)
-        self.assertRegex(report, r'; crew_pickup_layout [1-9]\d* ')
 
 
 class MissionPickupRowTests(unittest.TestCase):
@@ -292,23 +286,16 @@ class MissionPickupRowTests(unittest.TestCase):
             assert(calls==0 and not row() and slot._panel:child('saw') and slot._panel:child('key'):child('amount'):text()=='3')
         ''')
 
-    def test_layout_and_event_probes_are_opt_in_and_idle_rows_do_not_read_widgets(self):
+    def test_idle_rows_do_not_read_widgets(self):
         lua = runtime(before_hooks=STOCK)
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute("add_item('key',1); slot:remove_special_equipment('key'); assert(clock_reads==0)")
-        _rearm_with_sentinel(lua)
         lua.execute('''
-            frame(2); frame(7); add_item('key',1); local b=item('key'); local reads,orig=0,b.y
+            add_item('key',1); local b=item('key'); local reads,orig=0,b.y
             function b:y() reads=reads+1; return orig(self) end
-            frame(7.06); local settled=reads
-            for i=1,20 do R:update(mgr,7.06+i*.002,.002) end; frame(7.20)
+            frame(1.06); local settled=reads
+            for i=1,20 do R:update(mgr,1.06+i*.002,.002) end; frame(1.20)
             assert(reads==settled,'no repeated geometry reads on stable or throttled frames')
             slot:set_special_equipment_amount('key',2); slot:remove_special_equipment('key')
-            frame(27.1); assert(R._residual_probe.done)
         ''')
-        report = lua.eval("table.concat(log_texts,'\\n')")
-        self.assertIn('; mission_pickup_event 3 ', report)
-        self.assertRegex(report, r'; mission_pickup_layout [1-9]\d* ')
 
     def test_amount_homonym_and_detached_slot_are_never_written_or_probed(self):
         lua = runtime(before_hooks=STOCK)

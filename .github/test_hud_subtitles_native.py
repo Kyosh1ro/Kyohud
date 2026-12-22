@@ -8,7 +8,6 @@ import unittest
 from itertools import product
 
 import hud_notice_fixture as fixture
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 
 HUD = 'lib/managers/hudmanager'
 MENU = 'lib/managers/menumanager'
@@ -170,6 +169,28 @@ class DesktopSubtitleTests(unittest.TestCase):
         self.assertEqual(feed_y(vm), idle)
         self.assertEqual(list(vm.globals().u.foreign.values()), [])
 
+    def test_original_events_coalesce_and_stable_draws_reuse_subtitle_ink(self):
+        vm = boot(True, fixture.game_chunks(METHODS, FULL), (1920, 1080), 1, False, None)
+        vm.execute('''
+            u.mission(); u.frame(.001); u.finish(); u.frame(.001); u.combat(); u.frame(.08)
+            local label = assert(u.box:child('label'))
+            local measure, reads, start = label.text_rect, 0, notice_gui.draws
+            label.text_rect = function(...)
+                reads = reads + 1
+                return measure(...)
+            end
+            u.mission()
+            assert(reads == 0 and notice_gui.draws == start)
+            u.frame(.001)
+            assert(label:text() == short and reads == 1 and notice_gui.draws == start + 1)
+            u.frame(.001)
+            assert(reads == 1 and notice_gui.draws == start + 1)
+            u.frame(.051)
+            assert(reads == 1 and notice_gui.draws == start + 2)
+            u.toggle(false); u.frame(.001)
+            assert(reads == 1 and notice_gui.draws == start + 3 and #s.mod_writes == 0)
+        ''')
+
     def test_original_mission_marker_uses_animation_delta_and_native_minimum(self):
         chunks = fixture.game_chunks(METHODS, FULL)
         steps = (('queued', 'u.mission(); u.frame(.125)'),
@@ -317,37 +338,6 @@ class DesktopSubtitleTests(unittest.TestCase):
         state = vm.globals().u.snapshot()
         self.assertIn('שלום', state.shown)
         self.assertEqual(state.overlap, '')
-
-    def test_original_probe_coalesces_events_and_skips_stable_throttled_frames(self):
-        vm = boot(True, fixture.game_chunks(METHODS, FULL), (1920, 1080), 1, False, None)
-        vm.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        vm.execute('u.mission(); u.frame(.001); u.finish(); u.frame(.001)')
-        self.assertEqual(vm.execute('return clock_reads,#log_texts'), (0, 0))
-        _rearm_with_sentinel(vm)
-        vm.execute('rt=kyohud.hud.runtime; pr=rt._residual_probe; rt:_residual_tick(s.time); '
-                   's.time=s.time+5.25; rt:_residual_tick(s.time); assert(pr.active); u.combat()')
-        def counts():
-            return vm.execute('local ph=pr.phases; return ph.subtitle_event.count,ph.subtitle_layout.count,'
-                              'ph.subtitle_place and ph.subtitle_place.count or 0')
-        vm.execute('u.mission(); u.frame(.001)')
-        events, reads, places = counts()
-        self.assertGreater(events, 1)  # show/hide and the sequence's show_text coalesce into one native read
-        self.assertEqual(reads, 1)
-        self.assertGreater(places, 0)
-        vm.execute('local p=u.box:child("label"); local measure=p.text_rect; measurements=0; '
-                   'p.text_rect=function(...) measurements=measurements+1; return measure(...) end; u.frame(.001)')
-        self.assertEqual(counts(), (events, reads, places))
-        vm.execute('u.frame(.051)')
-        self.assertEqual(counts()[:2], (events, reads))
-        self.assertGreater(counts()[2], places)
-        self.assertEqual(vm.globals().measurements, 0, 'stable draws must not remeasure native text')
-        vm.execute('u.toggle(false); u.frame(.001)')
-        self.assertEqual(counts()[:2], (events + 1, reads + 1))
-        vm.execute('rt:_residual_tick(s.time+26); assert(pr.done); stopped=clock_reads; u.finish(); u.frame(.001)')
-        self.assertEqual(vm.globals().clock_reads, vm.globals().stopped)
-        report, = vm.globals().log_texts.values()
-        for name, count in zip(('subtitle_event', 'subtitle_layout', 'subtitle_place'), counts()):
-            self.assertIn(f'{name} {count} ', report)
 
     def test_original_briefing_markers_opt_in_duration_listeners_and_end(self):
         steps = (('no', "u.brief(false); u.brief_event('marker','short'); u.frame(.125)"),

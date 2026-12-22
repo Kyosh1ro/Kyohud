@@ -3,7 +3,6 @@ import json
 import unittest
 
 from test_hud_local_downed_native import ROOT, read
-from test_hud_residual_probe import INSTALL_CLOCK_AND_LOG_COUNTERS, _rearm_with_sentinel
 from test_hud_suspicion_native import boot, game_chunks
 
 
@@ -69,18 +68,21 @@ class SuspicionBannerLayoutTests(unittest.TestCase):
     def check_cycle(self, lua, height):
         paint = lua.globals().paint
         idle = paint(128)
-        self.assertTrue(lua.globals().k.overlaps_x)
+        self.assertFalse(lua.globals().k.overlaps_x)
         default = paint(250)
         top, bottom, _, _, eye_top, eye_bottom = idle
         self.assertAlmostEqual(eye_bottom, height/2+87.2)
-        self.assertLess(top, eye_bottom)  # compact user placement fits only while the eye is absent
+        self.assertLess(top, eye_bottom)  # the left wing now clears the eye horizontally
         self.assertLess(eye_top, bottom)
         lua.execute('activate(); assert(k.panel:visible() and k.eye:alpha()>0)')
         active_top, _, _, active_bottom, _, eye_bottom = paint(128)
         self.assertGreaterEqual(active_top, eye_bottom, 'pager background covers the visible native eye')
         self.assertLessEqual(active_bottom, height)
-        self.assertEqual(paint(250), default)
+        moved = paint(250)
+        self.assertGreaterEqual(moved[0], eye_bottom)
+        self.assertLessEqual(moved[3], height)
         lua.execute('deactivate()')
+        self.assertEqual(paint(250), default)
         self.assertEqual(paint(128), idle)
         self.assertEqual(list(lua.globals().k.writes.values()), [])
         self.assertEqual(list(lua.globals().s.mod_writes.values()), [])
@@ -94,12 +96,14 @@ class SuspicionBannerLayoutTests(unittest.TestCase):
             with self.subTest(size=size, locale=locale):
                 self.check_cycle(scene(chunks=chunks, size=size, locale=locale), size[1])
 
-    def test_enough_room_above_when_below_would_clip(self):
+    def test_low_meter_keeps_row_below_eye_and_out_of_reticle(self):
         lua = scene()
         lua.execute('activate(); k.panel:set_y(330)')
         top, _, _, last, _, _ = lua.globals().paint(128)
         self.assertGreaterEqual(top, 0)
-        self.assertLessEqual(last, 330, 'fit the entire reward above the meter, not off-screen below')
+        self.assertFalse(lua.globals().k.overlaps_x)
+        self.assertGreaterEqual(lua.globals().paint(128)[2], 330 + 200 + 8)
+        self.assertLessEqual(last, 600)
 
     def test_hidden_unrelated_or_off_axis_meter_does_not_move_reward(self):
         lua = scene()
@@ -109,7 +113,7 @@ class SuspicionBannerLayoutTests(unittest.TestCase):
         self.assertEqual(paint(128), original)
         lua.execute('k.panel:show(); k.owner._hud_panel=s.full.panel')
         self.assertEqual(paint(128), original)
-        lua.execute('k.owner._hud_panel=s.player.panel; k.panel:set_x(0)')
+        lua.execute('k.owner._hud_panel=s.player.panel; k.panel:set_x(600)')
         self.assertEqual(paint(128)[:4], original[:4])
         self.assertFalse(lua.globals().k.overlaps_x)
 
@@ -128,37 +132,3 @@ class SuspicionBannerLayoutTests(unittest.TestCase):
         lua.execute('IS_VR=false')
         top, _, _, _, _, eye_bottom = paint(128)
         self.assertGreaterEqual(top, eye_bottom)
-
-    def test_partial_optional_probe_does_not_break_the_combat_draw_fallback(self):
-        for missing in ('_residual_stamp', '_residual_record'):
-            with self.subTest(missing=missing):
-                lua = scene()
-                lua.execute('activate()')
-                normal = lua.globals().paint(128)
-                lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-                lua.execute('rt=kyohud.hud.runtime; rt._residual_probe={active=true}')
-                lua.globals().rt[missing] = None
-                self.assertEqual(lua.globals().paint(128), normal)
-                self.assertEqual(lua.execute('return clock_reads,#log_texts'), (0, 0))
-
-    def test_layout_clock_only_runs_during_capture_with_both_presentations(self):
-        lua = scene()
-        lua.execute(INSTALL_CLOCK_AND_LOG_COUNTERS)
-        lua.execute('activate(); paint(128)')
-        self.assertEqual(lua.execute('return clock_reads,#log_texts'), (0, 0))
-        _rearm_with_sentinel(lua)
-        lua.execute('rt=kyohud.hud.runtime; probe=rt._residual_probe; rt:_residual_tick(s.time); '
-                    'paint(128); rt:_residual_tick(s.time+5.25); assert(probe.active)')
-        phase = lua.globals().probe.phases.suspicion_banner_layout
-        self.assertIsNotNone(phase, 'the real residual report must expose the suspicion layout phase')
-        self.assertEqual(phase.count, 0)
-        lua.execute('deactivate(); paint(128); activate(); kyohud.settings.enable_killfeed=false; kyohud:draw()')
-        self.assertEqual(phase.count, 0)
-        lua.execute('kyohud.settings.enable_killfeed=true; paint(128); paint(250)')
-        self.assertEqual(phase.count, 2)
-        lua.execute('rt:_residual_tick(s.time+26); assert(probe.done); reads_at_stop=clock_reads; paint(128)')
-        self.assertEqual(phase.count, 2)
-        self.assertEqual(lua.globals().reads_at_stop, lua.globals().clock_reads)
-        reports = list(lua.globals().log_texts.values())
-        self.assertEqual(len(reports), 1)
-        self.assertIn('suspicion_banner_layout 2 ', reports[0])
