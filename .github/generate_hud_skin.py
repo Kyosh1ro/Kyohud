@@ -39,7 +39,8 @@ def covered(x, y):
         if x < 54:
             return x <= 50.5-(y-102)*.30573
         return abs(x-59+(y-102)*.30573) < 1.94
-    return x >= 53 or abs(x-46+(y-120)*.30573) < 3.6
+    # Same 2.522 logical units as the 10 x 20 divider displayed at 6.5 x 13.
+    return x >= 53 or abs(x-46+(y-120)*.30573) < 1.94 * (6.5/10) * (12/5)
 
 
 def make_skin():
@@ -54,8 +55,43 @@ def make_skin():
     return bytes(pixels)
 
 
+# Strips have constant opaque span and varying shear. A sub-rectangle at
+# the TOP scales the displacement, not the width of the body. See mark_crop.
+# (top, height, opaque span, maximum displacement); leave four texels of
+# bleed around each profile, including beyond the first and last scanline.
+STRIPS = ((4,42,470,16), (54,48,320,42), (110,50,144,60),
+          (168,42,54,112), (218,32,18,192))
+MARKS = OUTPUT.with_name('hud_marks.dds')
+
+
+def make_marks():
+    width, height = 512, 256
+    pixels = bytearray(header(width, height)) + bytearray(b'\xff\xff\xff\x00' * (width*height))
+
+    def write(x, y, d):
+        pixels[131 + 4*(y*width+x)] = round(255 * min(1, max(0, .5 + d/1.6)))
+
+    for top, h, span, shift in STRIPS:
+        scale = hypot(1, shift/h)
+        for y in range(top-3, top+h+3):
+            left = 4 + shift*(1 - (y+.5-top)/h)
+            for x in range(4+shift+span+4):
+                write(x, y, min(x+.5-left, left+span-x-.5)/scale)
+
+    # Mirror both arrowheads and the dark inset through the texel centres.
+    for top, inset in ((114, 0), (170, 4)):
+        for j in range(48):
+            for i in range(24):
+                x, y = i+.5, abs(j+.5-24)
+                slope = (24-2*inset)/(24-inset)
+                d = min(x-inset, (24-inset-x-y*slope)/hypot(1, slope))
+                write(380+i, top+j, d)
+                write(439-i, top+j, d)
+    return bytes(pixels)
+
+
 if __name__ == '__main__':
-    data = make_skin()
-    if not SKIN.exists() or SKIN.read_bytes() != data:
-        SKIN.write_bytes(data)
-    print(SKIN, len(data), 'bytes')
+    for path, data in ((SKIN, make_skin()), (MARKS, make_marks())):
+        if not path.exists() or path.read_bytes() != data:
+            path.write_bytes(data)
+        print(path, len(data), 'bytes')

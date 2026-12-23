@@ -27,7 +27,7 @@ class NativeDownsMetricsTests(unittest.TestCase):
                     assert(P:verify() and root:visible(),'RED: native downs line height must not hide health')
                     assert(P._root==root and P._gauge==gauge and P._downs_bg==bg)
                     assert(math.abs(number:font_size()-24*360/440*P._layout_cache.e)<.01,'no font-size workaround')
-                    assert(math.abs(bg:h()-26*360/440*P._layout_cache.e)<.05,'background unchanged')
+                    assert(bg:visible() and math.abs(bg:h()-60*P._layout_cache.e)<.05,'fixed capsule height')
                     for _,value in ipairs({'--','0','3'}) do
                         local snap={health={valid=false},armor={valid=false}}
                         if value~='--' then snap.downs=tonumber(value) end
@@ -35,7 +35,7 @@ class NativeDownsMetricsTests(unittest.TestCase):
                         assert(number:text()==value and P:verify())
                         local _,_,_,ink=number:text_rect()
                         assert(ink<=number:h()+.5)
-                        assert(math.abs(number:y()+number:h()/2-(bg:y()+bg:h()/2))<.05)
+                        assert(math.abs(number:y()+number:h()/2-157*P._layout_cache.e)<.05)
                     end
                     local x,y,w,h=number:x(),number:y(),number:w(),number:h()
                     number:set_shape(x+5,y,w,h)

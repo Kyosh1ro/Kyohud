@@ -274,7 +274,7 @@ class CompactCrewGeometryAndBotTransitionTests(unittest.TestCase):
         self.assertAlmostEqual(float(g._bn_b), 1.0, delta=0.02,
             msg="compact rails and identity at unit scale")
 
-        self.assertAlmostEqual(float(g._bot_ratio_track), (280-20)/(280-143), delta=0.02,
+        self.assertAlmostEqual(float(g._bot_ratio_track), (280-20)/(280-147), delta=0.02,
             msg="compact rails and identity at unit scale")
 
         # Bot: fill = ratio * short track.

@@ -95,24 +95,26 @@ class IdleHostages(unittest.TestCase):
             covered('7')
         ''')
 
-    def test_failed_mesh_on_resize_does_not_cover_native(self):
+    def test_failed_mark_on_resize_does_not_cover_native(self):
+        from test_hud_r12_marks import install
         lua, ok = _lua_with_assault_state()
         self.assertTrue(ok)
-        lua.execute('''
-            kyohud.hud.runtime:mount(managers.hud)
+        install(lua)
+        lua.execute(r"""
+            RT:mount(managers.hud)
             local a = kyohud.hud.assault
             a:update(managers.hud, 1, .05)
-            assert(a._native_acquired and a._bg_poly)
             local plate = a._bg_rect
-            local add = plate.add_triangles
-            function plate:add_triangles() error('mesh rejected') end
+            assert(a._native_acquired and plate:texture_name()==target)
+            local width = plate.texture_width
+            function plate:texture_width() error('binding lost') end
             kyohud.settings.hud_scale = .95
             a:refresh_settings(managers.hud)
             assert(not a._native_acquired and _na.num_hostages:visible(), 'incomplete plate')
-            plate.add_triangles = add
+            plate.texture_width = width
             a:update(managers.hud, 2, .05)
-            assert(a._native_acquired and #plate._triangles == 6)
-        ''')
+            assert(a._native_acquired and a._bg_rect==plate and a:_verify_render())
+        """)
 
     def test_independent_plate_alpha_handoff(self):
         self.idle(0).execute("""
@@ -180,9 +182,11 @@ class IdleHostages(unittest.TestCase):
             assert(a._native_acquired)
         """)
 
-    def test_callable_vector_handoff(self):
+    def test_callable_asset_handoff(self):
         lua, ok = _lua_with_assault_state(assault_mode=False, assault_number=0, hostages=0, converted_alive=0)
         self.assertTrue(ok)
+        from test_hud_r12_marks import install
+        install(lua)
         lua.execute("""
             local vector = Vector3
             Vector3 = setmetatable({}, {__call=function(_, ...) return vector(...) end})
@@ -193,11 +197,14 @@ class IdleHostages(unittest.TestCase):
             assert(a._native_targets.idle)
             local plate = a._idle_hostages._layout_cache.counter_hostages
             assert(plate.x0t > plate.x0b and plate.bx == 0, 'idle left cut')
+            assert(a._idle_hostages._hostages_bg:texture_name()==target and _polygon_calls==0)
             managers.groupai:state()._assault_mode = true
             a:update(managers.hud, 99, .01)
             assert(a._native_acquired and a._root_panel:visible())
-            assert(a._bg_poly and a._status_bg_poly, 'rectangular assault')
-            assert(a._hostages_bg_poly and a._converted_bg_poly)
+            for _,p in ipairs({a._bg_rect,a._status_bg,a._hostages_bg,a._converted_bg}) do
+                assert(p:texture_name()==target and p._mark_attempt and p:visible())
+            end
+            assert(_polygon_calls==0)
         """)
 
     def test_ownership_conflict_does_not_rehide(self):

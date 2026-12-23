@@ -133,6 +133,40 @@ local function get_panel(mgr, i)
     return mgr._teammate_panels[i]
 end
 
+-- HUDTeammate:set_ammo_amount_by_type tests the real count, not the
+-- zero-padded string. The second warning can change with identical reserve.
+local function ammo_band(n, capacity, divisor)
+    if not finite(n) or n < 0 then return end
+    if n == 0 then return "empty" end
+    if finite(capacity) and capacity >= 0 and n <= math.floor(capacity / divisor + .5) then return "low" end
+end
+
+local function alt_clip_visible(entry, selection)
+    local player = entry._player_panel
+    if not alive(player) then return end
+    local weapons = player:child("weapons_panel")
+    if not alive(weapons) or weapons:parent() ~= player then return end
+    local weapon = weapons:child(selection == 1 and "secondary_weapon_panel" or "primary_weapon_panel")
+    if not alive(weapon) or weapon:parent() ~= weapons then return end
+    local clip = weapon:child("ammo_clip")
+    if alive(clip) and clip:parent() == weapon then return clip:visible() end
+end
+
+function ACT:ammo_warnings(ammo, slot, selection)
+    if not ammo then return end
+    local clip = ammo_band(ammo.current_clip, ammo.max_clip, 4)
+    local total = ammo.total_raw
+    local entry = get_panel(managers and managers.hud, slot)
+    if entry and entry._alt_ammo and (selection == 1 or selection == 2) then
+        -- Alpha may have been leased by us. The game tests local visibility
+        -- only; don't substitute the local player's preference for a peer.
+        local ok, visible = pcall(alt_clip_visible, entry, selection)
+        if not ok or type(visible) ~= "boolean" then return clip, nil, false end
+        if visible then total = ammo.reserve end
+    end
+    return clip, ammo_band(total, ammo.max_clip, 2), true
+end
+
 local function resolve_provenance(panel)
     if type(panel) ~= "table" then return "unknown" end
     if panel._ai == true then return "bot" end
@@ -663,7 +697,9 @@ local function clear_slot_metrics(i, keep_vitals)
         _reg[i].condition_icon = nil
         _reg[i].condition_text = nil
         _reg[i]._condition_owner = nil
+        _reg[i].local_phase, _reg[i].local_seconds = nil, nil
         _reg[i]._condition_leaf = nil
+        _reg[i]._bot_unit, _reg[i]._bot_session, _reg[i]._bot_criminals = nil, nil, nil
         _reg[i]._condition_inferred = nil
         _reg[i].interaction = nil
         _reg[i].health_effects = nil
@@ -796,6 +832,56 @@ local function reconcile_unit_at_slot(i)
     end
 end
 
+-- HUDTeammate:remove_panel does not reset its radial data or revive label.
+-- Keep only evidence of the retired artwork, never numbers to seed a peer.
+-- A fresh table written without our relay is not an empty first publication.
+local function incumbent(panel)
+    if type(panel) ~= "table" then return end
+    local revive = safe_invoke(panel._player_panel, "child", "revive_panel")
+    local label = safe_invoke(revive, "child", "revive_amount")
+    return {panel = panel, health = panel._health_data, armor = panel._armor_data,
+        label = label, text = safe_invoke(label, "text")}
+end
+
+local function remember_vital(r, key, data, retired)
+    local panel = r._vital_panel
+    if not panel or not r._vital_peer or not r._vital_unit then return end
+    local history = ACT._vital_history
+    if not history then history = {}; ACT._vital_history = history end
+    local previous = history[r.slot]
+    if not previous or previous.panel ~= panel then
+        previous = {panel = panel}
+        history[r.slot] = previous
+    end
+    if key == "downs" then
+        local revive = safe_invoke(panel._player_panel, "child", "revive_panel")
+        previous.label = safe_invoke(revive, "child", "revive_amount")
+        previous.text = safe_invoke(previous.label, "text")
+    else
+        previous[key] = data
+    end
+    previous[key .. "_owner"] = retired or r._vital_unit
+    if retired then return end
+    local crew = kyohud.hud.crew
+    if crew and crew.on_vital then crew:on_vital(r, key) end
+end
+
+local function current_relay(r, key, data)
+    local hud = kyohud.hud
+    if hud._vital_unit then
+        hud._vital_relay = true
+        if hud._vital_unit ~= r._vital_unit then
+            -- The game already wrote the retired unit's art. Remember it
+            -- for waiting only; it is not data for this unit.
+            remember_vital(r, key, data, hud._vital_unit)
+            return false
+        end
+    end
+    local pending = hud._early_vitals and hud._early_vitals[r.peer_id]
+    if pending and pending.unit == r._vital_unit then pending[key] = nil end
+    return true
+end
+
 local function on_health(self, i, data)
     reconcile(self, i)
     reconcile_unit_at_slot(i)
@@ -808,6 +894,7 @@ local function on_health(self, i, data)
     local prov = resolve_provenance(panel)
     local entry = ensure_entry(i)
     bind_vitals(entry, panel)
+    if not current_relay(entry, "health", data) then return end
     local bar = capture_bar(data)
     if bar then
         bar.provenance = prov
@@ -815,6 +902,7 @@ local function on_health(self, i, data)
     else
         entry.health = nil
     end
+    remember_vital(entry, "health", data)
 end
 
 local function on_armor(self, i, data)
@@ -829,6 +917,7 @@ local function on_armor(self, i, data)
     local prov = resolve_provenance(panel)
     local entry = ensure_entry(i)
     bind_vitals(entry, panel)
+    if not current_relay(entry, "armor", data) then return end
     local bar = capture_bar(data)
     if bar then
         bar.provenance = prov
@@ -836,6 +925,7 @@ local function on_armor(self, i, data)
     else
         entry.armor = nil
     end
+    remember_vital(entry, "armor", data)
 end
 
 local function on_revives(self, i, amount)
@@ -850,8 +940,10 @@ local function on_revives(self, i, amount)
     if not finite(amount) then return end
     local entry = ensure_entry(i)
     bind_vitals(entry, get_panel(self, i))
+    if not current_relay(entry, "downs") then return end
     entry.revives = amount
     entry.downs = math.max(amount - 1, 0)
+    remember_vital(entry, "downs")
 end
 
 local function condition_visible(panel)
@@ -865,6 +957,42 @@ local function read_native_condition(panel)
     local ok, visible = pcall(condition_visible, panel)
     if ok then return visible end
     return nil
+end
+
+-- AI slots have no peer object. Bind a publication to the live unit, not
+-- the character name (reused on respawn) or the teammate panel alone.
+local function published_bot(mgr, slot)
+    if mgr ~= managers.hud then return end
+    local characters = safe_invoke(managers.criminals, "characters")
+    if type(characters) ~= "table" then return end
+    for _, rec in ipairs(characters) do
+        if rec.taken and rec.data and rec.data.ai and rec.data.panel_id == slot
+            and rec.unit and safe_get(unit_live, rec.unit) then return rec.unit end
+    end
+end
+
+-- TeamAIMovement writes _should_stay *after* this HUD relay. Pass its
+-- argument only to the synchronous paint; subsequent snapshots reread it.
+local function on_ai_stopped(self, slot, stopped)
+    local crew, panel = kyohud.hud.crew, get_panel(self, slot)
+    if not crew or not crew.on_bot_signal or not panel or panel._ai ~= true
+        or (stopped ~= nil and type(stopped) ~= "boolean") then return end
+    local unit = published_bot(self, slot)
+    if unit then crew:on_bot_signal(self, slot, unit, stopped == true) end
+end
+
+-- An icon can be published and revoked between ordinary HUD paints. The
+-- native phase and damage timer are assigned in separate callbacks. Refresh
+-- only a live local presentation, without moving its polling deadline.
+local function sync_phase(manager)
+    local p = kyohud.hud.player
+    if p and p.on_phase and manager == managers.hud and (_mgr_txn_depth[manager] or 0) == 0 then
+        p:on_phase(manager)
+    end
+end
+
+local function local_state_changed(pm)
+    if pm == managers.player then sync_phase(managers.hud) end
 end
 
 local function on_condition(self, i, icon, text)
@@ -887,6 +1015,15 @@ local function on_condition(self, i, icon, text)
     local tt = type(text)
     if text == nil or tt == "string" or tt == "number" or tt == "boolean" then
         entry.condition_text = text
+    end
+    if entry.ai then
+        entry._bot_unit = published_bot(self, i)
+        entry._bot_session = safe_invoke(managers.network, "session")
+        entry._bot_criminals = managers.criminals
+        local crew = kyohud.hud.crew
+        if entry._bot_unit and crew and crew.on_bot_signal then crew:on_bot_signal(self, i, entry._bot_unit) end
+    elseif i == player_panel_slot() then
+        sync_phase(self)
     end
 end
 
@@ -1135,6 +1272,8 @@ function ACT._on_copr(self, enabled, ratio)
     else
         effects.copr = {known = false}
     end
+    local rt = kyohud.hud.runtime
+    if rt and rt._on_copr_publication then rt:_on_copr_publication(self) end
 end
 
 local function _apply_radial(self, i, data, field)
@@ -1185,6 +1324,27 @@ local function _crew_resolve_token(identity_key)
     ACT._crew_next_token = _crew_next_token
     _crew_identity_tokens[identity_key] = tok
     return tok
+end
+
+-- Replay into the collector, not the HUD or network handler: no second
+-- damage hint, sync_set_revives, mission event or gameplay write.
+local function take_early_vitals(manager, session, criminals, candidate)
+    local pending = kyohud.hud._early_vitals
+    local id = candidate.peer_id
+    local sample = pending and id and pending[id]
+    if not sample then return end
+    local panel = get_panel(manager, candidate.slot)
+    if sample.session ~= session or sample.manager ~= manager or sample.criminals ~= criminals
+        or sample.peer ~= candidate.identity_key or candidate.is_ai or sample.unit ~= candidate.rec.unit
+        or not safe_get(unit_live, sample.unit) or safe_invoke(sample.peer, "unit") ~= sample.unit then
+        pending[id] = nil
+        return
+    end
+    if candidate.slot == player_panel_slot() or not panel or panel._peer_id ~= id or panel._ai ~= false then return end
+    pending[id] = nil
+    if sample.health then on_health(manager, candidate.slot, sample.health) end
+    if sample.armor then on_armor(manager, candidate.slot, sample.armor) end
+    if sample.downs then on_revives(manager, candidate.slot, sample.downs) end
 end
 
 local function _refresh_crew_roster(manager)
@@ -1417,6 +1577,7 @@ local function _refresh_crew_roster(manager)
                 ai = c.is_ai,
                 _identity_key = c.identity_key,
                 _unit = c.rec.unit,
+                _character = c.rec,
             }
 
             if not c.is_ai then
@@ -1584,6 +1745,7 @@ local function _refresh_crew_roster(manager)
             end
 
             _crew_entries[c.position] = entry
+            if kyohud.hud._early_vitals then take_early_vitals(manager, session, criminals, c) end
         end
     end
 
@@ -1611,6 +1773,25 @@ function ACT:local_armor_converted(manager, unit, cd, current, maximum)
         and safe_invoke(unit, "character_damage") == cd
         and safe_invoke(pm, "has_category_upgrade", "player", "armor_to_health_conversion") == true
         and safe_invoke(pm, "upgrade_value", "player", "armor_to_health_conversion") == 100
+end
+
+-- Local bleeding/cuffs are published to HUDPlayerDowned, not through
+-- the teammate mugshot relay. Keep that relay intact (including Swan Song)
+-- and sample the matching damage clock, never a world-label approximation.
+local local_phases = {
+    tased = "mugshot_electrified", arrested = "mugshot_cuffed",
+    bleed_out = "mugshot_downed", fatal = "mugshot_downed", incapacitated = "mugshot_downed",
+}
+
+local function local_status(entry, cd)
+    local phase = safe_invoke(managers.player, "current_state")
+    entry.local_phase = local_phases[phase]
+    local remaining
+    if type(cd) == "table" then
+        if phase == "arrested" then remaining = cd._arrested_timer
+        elseif phase == "bleed_out" or phase == "incapacitated" then remaining = cd._downed_timer end
+    end
+    entry.local_seconds = finite(remaining) and remaining >= 0 and math.ceil(remaining) or nil
 end
 
 function ACT:refresh(manager)
@@ -1643,6 +1824,7 @@ function ACT:refresh(manager)
     end
 
     local cd = safe_invoke(unit, "character_damage")
+    local_status(entry, cd)
     if type(cd) ~= "table" then
         entry.health = nil
         entry.armor = nil
@@ -1715,6 +1897,11 @@ function ACT:refresh_crew(manager, t, arrival_only)
 end
 
 function ACT:on_heist_start(manager)
+    self._vital_history = {}
+    kyohud.hud._early_vitals = nil
+    for i = 1, 4 do
+        if i ~= player_panel_slot() then self._vital_history[i] = incumbent(get_panel(manager, i)) end
+    end
     if type(manager) == "table" then
         _mgr_txn_depth[manager] = nil
     end
@@ -1741,7 +1928,7 @@ function ACT:get_actor(slot)
     local r = _reg[slot]
     if not r then return nil end
     if not r.health and not r.armor and r.revives == nil and r.downs == nil
-        and r.condition_icon == nil and r.condition_text == nil
+        and r.condition_icon == nil and r.condition_text == nil and r.local_phase == nil
         and r.health_effects == nil then
         return nil
     end
@@ -1769,6 +1956,7 @@ function ACT:get_actor(slot)
     if r.downs ~= nil then snap.downs = r.downs end
     if r.condition_icon ~= nil then snap.condition_icon = r.condition_icon end
     if r.condition_text ~= nil then snap.condition_text = r.condition_text end
+    if r.local_phase then snap.local_phase, snap.local_seconds = r.local_phase, r.local_seconds end
     if r.health_effects then
         local effects = r.health_effects
         local copy = {}
@@ -1857,8 +2045,41 @@ local function crew_owner_current(src)
     return true
 end
 
+-- Only an identified, live remote occupant can replace the *default* artwork.
+-- A missing field after a publication, or an invalid sample, is not a wait.
+function ACT:crew_waiting_vitals(row, panel, badge)
+    local src = _crew_entries[row.position]
+    if not src or src.ai or src.occupant_token ~= row.occupant_token or src.slot ~= row.slot
+        or not src._unit or not safe_get(unit_live, src._unit) or not crew_owner_current(src)
+        or safe_invoke(src._identity_key, "unit") ~= src._unit
+        or panel ~= get_panel(self._crew_source_mgr, src.slot) or panel._id ~= src.slot
+        or panel._ai ~= false or panel._peer_id ~= src.peer_id then return end
+    local rec = src._character
+    if not rec or not rec.taken or rec.unit ~= src._unit or rec.peer_id ~= src.peer_id
+        or not rec.data or rec.data.panel_id ~= src.slot or rec.data.ai then return end
+    local old = self._vital_history and self._vital_history[src.slot]
+    if old and old.panel ~= panel then old = nil end
+    local r = _reg[src.slot]
+    local h, a = panel._health_data, panel._armor_data
+    local text = badge and safe_invoke(badge, "text")
+    return not (r and r.health) and type(h) == "table" and not (old and old.health_owner == src._unit)
+            and ((h.current == 0 and h.total == 0) or (old and h == old.health)),
+        not (r and r.armor) and type(a) == "table" and not (old and old.armor_owner == src._unit)
+            and ((a.current == 0 and a.total == 0) or (old and a == old.armor)),
+        not (r and r.downs) and text ~= nil and not (old and old.downs_owner == src._unit)
+            and (text == "2x" or (old and old.label == badge and text == old.text))
+end
+
 -- Resolve a remote publication to its current presentation position. A HUD
 -- slot is not a card index, and a reused peer ID is not a NetworkPeer identity.
+-- Only the peer object's explicit signal is authoritative. A native label
+-- can keep a previous occupant's colour or be repainted by set_callsign.
+function ACT:crew_peer_marked(pos, token)
+    local src = _crew_entries[pos]
+    return src and not src.ai and src.occupant_token == token and crew_owner_current(src)
+        and safe_invoke(src._identity_key, "is_cheater") == true
+end
+
 function ACT:crew_native_occupant(slot, peer_id)
     local pos = _crew_by_peer_id[peer_id]
     local entry = pos and _crew_entries[pos]
@@ -1939,6 +2160,10 @@ function ACT:write_crew_native_coverage(out, presented)
             row.armor = not src.ai and metrics and metrics.armor and metrics.armor.valid == true
                 and metrics.armor.provenance == "network_quantized" or false
             row.downs = not src.ai and metrics and finite(metrics.downs) and metrics.downs >= 0 or false
+            row.wait_hp = not src.ai and not (metrics and metrics.health)
+            row.wait_armor = not src.ai and not (metrics and metrics.armor)
+            row.wait_downs = not src.ai and not (metrics and metrics.downs)
+            row.unit_id = src.unit_id
             row.condition = metrics and metrics.condition_icon
             local w, slots = src.weapon, src.ammo_slots
             local selected = w and w.selection_index
@@ -1980,6 +2205,62 @@ function ACT:write_crew_native_coverage(out, presented)
     return out
 end
 
+-- Read only the current TeamAI, never the former human's inventory or
+-- timers. HuskTeamAIDamage inherits local getters but not the host clock.
+function ACT:project_bot(src, copy, stack)
+    local unit, rec, slot = src._unit, src._character, src.slot
+    local tm = get_panel(self._crew_source_mgr, slot)
+    if not src.ai or not rec or not rec.taken or rec.unit ~= unit or not rec.data
+        or rec.data.ai ~= true or rec.data.panel_id ~= slot or not tm or tm._ai ~= true
+        or not unit or not safe_get(unit_live, unit) then return false end
+    local cd = safe_invoke(unit, "character_damage")
+    local dead, dead_ok = safe_invoke(cd, "dead")
+    if dead then copy.phase = "dead"; return false end
+    local mv = safe_invoke(unit, "movement")
+    copy.stopped = type(mv) == "table" and mv._should_stay == true
+    -- Only a normal snapshot owns the stack reservation. A synchronous
+    -- condition/order refresh must not move this badge ahead of its siblings.
+    local bags = stack and kyohud.hud.carry
+    if bags and bags.bot_label then copy.carry_label = bags:bot_label(src, mv) end
+    local r = _reg[slot]
+    local kind, text
+    if r and r.ai and r._condition_owner == tm and r._condition_leaf == tm._condition_icon
+        and r._bot_unit == unit and r._bot_session == self._crew_source_session
+        and r._bot_criminals == self._crew_source_criminals then
+        kind, text = r.condition_icon, r.condition_text
+    end
+    local fatal, fatal_ok = safe_invoke(cd, "fatal")
+    local bleed, bleed_ok = safe_invoke(cd, "bleed_out")
+    local arrested, arrest_ok = safe_invoke(cd, "arrested")
+    local down = bleed or fatal
+    copy.phase = fatal and "fatal" or bleed and "bleedout" or arrested and "arrested"
+        or dead_ok and fatal_ok and bleed_ok and arrest_ok and "normal" or nil
+    -- Explicit mugshots (including client-side cuffs) can arrive with a
+    -- normal damage phase. Only reconstruct unannounced phases from the unit.
+    if not kind or kind == "mugshot_normal" then
+        if down then kind = "mugshot_downed"
+        elseif finite(arrested) and arrested > 0 then kind = "mugshot_cuffed"
+        elseif safe_invoke(mv, "tased") then kind = "mugshot_electrified" end
+    end
+    local remaining
+    if type(cd) == "table" and safe_invoke(Network, "is_server") == true then
+        if kind == "mugshot_cuffed" then
+            remaining = arrested
+        elseif kind == "mugshot_downed" and down then
+            if finite(cd._to_dead_t) then
+                local game = safe_invoke(TimerManager, "game")
+                local now = safe_invoke(game, "time")
+                if finite(now) then remaining = cd._to_dead_t - now end
+            elseif cd._to_dead_t == nil then
+                remaining = cd._to_dead_remaining_t
+            end
+        end
+    end
+    copy.condition_icon, copy.condition_text = kind, text
+    copy.bot_seconds = finite(remaining) and remaining >= 0 and math.ceil(remaining) or nil
+    return true
+end
+
 function ACT:get_crew_snapshot()
     local snap = {}
     for i = 1, 3 do
@@ -1994,6 +2275,7 @@ function ACT:get_crew_snapshot()
                 ai = src.ai,
             }
             if src.name ~= nil then copy.name = src.name end
+            if not src.ai and safe_invoke(src._identity_key, "is_cheater") == true then copy.marked = true end
             if src.level ~= nil then copy.level = src.level end
             if src.rank ~= nil then copy.rank = src.rank end
             if src.unit_id ~= nil then copy.unit_id = src.unit_id end
@@ -2138,15 +2420,15 @@ function ACT:get_crew_snapshot()
                     end
                 end
             else
-                if src.phase ~= nil then copy.phase = src.phase end
-                if src.health then
+                self:project_bot(src, copy, true)
+                if src.health and copy.phase == "normal" then
                     copy.health = {
                         ratio = src.health.ratio,
                         valid = src.health.valid,
                         provenance = src.health.provenance,
                     }
                 end
-                if src.bleedout then
+                if src.bleedout and copy.phase == "bleedout" then
                     copy.bleedout = {
                         ratio = src.bleedout.ratio,
                         valid = src.bleedout.valid,
@@ -2566,6 +2848,8 @@ if RequiredScript == REQUIRED_CONTEXT then
     safe_post(HUDManager, "set_teammate_armor", "KyohHUD_Actors_Armor", on_armor)
     safe_post(HUDManager, "set_teammate_revives", "KyohHUD_Actors_Revives", on_revives)
     safe_post(HUDManager, "set_teammate_condition", "KyohHUD_Actors_Condition", on_condition)
+    safe_post(HUDManager, "pd_start_timer", "KyohHUD_Actors_PhaseTimer", sync_phase)
+    safe_post(HUDManager, "set_ai_stopped", "KyohHUD_Actors_BotOrder", on_ai_stopped)
     safe_post(HUDManager, "set_teammate_delayed_damage", "KyohHUD_Actors_DelayedDamage", ACT._on_delayed_damage)
     safe_post(HUDManager, "set_stored_health", "KyohHUD_Actors_StoredHealth", ACT._on_stored_health)
     safe_post(HUDManager, "set_stored_health_max", "KyohHUD_Actors_StoredHealthMax", ACT._on_stored_health_max)
@@ -2587,6 +2871,7 @@ if RequiredScript == REQUIRED_CONTEXT_PM then
         PlayerManager = getmetatable(managers.player)
     end
     if type(PlayerManager) == "table" then
+        safe_post(PlayerManager, "set_player_state", "KyohHUD_Actors_Phase", local_state_changed)
         safe_post(PlayerManager, "set_synced_deployable_equipment", "KyohHUD_Actors_PM_Deployable", on_pm_synced_deployable_equipment)
         safe_post(PlayerManager, "set_synced_ammo_info", "KyohHUD_Actors_PM_Ammo", on_pm_synced_ammo_info)
         safe_post(PlayerManager, "set_synced_cable_ties", "KyohHUD_Actors_PM_CableTies", on_pm_synced_cable_ties)

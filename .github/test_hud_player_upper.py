@@ -19,7 +19,8 @@ class PlayerUpperTests(unittest.TestCase):
                     if joined then
                         assert(c.r<c.g and c.g<c.b and c.b<.5,'muted gear tint')
                     else
-                        assert(c.r==1 and c.g==1 and c.b==1,'standalone contrast')
+                        assert(math.abs(c.r-18/255)<.001 and math.abs(c.g-26/255)<.001
+                            and math.abs(c.b-34/255)<.001 and math.abs(p:alpha()-.91)<.001,'standalone contrast')
                     end
                 end
                 assert(tile._value:color().r==1 and tile._value:color().b==1)
@@ -137,7 +138,7 @@ class PlayerUpperTests(unittest.TestCase):
                 assert(P._root:x()+count:x()>right and P._root:x()+heart:x()>right,'last column')
                 assert(heart:y()+heart:h()<count:y() and count:y()+count:h()<P._gauge.root:y())
                 assert(math.abs(heart:x()+heart:w()/2-count:x()-count:w()/2)<.05)
-                assert(not P._downs_label:visible() and not P._downs_bg:visible())
+                assert(not P._downs_label:visible() and P._downs_bg:visible())
             end
             check(2)
             local left=E._root:x()

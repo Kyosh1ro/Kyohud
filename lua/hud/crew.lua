@@ -622,6 +622,7 @@ function C:_present_cards(snap, t)
         local card = self._cards[i]
         if card then
             local actor = by_pos[i]
+            card._presented_actor = actor
             local row = actor and self._pickup_rows and self._pickup_rows[actor.slot]
             card._pickup_h = row and row.token == actor.occupant_token and row.reserve or 0
             if actor then
@@ -716,6 +717,68 @@ local function verify_cards(self)
         elseif card.root:visible() then return false end
     end
     return any
+end
+
+-- A condition can start and end between crew paints. Keep the compact
+-- body fixed and update only the already verified occupant. Never show a
+-- card hidden by priority, or take an additional native leaf here.
+function C:on_bot_signal(manager, slot, unit, stopped)
+    if not self._mounted or not self._render_verified or not enabled()
+        or self._manager ~= manager or not panel_alive(self._root) then return end
+    local actors = kyohud.hud.actors
+    if manager ~= actors._crew_source_mgr or not self._root:visible() then return end
+    for i = 1, MAX_CARDS do
+        local src, card = actors._crew_entries[i], self._cards[i]
+        local copy = card and card._presented_actor
+        if src and src.slot == slot and src.ai and src._unit == unit and copy and copy.ai
+            and copy.slot == slot and src.unit_id == copy.unit_id and src.occupant_token == copy.occupant_token
+            and panel_alive(card.root) and card.root:visible() and actors:project_bot(src, copy) then
+            if stopped ~= nil then copy.stopped = stopped end
+            local ok, updated = pcall(card.update, card, copy, self._last_present_time)
+            if not ok or not updated or not card:verify() then
+                self._render_verified, self._verify_ok_now = false, false
+                pcall(hide_card, card)
+                local rt = kyohud.hud.runtime
+                if rt and rt._manager == manager then rt:_h5_release_group("crew_" .. i) end
+            end
+            return
+        end
+    end
+end
+
+-- Only advance a previously painted card, never build a roster from a relay.
+-- The stock color adapter has already preserved the exact held leaf alpha.
+-- Carry, interactions and other fields keep their last detached presentation.
+function C:on_vital(r, key)
+    if not self._mounted or not self._render_verified or not enabled() then return end
+    local hud = kyohud.hud
+    local rt, actors = hud.runtime, hud.actors
+    if not rt or self._manager ~= rt._manager or self._manager ~= managers.hud then return end
+    local pos, token, unit = actors:crew_native_occupant(r.slot, r.peer_id)
+    local shown = pos and self._native_coverage and self._native_coverage[pos]
+    local card = pos and self._cards[pos]
+    local actor = card and card._presented_actor
+    if not actor or not shown or not shown.valid or actor.ai or not unit or unit ~= actor.unit_id
+        or token ~= shown.occupant_token or token ~= actor.occupant_token or shown.slot ~= r.slot
+        or actors._crew_entries[pos]._unit ~= r._vital_unit or not panel_alive(card.root)
+        or not panel_alive(self._root) then return end
+    local group = "crew_" .. pos
+    local held = rt._h5_groups and rt._h5_groups[group]
+    if not held or held._release_pending or held.entry_panel ~= r._vital_panel._panel
+        or held.root_gen ~= rt._generation or held.manager ~= self._manager then return end
+    local ok, shown_root = safe_call(self._root, "visible")
+    if ok ~= CALL_OK or not shown_root then return end
+    local good, updated = pcall(card.sync_vital, card, actor, r, key, self._last_present_time)
+    if not good or not updated then
+        shown.valid = false
+        safe_call(card.root, "set_visible", false)
+        rt:_h5_release_group(group)
+        return
+    end
+    shown[key] = key == "downs" or (r[key] and r[key].valid == true) or false
+    if key == "health" then shown.wait_hp = false
+    elseif key == "armor" then shown.wait_armor = false
+    else shown.wait_downs = false end
 end
 
 function C:_verify_render()

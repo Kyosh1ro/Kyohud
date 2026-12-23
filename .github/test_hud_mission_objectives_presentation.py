@@ -348,6 +348,83 @@ class MissionMountPresentationTests(unittest.TestCase):
 
 
 class ObjectivesEPresentationTests(unittest.TestCase):
+    def test_reminder_tracks_the_live_icon_and_attention_not_the_central_setting(self):
+        from test_hud_central_notices_native import ObjectiveReminderTests
+        lua = ObjectiveReminderTests().reminder((1920, 1080), 'À suivre', 'Fermez la porte')
+        lua.execute(r"""
+            local O=kyohud.hud.objectives
+            local box=hud._hud_objectives._bg_box
+            local p=box:parent()
+            for _,name in ipairs({'left_top','left_bottom','right_top','right_bottom'}) do
+                box:rect({name=name,w=8,h=8})
+            end
+            p:text({name='objective_text',text=body_input,w=200,h=32,font_size=26})
+            p:text({name='amount_text',text='1/3',w=80,h=20,font_size=16})
+            managers.objectives=om
+            local item=om._objectives.gate;item.id='gate';item.current_amount=1;item.amount=3
+            function om:get_active_objectives() return self._objectives end
+            kyohud.settings.enable_objectives=true;rt:refresh_settings(hud)
+            local function current()
+                local row=O._slot_prims[1]
+                assert(O:_verify_render() and O._native_acquired and not icon:visible() and not plate:visible())
+                for _,v in ipairs({row.text,row.amount,row.bg,row.marker}) do assert(notice_gui.visible(v)) end
+                assert(row.text:text()==body_input and row.amount:text()=='1/3')
+                assert(row.marker:y()>=row.bg:y() and row.marker:bottom()<=row.bg:bottom())
+                return row
+            end
+            a.steps(42);local row=current();local y=row.marker:y();local base=row.bg:color().b
+            assert(not root:child('kyohud_announce') and not target_panel:child(edge_name))
+            hud._hud_objectives:remind_objective('other');a.step();near(row.marker:y(),y);near(row.bg:color().b,base)
+            setting=false;om:_remind_objetive('gate');a.step(.1,.1)
+            assert(calls==1 and relays==3 and icon:y()>0 and plate:color().b>.25)
+            assert(not root:child('kyohud_announce') and not target_panel:child(edge_name))
+            assert(current()==row and row.marker:y()>y,'native reminder motion lost behind covered icon')
+            assert(row.bg:color().b>base,'native attention lost behind covered background')
+            local offset=row.marker:y()-y
+            a.step(0,0);near(current().marker:y(),y+offset)
+            a.step(.2,.2);assert(icon:y()==0);near(current().marker:y(),y)
+            setting=true;om:_remind_objetive('gate');a.step(.1,.1);continuous()
+            assert(calls==2 and relays==4 and current()==row);near(row.marker:y(),y+offset)
+            rt:rebuild(hud);row=current();near(row.marker:y(),y+offset);continuous()
+            a.steps(24);assert(plate:color().b==0 and icon:y()==0)
+            near(current().bg:color().b,base);near(row.marker:y(),y)
+            a.step();assert(icon:y()>0 and current().marker:y()>y);near(row.bg:color().b,base)
+            a.steps(15);near(current().marker:y(),y);near(row.bg:color().b,base)
+            assert(not rt._root_panel:child('kyohud_announce') and not target_panel:child(edge_name))
+            assert(calls==2 and relays==4 and #n.sound==0 and #n.sent==0)
+        """)
+
+    def test_reminder_without_completion_leaves_siblings_idle_and_yields_on_loss(self):
+        from test_hud_objectives_visibility import _lua_native_ready
+        lua, ok = _lua_native_ready()
+        self.assertTrue(ok)
+        lua.execute(r"""
+            local r=_test_refs;local O,RT=r.O,r.RT
+            local row=O._slot_prims[1];local marker=row.marker;local y=marker:y()
+            assert(O._native_acquired and O:_verify_render() and row.amount:text()=='0/3')
+            r.native_obj:remind_objective('collect');assert(r.native_obj.reminder_fired=='collect')
+            r.icon_objectivebox:set_y(14)
+            local idle=O._slot_prims[2].text
+            local reads,read=0,idle.text_rect
+            idle.text_rect=function(...) reads=reads+1;return read(...) end
+            RT:update(managers.hud,1.005,.005)
+            assert(marker:y()>y and row.text:text()=='Collect bags' and not r.bg:visible())
+            assert(reads==0,'reminder remeasured unrelated slot')
+            idle.text_rect=read
+            local write=marker.set_shape;marker.set_shape=function() end
+            r.icon_objectivebox:set_y(4);RT:update(managers.hud,1.010,.005)
+            assert(not O._native_acquired and not O._root_panel:visible() and r.icon_objectivebox:visible())
+            marker.set_shape=write;RT:update(managers.hud,1.60,.59)
+            assert(O._native_acquired and O:_verify_render() and O._slot_prims[1].marker==marker)
+            assert(marker:y()>y and not r.icon_objectivebox:visible())
+            local get=r.icon_objectivebox.y;r.icon_objectivebox.y=function() return 0/0 end
+            RT:update(managers.hud,1.61,.01);assert(not O._native_acquired and r.icon_objectivebox:visible())
+            r.icon_objectivebox.y=get;RT:update(managers.hud,2.2,.59)
+            assert(O._native_acquired and O:_verify_render() and row.marker==marker)
+            r.native_obj:_animate_icon_objectivebox(r.icon_objectivebox)
+            RT:update(managers.hud,2.21,.01);assert(math.abs(marker:y()-y)<.01 and O:_verify_render())
+        """)
+
     def test_combined_order_and_immediate_native_fallback(self):
         from test_hud_objectives_visibility import _lua_native_ready
         lua, ok = _lua_native_ready()

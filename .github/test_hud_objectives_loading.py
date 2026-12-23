@@ -274,6 +274,8 @@ class ObjectivesManifestLoadingTests(unittest.TestCase):
             end
 
             _expected_triples = {
+                {"post", "remind_objective", "KyohUD_HUDObj_Remind"},
+                {"post", "_animate_icon_objectivebox", "KyohUD_HUDObj_ReminderEnd"},
                 {"pre", "activate_objective", "KyohUD_HUDObj_ActivateObjective_Pre"},
                 {"pre", "open_right_done", "KyohUD_HUDObj_OpenRightDone_Pre"},
                 {"post", "open_right_done", "KyohUD_HUDObj_OpenRightDone_Post"},
@@ -321,8 +323,8 @@ class ObjectivesManifestLoadingTests(unittest.TestCase):
         self.assertEqual(int(lua.globals()._post_unknown_count),
             int(lua.globals()._pre_unknown_count),
             "unknown context must not register any hooks")
-        self.assertEqual(int(lua.globals()._hudobj_count), 6,
-            "exactly 6 early HUDObjectives registrations, got "
+        self.assertEqual(int(lua.globals()._hudobj_count), 8,
+            "exactly 8 early HUDObjectives registrations, got "
             + str(int(lua.globals()._hudobj_count)))
         self.assertEqual(int(lua.globals()._om_count), 7,
             "exactly 7 OM hooks, got " + str(int(lua.globals()._om_count)))
@@ -330,7 +332,9 @@ class ObjectivesManifestLoadingTests(unittest.TestCase):
             "exactly 2 HUD objective callbacks, got "
             + str(int(lua.globals()._hud_obj_count)))
 
-        hudobj_ids_list = [str(lua.globals()["_hudobj_ids"][i]) for i in range(1, 7)]
+        hudobj_ids_list = [str(lua.globals()["_hudobj_ids"][i]) for i in range(1, 9)]
+        self.assertIn("KyohUD_HUDObj_Remind", hudobj_ids_list)
+        self.assertIn("KyohUD_HUDObj_ReminderEnd", hudobj_ids_list)
         self.assertIn("KyohUD_HUDObj_ActivateObjective_Pre", hudobj_ids_list)
         self.assertIn("KyohUD_HUDObj_OpenRightDone_Pre", hudobj_ids_list)
         self.assertIn("KyohUD_HUDObj_OpenRightDone_Post", hudobj_ids_list)

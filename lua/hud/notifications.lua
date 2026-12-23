@@ -33,38 +33,152 @@ local function remove(v)
         v.parent:remove(v.panel)
     end
 end
--- Only the two gutters live outside the safe HUD. Never stretch or reparent
--- the original message: its font, wrapping and anchor stay in safe units.
-local function extend(v)
-    local hud, gui = managers.hud, managers.gui_data
-    if not gui or not gui.convert_pos_float or not hud.workspace then return end
-    local safe, full = hud:workspace("saferect"), hud:workspace("workspace")
-    if not alive(safe) or not alive(full) or rt._parent_panel:parent() ~= safe:panel() then return end
-    local script = hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2)
-    local parent = script and script.panel
-    local name = "kyohud_notice_edges"
-    if not alive(parent) or parent:parent() ~= full:panel() or parent:child(name) then return end
-    local x,y = v.panel:world_position()
-    local px,py = parent:world_position()
-    local l,t = gui:convert_pos_float(safe,full,x,y)
-    local r,b = gui:convert_pos_float(safe,full,x+v.panel:w(),y+v.panel:h())
-    local w,h = parent:w(),b-t
-    l,r = l-px,r-px
-    if not (l>0 and r>l and r<w and h>0) then return end
-    local edges = parent:panel({name=name,x=0,y=t-py,w=w,h=h,layer=30,visible=false})
-    v.edges = {parent=parent,panel=edges,name=name}
-    edges:rect({name="left",x=0,y=0,w=l,h=h,color=Color(.86,.03,.045,.06)})
-    edges:rect({name="right",x=r,y=0,w=w-r,h=h,color=Color(.31,.03,.045,.06)})
-    edges:set_visible(true)
+-- HUDManager loads the two scripts on different workspaces. Keep all ink
+-- and the gradient in the safe script; the two flat ends never cover it.
+local EDGE_NAME = "kyohud_notice_edges"
+local LEFT_ALPHA, RIGHT_ALPHA = .86, .31
+local function finite(n)
+    return type(n)=="number" and n>-math.huge and n<math.huge
+end
+local function near(a,b)
+    return finite(a) and math.abs(a-b)<.001
+end
+local function shape(p,x,y,w,h)
+    return near(p:x(),x) and near(p:y(),y) and near(p:w(),w) and near(p:h(),h)
 end
 
+-- Accumulate the origin and the intersection of all clipping rectangles in
+-- workspace units. Do not follow parent() above the known screen reference.
+local function bounds(p,reference)
+    local x,y,l,t,r,b = 0,0,0,0,math.huge,math.huge
+    for _=1,8 do
+        if not alive(p) or not p:visible() or not near(p:alpha(),1) then return end
+        local w,h = p:w(),p:h()
+        if not finite(w) or not finite(h) or w<=0 or h<=0 then return end
+        l,t,r,b = math.max(l,0),math.max(t,0),math.min(r,w),math.min(b,h)
+        if r<=l or b<=t then return end
+        if p==reference then return x,y,l,t,r,b end
+        local dx,dy = p:x(),p:y()
+        if not finite(dx) or not finite(dy) then return end
+        x,y,l,t,r,b = x+dx,y+dy,l+dx,t+dy,r+dx,b+dy
+        if not finite(x) or not finite(y) then return end
+        p=p:parent()
+    end
+end
+
+-- A fullscreen sibling outlives a safe-root rebuild. Keep at most one
+-- unretired handle and never reuse a name as proof of ownership.
+local function retire_edges(e)
+    remove(e)
+    return not attached(e)
+end
+function M:retry_edges()
+    if not self.retiring then return true end
+    local ok,gone=pcall(retire_edges,self.retiring)
+    if ok and gone then self.retiring=nil; return true end
+    return false
+end
 local function drop_edges(v)
-    if v and v.edges then pcall(remove,v.edges); v.edges=nil end
+    if v and v.edges then
+        M.retiring,v.edges=v.edges,nil
+        return M:retry_edges()
+    end
+    return true
+end
+
+local function side(e,name,x,w,h,opacity)
+    local panel,p = e.panel,e[name]
+    if w<=0 then return not panel:child(name) end
+    if p and not alive(p) then e[name]=nil; p=nil end
+    if not p then
+        if panel:child(name) then return false end
+        p=panel:rect({name=name,x=x,y=0,w=w,h=h,color=Color(1,.03,.045,.06)})
+        if not alive(p) then return false end
+        e[name]=p
+        p:set_alpha(opacity)
+    end
+    if not alive(p) or panel:child(name)~=p or p:parent()~=panel or not p:visible()
+        or not shape(p,x,0,w,h) then return false end
+    local c=p:color()
+    return near(c.r,.03) and near(c.g,.045) and near(c.b,.06) and near(c.a,opacity)
+end
+
+local function margins(v)
+    local hud,gui = managers.hud,managers.gui_data
+    if not gui or not gui.convert_pos_float or not hud.workspace then return end
+    local safe,full = hud:workspace("saferect"),hud:workspace("workspace")
+    if not alive(safe) or not alive(full) or safe==full then return end
+    local config = gui._workspace_configuration
+    local from,to = config and config[safe:key()],config and config[full:key()]
+    if not from or from.workspace_object~="screen" or not to or to.workspace_object~="screen" then return end
+    local safe_root,screen = safe:panel(),full:panel()
+    if not alive(safe_root) or not alive(screen) then return end
+    local script = hud:script(PlayerBase.PLAYER_INFO_HUD_PD2)
+    if not script or script.panel~=rt._parent_panel or v.parent:parent()~=script.panel then return end
+    local x,y,x1,y1,x2,y2 = bounds(v.parent,safe_root)
+    if not x then return end
+    local p = v.panel
+    x,y = x+p:x(),y+p:y()
+    local w,h = p:w(),p:h()
+    if x<x1-.001 or y<y1-.001 or x+w>x2+.001 or y+h>y2+.001 then return end
+    local l,t = gui:convert_pos_float(safe,full,x,y)
+    local r,b = gui:convert_pos_float(safe,full,x+w,y+h)
+    local width = screen:w()
+    if not finite(width) or not finite(l) or not finite(t) or not finite(r) or not finite(b)
+        or l<-.001 or r<=l or r>width+.001 or t<0 or b<=t or b>screen:h()
+        or not near((r-l)/w,(b-t)/h) then return end
+    if l<.001 then l=0 end
+    if width-r<.001 then r=width end
+    if l==0 and r==width then return drop_edges(v) end
+    local full_script = hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2)
+    local parent = full_script and full_script.panel
+    local px,py,left,top,right,bottom = bounds(parent,screen)
+    if not px or left>.001 or top>t+.001 or right<width-.001 or bottom<b-.001 then return end
+    return parent,-px,t-py,width,b-t,l,r
+end
+
+local function extend(v,alpha)
+    if M.retiring and not M:retry_edges() then return end
+    local parent,x,y,w,h,l,r=margins(v)
+    if not parent or parent==true then return parent end
+    local e=v.edges
+    if e and (e.parent~=parent or not attached(e) or not shape(e.panel,x,y,w,h)
+        or e.left_end~=l or e.right_start~=r) then
+        if not drop_edges(v) then return end
+        e=nil
+    end
+    if not e then
+        if parent:child(EDGE_NAME) then return end
+        local p=parent:panel({name=EDGE_NAME,x=x,y=y,w=w,h=h,layer=30,visible=false})
+        e={parent=parent,panel=p,name=EDGE_NAME,left_end=l,right_start=r}
+        v.edges=e
+        if not attached(e) or not shape(p,x,y,w,h) then return end
+    end
+    if not side(e,"left",0,l,h,LEFT_ALPHA) or not side(e,"right",r,w-r,h,RIGHT_ALPHA) then return end
+    local p=e.panel
+    if not near(p:alpha(),alpha) then p:set_alpha(alpha) end
+    if not p:visible() then p:set_visible(true) end
+    return p:visible() and near(p:alpha(),alpha)
+end
+
+local function backdrop(v,alpha)
+    local bg=v.gradient
+    if not alive(bg) or bg:parent()~=v.panel or v.panel:child("notice_gradient")~=bg
+        or not bg:visible() or not near(bg:alpha(),1) or bg:layer()~=0 then return false end
+    local ok,wide=pcall(extend,v,alpha)
+    if not ok or not wide then drop_edges(v) end
+    -- With unqualified margins show one deliberately inset, symmetric plate.
+    local x=ok and wide and 0 or v.inset
+    local w,h=v.width-2*x,v.panel:h()
+    if shape(bg,x,0,w,h) then return true end
+    bg:set_shape(x,0,w,h)
+    return shape(bg,x,0,w,h)
 end
 
 function M:destroy()
     -- The runtime removes the safe root, not its fullscreen siblings.
     drop_edges(self.announce)
+    self:retry_edges()
     self.announce, self.hint, self.wave = nil, nil, nil
 end
 
@@ -88,17 +202,24 @@ local function label(panel, name, value, x, y, w, h, size, color, align)
     assert(tw > 0 and th > 0 and tw <= w+.5 and th <= h+.5 and size >= 9
         and text:text() == value and text:visible() and text:alpha() > 0 and text:parent() == panel
         and math.abs(text:font_size()-size) < .6 and math.abs(text:w()-w) < .6)
-    return tw
+    return tw,size
 end
 
-local function strip(p, x, y, w, h, color, slant)
-    if slant and p.polygon and Vector3 then
-        local shape = p:polygon({x=x,y=y,w=w+slant,h=h,color=color,layer=1})
-        local a,b,c,d = Vector3(slant,0,0),Vector3(w+slant,0,0),Vector3(w,h,0),Vector3(0,h,0)
-        shape:add_triangles({a,b,c,a,c,d})
-        return shape
+local function strip(p, name, x, y, w, h, color, slant)
+    if slant and rt.mark_bitmap then
+        local shape, mark = rt:mark_bitmap(p, {name=name, x=x, y=y, w=w+slant, h=h,
+            color=color, layer=1}, "band", slant)
+        if shape then return shape end
+        assert(mark ~= false)
     end
-    return p:rect({x=x,y=y,w=w,h=h,color=color,layer=1})
+    assert(not p:child(name))
+    return assert(p:rect({name=name,x=x+(slant or 0)*.5,y=y,w=w,h=h,color=color,layer=1}))
+end
+
+local function wave_accent(prim, ink)
+    local c = prim:color()
+    return prim:visible() and prim:alpha() > 0 and prim:w() > 0 and prim:h() > 0
+        and math.abs(c.r-ink.r)<.001 and math.abs(c.g-ink.g)<.001 and math.abs(c.b-ink.b)<.001
 end
 
 -- Gold tier: same safe band for the fullscreen reward workspace and waves.
@@ -126,23 +247,25 @@ local function gold_band(v, title, body, w, h, e)
         layer=v.key == "challenge" and 1000 or 30,visible=false})
     v.panel = p
     local gold, white = Color(1,1,.82,.41),Color(1,1,1,1)
+    local ink = v.accent or gold
     local wing = 72*e
     local count = v.rewards and #v.rewards or 0
     assert(count <= 3)
     local right = count>0 and width*.26 or wing
     local inner = width-wing-right
-    strip(p,0,0,width-14*e,height,Color(.89,.065,.060,.047),14*e)
-    strip(p,wing,0,inner,height,Color(.86,.43,.28,.085),12*e)
-    strip(p,wing+12*e,0,inner,2*e,gold)
-    strip(p,wing,height-2*e,inner,2*e,gold)
+    strip(p,"notice_band_1",0,0,width-14*e,height,Color(.89,.065,.060,.047),14*e)
+    strip(p,"notice_band_2",wing,0,inner,height,Color(.86,.43,.28,.085),12*e)
+    local top = strip(p,"wave_accent_top",wing+12*e,0,inner,2*e,ink)
+    local bottom = strip(p,"wave_accent_bottom",wing,height-2*e,inner,2*e,ink)
+    if v.accent then assert(wave_accent(top, ink) and wave_accent(bottom, ink)) end
     local texture, rect
     if v.icon then texture,rect = tweak_data.hud_icons:get_icon_or(v.icon,nil) end
     if texture then
         emblem(p,texture,rect,14*e,14*e,52*e)
     else
-        strip(p,33*e,22*e,6*e,36*e,gold,9*e)
+        strip(p,"notice_band_3",33*e,22*e,6*e,36*e,ink,9*e)
     end
-    if count == 0 then strip(p,width-47*e,22*e,6*e,36*e,gold,9*e) end
+    if count == 0 then strip(p,"notice_band_4",width-47*e,22*e,6*e,36*e,ink,9*e) end
     for i=1,count do
         local item = v.rewards[i]
         local value = managers.localization:text(item.name_id)
@@ -155,6 +278,27 @@ local function gold_band(v, title, body, w, h, e)
     label(p,"body",utf8.to_upper(body),wing+22*e,33*e,inner-32*e,41*e,31*e,white,"center")
     p:set_visible(true)
     assert(attached(v) and p:visible() and p:alpha()>0 and p:w()>0 and p:h()>0)
+end
+
+local function announcement_label(v,name,text,value,y,h,size)
+    if not alive(text) or text:parent()~=v.panel or v.panel:child(name)~=text
+        or not text:visible() or not near(text:alpha(),1) or text:layer()~=3 or text:text()~=value
+        or not near(text:font_size(),size) then return false end
+    local color=text:color()
+    local title=name=="title"
+    if not near(color.a,1) or not near(color.r,1) or not near(color.g,title and .79 or 1)
+        or not near(color.b,title and .34 or 1) then return false end
+    local w=v.width-2*v.padding
+    local _,_,tw,th=text:text_rect()
+    return shape(text,v.padding,y,w,h) and finite(tw) and finite(th)
+        and tw>0 and th>0 and tw<=w+.5 and th<=h+.5
+end
+
+local function announcement_ink(v)
+    local h,split=v.band_height,v.split
+    return v.panel:layer()==30 and shape(v.panel,0,v.height*.326-h/2,v.width,h)
+        and announcement_label(v,"body",v.body,v.body_text,split,h-split,v.body_size)
+        and (split==0 or announcement_label(v,"title",v.title,v.title_text,2*v.scale,split,v.title_size))
 end
 
 local function compose(v, title, body)
@@ -173,16 +317,24 @@ local function compose(v, title, body)
         local tw = label(p,"body",body,w*.05,0,w*.90,height,24*e,white,"center")
         local width = tw+46*e
         local x = (w-width)/2
-        strip(p,x,0,width,height,Color(.84,.035,.06,.085),7*e)
-        strip(p,x,0,5*e,height,gold,7*e)
+        strip(p,"notice_band_1",x,0,width,height,Color(.84,.035,.06,.085),7*e)
+        strip(p,"notice_band_2",x,0,5*e,height,gold,7*e)
     else
         local x = math.max(w*.052,(w-1440*e)/2)
-        p:gradient({x=0,y=0,w=w,h=height,layer=0,orientation="horizontal",
-            gradient_points={0,Color(.86,.03,.045,.06),.52,Color(.67,.03,.045,.06),1,Color(.31,.03,.045,.06)}})
-        strip(p,x-19*e,10*e,5*e,50*e,gold,9*e)
+        v.inset=math.min(w*.02,x-24*e)
+        v.gradient=p:gradient({name="notice_gradient",x=0,y=0,w=w,h=height,layer=0,orientation="horizontal",
+            gradient_points={0,Color(LEFT_ALPHA,.03,.045,.06),.52,Color(.67,.03,.045,.06),1,Color(RIGHT_ALPHA,.03,.045,.06)}})
+        strip(p,"notice_band_1",x-19*e,10*e,5*e,50*e,gold,9*e)
         local split = title and title ~= "" and 27*e or 0
-        if split > 0 then label(p,"title",title,x,2*e,w-2*x,split,20*e,gold,"left") end
-        label(p,"body",body,x,split,w-2*x,height-split,30*e,white,"left")
+        v.padding,v.split,v.scale,v.band_height=x,split,e,height
+        local ignored
+        if split > 0 then ignored,v.title_size=label(p,"title",title,x,2*e,w-2*x,split,20*e,gold,"left") end
+        ignored,v.body_size=label(p,"body",body,x,split,w-2*x,height-split,30*e,white,"left")
+        -- The coroutine starts immediately, before its first dt. A graphical
+        -- reflow keeps the existing fade rather than restarting the message.
+        v.alpha = v.alpha or .01
+        p:set_alpha(v.alpha)
+        assert(near(p:alpha(),v.alpha))
     end
     p:set_visible(true)
     assert(attached(v) and p:visible() and p:alpha()>0 and p:w()==w and p:h()>0)
@@ -190,7 +342,7 @@ local function compose(v, title, body)
     v.body, v.title = assert(p:child("body")), p:child("title")
     v.body_text, v.title_text = body, title
     v.width, v.height = w,h
-    if not hint and not pcall(extend,v) then drop_edges(v) end
+    if not hint then assert(announcement_ink(v) and backdrop(v,p:alpha())) end
 end
 
 local function build(v, title, body)
@@ -221,25 +373,54 @@ local function readable(text,value)
     return alive(text) and text:visible() and text:alpha()>0 and text:text()==value
 end
 local function frame(v, alpha)
-    if not enabled() or v.parent ~= rt._root_panel or not attached(v) then return false end
-    if v.width ~= v.parent:w() or v.height ~= v.parent:h() or not readable(v.body,v.body_text)
-        or (v.title and not readable(v.title,v.title_text)) then return false end
+    if not enabled() then return false end
+    if v.key=="announce" then
+        local root=rt._root_panel
+        if v.owner~=managers.hud._hud_presenter or v.owner._hud_panel~=rt._parent_panel then return false end
+        if v.parent~=root or v.width~=root:w() or v.height~=root:h() then
+            drop_edges(v)
+            if v.parent==root then remove(v) end
+            v.parent,v.panel,v.alpha=root,nil,alpha
+            compose(v,v.title_text,v.body_text)
+            return true
+        end
+    end
+    if v.parent~=rt._root_panel or not attached(v) then return false end
+    if v.key=="announce" then
+        if not announcement_ink(v) then return false end
+    elseif v.width ~= v.parent:w() or v.height ~= v.parent:h() or not readable(v.body,v.body_text) then
+        return false
+    end
     if v.key == "hint" and v.wave ~= M.wave then
         v.wave = M.wave
         v.panel:set_center_y(v.height*(v.wave and .25 or .234))
     end
     if alpha ~= v.alpha then
         v.panel:set_alpha(alpha)
-        if v.edges and attached(v.edges) then v.edges.panel:set_alpha(alpha) end
         v.alpha=alpha
     end
-    return v.panel:visible() and v.parent:visible() and v.panel:alpha()>0
+    return v.panel:visible() and v.parent:visible() and near(v.panel:alpha(),alpha)
+        and (v.key=="hint" or backdrop(v,alpha))
 end
+
+-- Runtime layout/visibility can change without the animation receiving dt.
+-- The fullscreen sibling is not destroyed with the safe root. Never access
+-- the old root's children on teardown, or advance the native FIFO here.
+function M:layout_announcement(show)
+    local v=self.announce
+    if not v then return end
+    if show then
+        local ok,valid=pcall(frame,v,v.alpha)
+        if ok and valid then return end
+    end
+    drop_edges(v)
+end
+
 local function playback(v, seconds, hint)
     local elapsed, closing = 0, nil
     while true do
         local dt = coroutine.yield()
-        if M[v.key] ~= v then return end
+        if M[v.key] ~= v then return nil,true end
         elapsed = elapsed + dt
         if not closing and ((not hint or seconds ~= -1) and elapsed >= seconds+.12
             or hint and v.owner._stop) then closing = hint and .14 or .5 end
@@ -261,7 +442,8 @@ if present then
     Hooks:OverrideFunction(HUDPresenter,"_animate_present_information",function(owner,panel,params)
         local ok,v = pcall(start,owner,panel,"announce",params.has_title)
         if not ok or not v then return present(owner,panel,params) end
-        local left = playback(v,params.seconds,false)
+        local left,cancelled = playback(v,params.seconds,false)
+        if cancelled then return end
         if left then
             params.seconds = left
             return present(owner,panel,params)
@@ -274,7 +456,8 @@ if show then
     Hooks:OverrideFunction(HUDHint,"_animate_show",function(owner,panel,done,seconds,text)
         local ok,v = pcall(start,owner,panel,"hint",false,text)
         if not ok or not v then return show(owner,panel,done,seconds,text) end
-        local left = playback(v,seconds,true)
+        local left,cancelled = playback(v,seconds,true)
+        if cancelled then return end
         if left then return show(owner,panel,done,left,text) end
         owner._stop = false
         done()
@@ -336,7 +519,7 @@ local function wave_animation(panel,v)
     end
     release(v)
 end
-local function wave(corner,mode,body,finished)
+local function wave(corner,mode,body,finished,color)
     if not enabled() or kyohud.settings.enable_assault ~= true or managers.hud._hud_assault_corner ~= corner
         or corner._hud_panel ~= rt._parent_panel or not corner:should_display_waves() then return end
     local job = managers.job
@@ -344,11 +527,16 @@ local function wave(corner,mode,body,finished)
         or corner._max_waves < 1 then return end
     if mode == "safehouse" then
         if job:current_level_id() ~= "chill_combat" or managers.skirmish:is_skirmish() then return end
-        if finished then body = corner:wave_popup_string_end() else body = corner:wave_popup_string_start() end
+        if finished then body,color = corner:wave_popup_string_end(),corner._assault_survived_color
+        else body,color = corner:wave_popup_string_start(),corner._assault_color end
     end
     local title = corner:get_completed_waves_string()
     release(M.wave)
-    local v = build({key="wave",name="kyohud_wave",parent=rt._root_panel,owner=corner},title,body)
+    -- The same wording can be used on entry and survival. Use the actual
+    -- corner tint, never the translated label or a guessed wave number.
+    if color ~= nil and not (color.r >= 0 and color.r <= 1 and color.g >= 0 and color.g <= 1
+        and color.b >= 0 and color.b <= 1 and color.a > 0 and color.a <= 1) then return end
+    local v = build({key="wave",name="kyohud_wave",parent=rt._root_panel,owner=corner,accent=color},title,body)
     if not v then return end
     if M.challenge then v.panel:set_visible(false) end
     local ok = pcall(v.panel.animate,v.panel,wave_animation,v)
@@ -362,7 +550,7 @@ local corner = HUDAssaultCorner
 local popup = stock(corner,"_popup_wave","hudassaultcorner")
 if popup then
     Hooks:OverrideFunction(corner,"_popup_wave",function(owner,text,color)
-        local ok,shown = pcall(wave,owner,"skirmish",text)
+        local ok,shown = pcall(wave,owner,"skirmish",text,nil,color)
         if not ok or not shown then return popup(owner,text,color) end
     end)
 end

@@ -10,9 +10,8 @@ local FONT = "fonts/font_medium_mf"
 local WHITE = Color(1, 1, 1)
 local JOINED_TILE = Color(39/255, 52/255, 66/255) -- #273442
 local TILE_ALPHA = .72
-local STANDALONE_ALPHA = .08
-local CELL_ACCENT = Color(149/255, 201/255, 213/255) -- #95c9d5
-local CELL_ACCENT_H = 3
+local STANDALONE_ALPHA = .91
+local NIGHT = Color(18/255, 26/255, 34/255)
 local DIM = Color(0.7, 0.7, 0.7)
 local ACCENT = Color(1, 0.8, 0.3)
 local ORANGE = Color(1, 0.63, 0.12)
@@ -61,14 +60,6 @@ local function near_style(a,b) return finite(a) and finite(b) and math.abs(a-b) 
 local function style(p,color,alpha)
     local c=p:color()
     return c and near_style(c.r,color.r) and near_style(c.g,color.g) and near_style(c.b,color.b) and near_style(p:alpha(),alpha)
-end
-local function set_static(v,x,y,z)
-    local fn=mvector3 and mvector3.set_static
-    if type(fn)~="function" then
-        error("mvector3.set_static unavailable")
-    end
-    fn(v,x,y,z)
-    return true
 end
 local function trim(text)
     local n = #text
@@ -305,7 +296,7 @@ function Row:cell_width(value,e,both)
 end
 
 function Row:cell_layout(x,y,w,h,e,both,joined)
-    self._tile_tint=joined and JOINED_TILE or WHITE
+    self._tile_tint=joined and JOINED_TILE or NIGHT
     self._tile_alpha=joined and TILE_ALPHA or STANDALONE_ALPHA
     local g=self._geometry
     if g and g.x==x and g.y==y and g.w==w and g.h==h and self._tile==e and self._cell_both==(both==true) then return end
@@ -343,136 +334,141 @@ function Row:_cell_shapes(icon)
     local value_w=charging and body_w or math.min(body_w,self._cell_value_w or body_w)
     local track_h=math.max(1,2*e)
     local track_y=g.h-3*e
-    local accent_h=math.min(g.h,CELL_ACCENT_H*e)
     local shapes={label={center-body_w/2,top,body_w,image_h},value={center-value_w/2,top+image_h+gap,value_w,24*e},
         icon={center-iw/2,top+(image_h-ih)/2,iw,ih},background={left,0,body_w,g.h},cut={g.w-8*e,0,8*e,g.h},left={0,0,8*e,g.h},
-        accent={left,g.h-accent_h,body_w,accent_h},
         track={left,track_y,body_w,track_h},fill={left,track_y,0,track_h}}
     self._cell_shapes_cache={w=g.w,h=g.h,e=e,both=both,value_w=self._cell_value_w,
         charging=charging,icon=icon~=nil,icon_w=icon_w,icon_h=icon_h,shapes=shapes}
     return shapes
 end
 
-function Row:_reveal_vectors(key,count)
-    local store=self._reveal_vectors_cache
-    if not store then store={};self._reveal_vectors_cache=store end
-    local vectors=store[key]
-    if not vectors then
-        vectors={}
-        for i=1,count do
-            local v=Vector3()
-            set_static(v,0,0,0)
-            vectors[i]=v
-        end
-        store[key]=vectors
-    end
-    return vectors
+-- Both crops are cut out of the same tile used at nominal width. A wider
+-- quantity changes only the rectangular centre. The fill samples the bottom
+-- fraction of those very same columns: no clipping by the parent required.
+local LEFT, RIGHT = {11,40,8,80}, {45,40,8,80}
+local function whole_tile(self,g)
+    local e=self._tile
+    return self._cell_surface and self._cell_both and math.abs(g.w-42*e)<.001
+        and (math.abs(g.h-80*e)<.001 or math.abs(g.h-60*e)<.001) or false
 end
 
--- Bottom-up fill clipped analytically. The owned reveal is only a window at
--- global y=H*(1-p); every child bbox and mesh stays inside its local 0..fillH
--- box, so nothing depends on parent clipping. Meshes are persistent and are
--- rewritten in place only when their inputs change.
-function Row:_sync_reveal(s,p,repair_style)
-    if repair_style==nil then repair_style=true end
-    local reveal=self._recharge_reveal
-    local g=self._geometry
-    if not live(reveal) or not g then return false end
-    p=math.min(1,math.max(0,p or 0))
-    local both=self._cell_both==true
-    local need_left=both and s.left[3]>0 and s.left[4]>0
-    local fill_h=g.h*p
-    local left_w=s.left[3]
-    local cut_full=s.cut[3]
-    local cut_w=cut_full*p
-    local body=s.background
-    local paint
-    if repair_style then
-        paint=function(prim)
-            prim:set_color(ORANGE);prim:set_alpha(REVEAL_ALPHA);prim:set_layer(1)
+local function piece(self,root,key,name,layer,crop)
+    local p=self[key]
+    local surface=crop and self._cell_surface
+    if not live(p) then
+        if root:child(name) then return false end
+        local cfg={name=name,layer=layer,visible=false}
+        if surface then
+            cfg.texture=surface.texture
+            cfg.texture_rect=crop
+            p=root:bitmap(cfg)
+        else
+            p=root:rect(cfg)
         end
+        self[key]=p
     end
-    if not (live(self._reveal_bg) and live(self._reveal_cut)
-        and ((need_left and live(self._reveal_left)) or (not need_left and not live(self._reveal_left)))
-        and self._reveal_w==g.w and self._reveal_h==g.h
-        and self._reveal_e==self._tile and self._reveal_both==both) then
-        remove(reveal,self._reveal_bg);remove(reveal,self._reveal_left);remove(reveal,self._reveal_cut)
-        self._reveal_bg=nil;self._reveal_left=nil;self._reveal_cut=nil
-        self._reveal_bg=reveal:rect({name="reveal_background",layer=1,color=ORANGE})
-        if need_left then
-            self._reveal_left=reveal:polygon({name="reveal_left",layer=1,x=0,y=0,w=left_w,h=0,
-                triangles=self:_reveal_vectors("left",6),color=ORANGE})
-        end
-        self._reveal_cut=reveal:polygon({name="reveal_cut",layer=1,x=s.cut[1],y=0,w=0,h=0,
-            triangles=self:_reveal_vectors("cut",3),color=ORANGE})
-        self._reveal_w=g.w;self._reveal_h=g.h;self._reveal_e=self._tile;self._reveal_both=both
-        self._reveal_mesh_p=nil;self._reveal_mesh_left=nil
-        self._reveal_mesh_cut=nil;self._reveal_mesh_h=nil
-        self._reveal_shown=nil
+    if not live(p) or p:parent()~=root or root:child(name)~=p then return false end
+    if surface and not surface:matches(p,layer==0 and crop or nil) then return false end
+    p:set_layer(layer)
+    if layer==0 then
+        p:set_color(self._tile_tint);p:set_alpha(self._tile_alpha);p:set_visible(true)
+    else
+        p:set_color(ORANGE);p:set_alpha(REVEAL_ALPHA)
     end
-    shape(self._reveal_bg,body[1],0,body[3],fill_h)
-    if need_left then shape(self._reveal_left,0,0,left_w,fill_h) end
-    shape(self._reveal_cut,s.cut[1],0,cut_w,fill_h)
-    if self._reveal_mesh_p~=p or self._reveal_mesh_left~=left_w
-        or self._reveal_mesh_cut~=cut_full or self._reveal_mesh_h~=fill_h then
-        if need_left then
-            local v=self:_reveal_vectors("left",6)
-            set_static(v[1],left_w*p,0,0);set_static(v[2],left_w,0,0);set_static(v[3],left_w,fill_h,0)
-            set_static(v[4],left_w*p,0,0);set_static(v[5],left_w,fill_h,0);set_static(v[6],0,fill_h,0)
-            self._reveal_left:clear()
-            self._reveal_left:add_triangles(v)
-        end
-        local v=self:_reveal_vectors("cut",3)
-        set_static(v[1],0,0,0);set_static(v[2],cut_w,0,0);set_static(v[3],0,fill_h,0)
-        self._reveal_cut:clear()
-        self._reveal_cut:add_triangles(v)
-        self._reveal_mesh_p=p;self._reveal_mesh_left=left_w
-        self._reveal_mesh_cut=cut_full;self._reveal_mesh_h=fill_h
+    return true
+end
+
+local function retire(self,root,key,name)
+    local p=self[key]
+    if live(p) then
+        if not live(root) or p:parent()~=root or root:child(name)~=p then return false end
+        root:remove(p)
+        if root:child(name) then return false end
     end
+    self[key]=nil
+    return true
+end
+
+local function discard_sides(self)
+    self._reveal_crop=nil
+    return retire(self,self._root,"_cell_bg",TILE_NAME)
+        and retire(self,self._root,"_cell_cut","cell_cut")
+        and retire(self,self._root,"_cell_left_cut","cell_left_cut")
+        and retire(self,self._recharge_reveal,"_reveal_left","reveal_left")
+        and retire(self,self._recharge_reveal,"_reveal_cut","reveal_cut")
+end
+
+local function slice_matches(p,x,h)
+    -- Diesel need not expose the rectangle. Check it when observable, but
+    -- always require a successful setter and a verified texture binding.
+    if type(p.texture_rect)~="function" then return true end
+    local cx,cy,cw,ch=p:texture_rect()
+    return cx==x and cw==8 and near_style(cy,120-h) and near_style(ch,h)
+end
+
+local function set_slice(p,x,h)
+    return type(p.set_texture_rect)=="function" and p:set_texture_rect(x,120-h,8,h)~=false
+        and slice_matches(p,x,h)
+end
+
+function Row:_sync_reveal(s,p,repair)
+    local rv,g=self._recharge_reveal,self._geometry
+    if not live(rv) or not g then return false end
+    local both=self._cell_both
+    if repair then
+        if not piece(self,rv,"_reveal_bg","reveal_background",1)
+            or not piece(self,rv,"_reveal_cut","reveal_cut",1,RIGHT) then return false end
+        if both then
+            if not piece(self,rv,"_reveal_left","reveal_left",1,LEFT) then return false end
+        elseif not retire(self,rv,"_reveal_left","reveal_left") then return false end
+        rv:set_alpha(1);rv:set_layer(1)
+    end
+    local h=g.h*p
     local shown=p>0
-    if repair_style then
-        paint(self._reveal_bg);paint(self._reveal_cut)
-        if need_left then paint(self._reveal_left) end
-        reveal:set_alpha(1);reveal:set_layer(1)
+    shape(self._reveal_bg,s.background[1],0,s.background[3],h)
+    shape(self._reveal_cut,s.cut[1],0,s.cut[3],h)
+    if both then shape(self._reveal_left,0,0,s.left[3],h) end
+    if shown and self._cell_surface and (repair or self._reveal_crop~=p) then
+        local height=80*p
+        if not set_slice(self._reveal_cut,RIGHT[1],height)
+            or (both and not set_slice(self._reveal_left,LEFT[1],height)) then return false end
+        self._reveal_crop=p
     end
-    if repair_style or self._reveal_shown~=shown then
+    if repair or self._reveal_shown~=shown then
         self._reveal_bg:set_visible(shown)
         self._reveal_cut:set_visible(shown)
-        if need_left then self._reveal_left:set_visible(shown) end
+        if both then self._reveal_left:set_visible(shown) end
         self._reveal_shown=shown
     end
     return true
 end
 
--- The mask fits only the nominal width. Stretching a wide count would move
--- the 8-unit edges away from the analytic recharge overlay. Keep the polygon
--- path for that row until remount, also after a bad texture or factory call.
-local function tile_fits(self,g)
-    local e=self._tile
-    return self._cell_both and math.abs(g.w-42*e)<.001 and (math.abs(g.h-80*e)<.001 or math.abs(g.h-60*e)<.001)
-end
-
-local function tile_valid(self)
-    local bg,root=self._cell_bg,self._root
-    return live(bg) and root:child(TILE_NAME)==bg and bg:parent()==root
-        and self._cell_surface:matches(bg,TILE_CROP)
-end
-
-local function paint_background(self,p)
-    p:set_color(self._tile_tint);p:set_alpha(self._tile_alpha or STANDALONE_ALPHA);p:set_visible(true)
-end
-
-local function draw_tile(self,g)
-    if not self._cell_bg then
-        if self._root:child(TILE_NAME) then return false end
-        self._cell_bg=self._root:bitmap({name=TILE_NAME,layer=0,texture=self._cell_surface.texture,
-            texture_rect=TILE_CROP,visible=false})
+local function draw_tile(self,g,s)
+    local whole=whole_tile(self,g)
+    if self._whole_tile~=nil and self._whole_tile~=whole and not discard_sides(self) then return false end
+    self._whole_tile=whole
+    if not piece(self,self._root,"_cell_bg",TILE_NAME,0,whole and TILE_CROP) then return false end
+    if whole then
+        shape(self._cell_bg,0,0,g.w,g.h)
+    else
+        if not piece(self,self._root,"_cell_cut","cell_cut",0,RIGHT) then return false end
+        shape(self._cell_bg,unpack(s.background));shape(self._cell_cut,unpack(s.cut))
+        if self._cell_both then
+            if not piece(self,self._root,"_cell_left_cut","cell_left_cut",0,LEFT) then return false end
+            shape(self._cell_left_cut,unpack(s.left))
+        elseif not retire(self,self._root,"_cell_left_cut","cell_left_cut") then return false end
     end
-    if not tile_valid(self) then return false end
-    local bg=self._cell_bg
-    shape(bg,0,0,g.w,g.h)
-    bg:set_layer(0)
-    paint_background(self,bg)
+    if self._progress~=nil then
+        if not live(self._recharge_reveal) then
+            if self._root:child(REVEAL_NAME) then return false end
+            self._recharge_reveal=self._root:panel({name=REVEAL_NAME,layer=1})
+        end
+        shape(self._recharge_reveal,0,g.h*(1-self._progress),g.w,g.h*self._progress)
+        if not self:_sync_reveal(s,self._progress,true) then return false end
+        self._recharge_reveal:set_visible(true)
+    elseif live(self._recharge_reveal) then
+        self._recharge_reveal:set_visible(false)
+    end
     return true
 end
 
@@ -508,40 +504,21 @@ function Row:_render_cell(label,value,progress,selected,icon)
     self._progress=progress
     self._selected=selected==true
     self._icon_descriptor=icon
-    local ok=pcall(function()
+    local ok,complete=pcall(function()
         local g=self._geometry
         shape(self._root,g.x,g.y,g.w,g.h)
         if icon and not live(self._icon) then
             self._icon=self._root:bitmap({name="icon",layer=2,texture=icon.texture,texture_rect=icon.rect})
         end
         local s=self:_cell_shapes(icon)
-        local surface=self._cell_surface
-        if surface then
-            local drawn,valid
-            if tile_fits(self,g) then drawn,valid=pcall(draw_tile,self,g) end
-            if not drawn or not valid then
-                if not surface.retire(self._root,TILE_NAME,self._cell_bg) then return end
-                self._cell_surface=nil
-                self._cell_bg=nil
-            end
-        end
-        if not self._cell_surface then self:_draw_cell_polygons(s) end
-        if self._progress~=nil then
-            if not live(self._recharge_reveal) then
-                self._recharge_reveal=self._root:panel({name=REVEAL_NAME,layer=1})
-            end
-            shape(self._recharge_reveal,0,g.h*(1-self._progress),g.w,g.h*self._progress)
-            self:_sync_reveal(s,self._progress)
-            self._recharge_reveal:set_visible(true)
-        elseif live(self._recharge_reveal) then
-            self._recharge_reveal:set_visible(false)
+        local drawn,valid=pcall(draw_tile,self,g,s)
+        if not drawn or not valid then
+            -- Never mix a straight cell with an angled reveal, or vice versa.
+            if not self._cell_surface or not discard_sides(self) then return false end
+            self._cell_surface=nil
+            if not draw_tile(self,g,s) then return false end
         end
         shape(self._label,unpack(s.label));shape(self._value,unpack(s.value))
-        if not live(self._cell_accent) then
-            self._cell_accent=self._root:rect({name="cell_accent",layer=1,color=CELL_ACCENT})
-        end
-        shape(self._cell_accent,unpack(s.accent))
-        self._cell_accent:set_color(CELL_ACCENT);self._cell_accent:set_alpha(1);self._cell_accent:set_visible(true)
         self._expected_label=self:_fit(self._label,"label",label or "",12*self._tile)
         self._expected_value=self:_fit(self._value,"value",value or "--",23*self._tile)
         self._label:set_visible(icon==nil)
@@ -562,39 +539,9 @@ function Row:_render_cell(label,value,progress,selected,icon)
         self._track:set_visible(false);self._fill:set_visible(false)
         self._root:set_visible(true)
         self._cell_layout_seen=g
+        return true
     end)
-    self._verified=ok and self:verify()
-end
-
-function Row:_draw_cell_polygons(s)
-    if not live(self._cell_bg) then
-        self._cell_bg=self._root:rect({name=TILE_NAME,layer=0,color=WHITE})
-    end
-    local size=self._cell_cut_size
-    if not live(self._cell_cut) or not size or size.w~=s.cut[3] or size.h~=s.cut[4] then
-        remove(self._root,self._cell_cut)
-        self._cell_cut=nil;self._cell_cut_size=nil
-        local w,h=s.cut[3],s.cut[4]
-        self._cell_cut=self._root:polygon({name="cell_cut",layer=0,x=s.cut[1],y=0,w=w,h=h,
-            triangles={Vector3(0,0,0),Vector3(w,0,0),Vector3(0,h,0)},color=WHITE})
-        self._cell_cut_size={w=w,h=h}
-    end
-    shape(self._cell_bg,unpack(s.background));shape(self._cell_cut,unpack(s.cut))
-    local ls=self._cell_left_size
-    if self._cell_both then
-        if not live(self._cell_left_cut) or not ls or ls.w~=s.left[3] or ls.h~=s.left[4] then
-            remove(self._root,self._cell_left_cut)
-            local w,h=s.left[3],s.left[4]
-            self._cell_left_cut=self._root:polygon({name="cell_left_cut",layer=0,x=0,y=0,w=w,h=h,
-                triangles={Vector3(w,0,0),Vector3(w,h,0),Vector3(0,h,0)},color=WHITE})
-            self._cell_left_size={w=w,h=h}
-        end
-        shape(self._cell_left_cut,unpack(s.left))
-        paint_background(self,self._cell_left_cut)
-    elseif self._cell_left_cut then
-        remove(self._root,self._cell_left_cut);self._cell_left_cut=nil;self._cell_left_size=nil
-    end
-    paint_background(self,self._cell_bg);paint_background(self,self._cell_cut)
+    self._verified=ok and complete and self:verify()
 end
 
 -- Owned pulse mirror. The source alpha/scale belong to the consumer; this pure
@@ -716,25 +663,42 @@ function Row:animate_recharge(value,progress)
     return ok and updated and self:_verify_cell()
 end
 
+local function background(self,p,name,r,crop)
+    local root=self._root
+    if not live(p) or p:parent()~=root or root:child(name)~=p or not p:visible() or p:layer()~=0
+        or not style(p,self._tile_tint,self._tile_alpha) then return false end
+    if crop and self._cell_surface and not self._cell_surface:matches(p,crop) then return false end
+    if r then return rect(p,r) end
+    return geom(p,0,0,self._geometry.w,self._geometry.h)
+end
+
+local function reveal_piece(self,p,name,r,h,shown,crop)
+    if not p or not alive(p) or p:parent()~=self._recharge_reveal or p:name()~=name then return false end
+    if not geom(p,r[1],0,r[3],h) or not style(p,ORANGE,REVEAL_ALPHA) then return false end
+    if crop and self._cell_surface then
+        if not self._cell_surface:matches(p) then return false end
+        if shown and (self._reveal_crop~=self._progress or not slice_matches(p,crop[1],80*self._progress)) then
+            return false
+        end
+    end
+    return p:visible()==shown and p:layer()==1
+end
+
 local function verify_cell_body(self)
     if not self:_live() or not self._geometry then return false end
     local g=self._geometry
     local s=self:_cell_shapes(self._icon_descriptor)
-    if self._cell_surface then
-        local bg=self._cell_bg
-        if not tile_fits(self,g) or not tile_valid(self) or not bg:visible() or bg:layer()~=0
-            or not geom(bg,0,0,g.w,g.h) or not style(bg,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA) then return false end
-    elseif self._cell_both then
-        if not live(self._cell_left_cut) or not self._cell_left_cut:visible()
-            or not rect(self._cell_left_cut,s.left) or not style(self._cell_left_cut,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA) then return false end
-    elseif live(self._cell_left_cut) then return false end
-    if not self._cell_surface and (not live(self._cell_bg) or not live(self._cell_cut)
-        or not self._cell_bg:visible() or not self._cell_cut:visible()
-        or not rect(self._cell_bg,s.background) or not rect(self._cell_cut,s.cut)
-        or not style(self._cell_bg,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA)
-        or not style(self._cell_cut,self._tile_tint,self._tile_alpha or STANDALONE_ALPHA)) then return false end
-    if not live(self._cell_accent) or not self._cell_accent:visible()
-        or not rect(self._cell_accent,s.accent) or not style(self._cell_accent,CELL_ACCENT,1) then return false end
+    if self._whole_tile~=whole_tile(self,g) then return false end
+    if self._whole_tile then
+        if not background(self,self._cell_bg,TILE_NAME,nil,TILE_CROP)
+            or live(self._cell_left_cut) or live(self._cell_cut) then return false end
+    else
+        if not background(self,self._cell_bg,TILE_NAME,s.background)
+            or not background(self,self._cell_cut,"cell_cut",s.cut,RIGHT) then return false end
+        if self._cell_both then
+            if not background(self,self._cell_left_cut,"cell_left_cut",s.left,LEFT) then return false end
+        elseif live(self._cell_left_cut) then return false end
+    end
     if not self._root:visible() or not geom(self._root,g.x,g.y,g.w,g.h) then return false end
     local label_ok,lw,lh=rect(self._label,s.label)
     if not label_ok then return false end
@@ -759,34 +723,22 @@ local function verify_cell_body(self)
         if not near(rv:x(),0) or not near(rv:y(),g.h*(1-progress))
             or not near(rv:w(),g.w) or not near(rv:h(),fill_h) then return false end
         local need_left=self._cell_both==true and s.left[3]>0 and s.left[4]>0
-        local body={s.background[1],0,s.background[3],fill_h}
-        local cut={s.cut[1],0,s.cut[3]*progress,fill_h}
-        local left={0,0,s.left[3],fill_h}
-        local known={}
-        local function check(p,name,r)
-            if not live(p) or p:parent()~=rv or p:name()~=name then return false end
-            if not rect(p,r) or not style(p,ORANGE,REVEAL_ALPHA) then return false end
-            if p:visible()~=shown or p:layer()~=1 then return false end
-            known[p]=true
-            return true
-        end
-        if not check(self._reveal_bg,"reveal_background",body) then return false end
-        if not check(self._reveal_cut,"reveal_cut",cut) then return false end
+        local bg,cut,left=self._reveal_bg,self._reveal_cut,self._reveal_left
+        if not reveal_piece(self,bg,"reveal_background",s.background,fill_h,shown)
+            or not reveal_piece(self,cut,"reveal_cut",s.cut,fill_h,shown,RIGHT) then return false end
         if need_left then
-            if not check(self._reveal_left,"reveal_left",left) then return false end
-        elseif live(self._reveal_left) then
-            return false
-        end
-        local count=0
-        local seen={}
+            if not reveal_piece(self,left,"reveal_left",s.left,fill_h,shown,LEFT) then return false end
+        elseif live(left) then return false end
+        -- Reject foreign, missing and repeated handles without allocating
+        -- a pair of dictionaries and three boxes on each pre/post check.
+        local has_bg,has_cut,has_left=false,false,false
         for _,child in pairs(rv:children()) do
-            count=count+1
-            if seen[child] or not known[child] then return false end
-            seen[child]=true
+            if child==bg and not has_bg then has_bg=true
+            elseif child==cut and not has_cut then has_cut=true
+            elseif need_left and child==left and not has_left then has_left=true
+            else return false end
         end
-        local expected_count=2
-        if need_left then expected_count=3 end
-        if count~=expected_count then return false end
+        if not has_bg or not has_cut or has_left~=need_left then return false end
     elseif live(self._recharge_reveal) and self._recharge_reveal:visible() then
         return false
     end
@@ -811,15 +763,12 @@ function Row:destroy()
     remove(self._parent,self._root)
     self._root=nil;self._parent=nil
     self._label=nil;self._value=nil;self._track=nil;self._fill=nil
-    self._cell_bg=nil;self._cell_cut=nil;self._cell_cut_size=nil;self._cell_accent=nil
+    self._cell_bg=nil;self._cell_cut=nil
     self._cell_surface=nil;self._cell_layout_seen=nil
-    self._cell_left_cut=nil;self._cell_left_size=nil
+    self._cell_left_cut=nil
     self._recharge_reveal=nil
     self._reveal_bg=nil;self._reveal_left=nil;self._reveal_cut=nil
-    self._reveal_w=nil;self._reveal_h=nil;self._reveal_e=nil;self._reveal_both=nil
-    self._reveal_vectors_cache=nil
-    self._reveal_mesh_p=nil;self._reveal_mesh_left=nil
-    self._reveal_mesh_cut=nil;self._reveal_mesh_h=nil
+    self._whole_tile=nil;self._reveal_crop=nil
     self._reveal_shown=nil
     self._cell_shapes_cache=nil
     self._grenade_flash=nil

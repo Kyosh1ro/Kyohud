@@ -151,8 +151,8 @@ class SplitPresentationTests(unittest.TestCase):
             assert(g.counter_hostages.slant_r and g.counter_converted.slant_l)
             -- larger cells are realized by rendered counter primitives
             near(A._hostages_bg:y(),44); near(A._hostages_bg:h(),34)
-            near(A._hostages_bg:x(),g.counter_hostages.bx)
-            near(A._hostages_bg:w(),g.counter_hostages.bw)
+            near(A._hostages_bg:x(),g.counter_hostages.x)
+            near(A._hostages_bg:w(),g.counter_hostages.w)
             near(A._hostages_icon:w(),24); near(A._hostages_icon:h(),24)
             near(A._converted_icon:w(),24); near(A._converted_icon:h(),24)
             near(A._hostages_prim:font_size(),22)

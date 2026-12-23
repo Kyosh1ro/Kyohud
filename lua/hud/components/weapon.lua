@@ -10,9 +10,11 @@ local FONT = "fonts/font_medium_mf"
 local INK = Color(1, 1, 1)
 local DIM = Color(.43, .47, .51)
 local SECONDARY = Color(.73, .75, .78)
+local NIGHT = Color(18/255, 26/255, 34/255)
 local MODE_INK = Color(17/255, 23/255, 26/255)
 local MODE_BG = Color(239/255, 243/255, 245/255)
 local AMMO_DIM = Color(89/255, 97/255, 106/255)
+local AMMO_WARNING = {empty = Color(.9,.3,.3), low = Color(.9,.9,.3)}
 local AMMO_MIN_DIGITS = 3
 local AMMO_PAD_X = 6
 local COUNTER_GAP = 5
@@ -50,7 +52,7 @@ end
 
 local ALLOWED_MODES = {single = true, auto = true, burst = true, volley = true}
 
--- Minimum three digits: leading zeros are dimmed, the real value stays white.
+-- Minimum three digits: leading zeros are dimmed, the significant digits carry warnings.
 -- Unknown (--), negative and wide values are preserved verbatim.
 local function format_ammo(value)
     if value == nil then return "--", 0 end
@@ -128,7 +130,7 @@ function M.new(parent, name)
     local ok = pcall(function()
         self._root = parent:panel({ name = name, layer = 1 })
         self._root:set_visible(true)
-        self._background = self._root:rect({name="background",layer=0,color=Color(.03,.035,.043)})
+        self._background = self._root:rect({name="background",layer=0,color=NIGHT})
         self._mode_bg = self._root:rect({name="mode_bg",layer=0,color=MODE_BG})
 
         self._name_text = self._root:text({ name = name .. "_name", font = FONT, layer = 1, color = INK })
@@ -326,19 +328,19 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
         show(self._name_text, false)
         show(self._mode_bg, active, MODE_BG, 1)
         show(self._mode_text, active, MODE_INK, 1)
-        show(self._ammo_text, true, INK, active and 1 or .7)
-        show(self._reserve_text, true, INK, active and 1 or .7)
+        show(self._ammo_text, true, self._clip_ink, active and 1 or .7)
+        show(self._reserve_text, true, self._total_ink, active and 1 or .7)
         apply_ammo_range(self._ammo_text, self._ammo_pad)
         apply_ammo_range(self._reserve_text, self._reserve_pad)
         self._selected = active
         return
     end
 
-    self._reserve_text:set_color(DIM)
+    self._reserve_text:set_color(self._total_ink)
     self._reserve_text:set_alpha(1)
     shape(self._background, 0, 0, self._w, self._h)
-    self._background:set_color(Color(.03,.035,.043))
-    self._background:set_alpha(.86)
+    self._background:set_color(NIGHT)
+    self._background:set_alpha(.91)
     self._background:set_visible(true)
     shape(self._mode_bg, self._w*.65, 0, self._w*.35, self._h*.25)
     self._mode_bg:set_color(MODE_BG)
@@ -348,7 +350,7 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
     self._mode_text:set_alpha(1)
     self._name_text:set_color(selected and INK or SECONDARY)
     self._name_text:set_alpha(1)
-    self._ammo_text:set_color(selected and INK or SECONDARY)
+    self._ammo_text:set_color(self._clip_ink)
     self._ammo_text:set_alpha(1)
     self._selected = selected == true
 
@@ -358,7 +360,7 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
     self._mode_text:set_visible(true)
 end
 
-function W:render(slot, selected, texts)
+function W:render(slot, selected, texts, index)
     if not self._root then return end
     if not live(self._reserve_text) or not live(self._background) or not live(self._mode_bg) then
         if live(self._root) then pcall(function() self._root:set_visible(false) end) end
@@ -374,6 +376,14 @@ function W:render(slot, selected, texts)
 
     local clip = slot.current_clip
     local res = slot.reserve
+    local actors = kyohud.hud.actors
+    local a, b, qualified
+    if actors and actors.ammo_warnings then
+        a, b, qualified = actors:ammo_warnings(slot, HUDManager and HUDManager.PLAYER_PANEL, index)
+    end
+    self._ammo_qualified = qualified ~= false
+    self._clip_ink = AMMO_WARNING[a] or ((self._compact or selected) and INK or SECONDARY)
+    self._total_ink = AMMO_WARNING[b] or (self._compact and INK or DIM)
 
     local ammo_str, ammo_pad = format_ammo(clip)
     local reserve_str, reserve_pad = format_ammo(res)
@@ -399,10 +409,10 @@ function W:verify()
         chk(live(self._background) and live(self._mode_bg))
         chk(self._background:visible() and self._mode_bg:visible())
         chk(style(self._name_text,self._selected and INK or SECONDARY,1))
-        chk(style(self._ammo_text,self._selected and INK or SECONDARY,1))
-        chk(style(self._reserve_text,DIM,1))
+        chk(self._ammo_qualified and style(self._ammo_text,self._clip_ink,1))
+        chk(style(self._reserve_text,self._total_ink,1))
         chk(style(self._mode_text,MODE_INK,1))
-        chk(style(self._background,Color(.03,.035,.043),.86))
+        chk(style(self._background,NIGHT,.91))
         chk(style(self._mode_bg,MODE_BG,1))
         chk(math.abs(self._background:x())<=.05 and math.abs(self._background:y())<=.05)
         chk(math.abs(self._background:w()-self._w)<=.05 and math.abs(self._background:h()-self._h)<=.05)
@@ -635,12 +645,12 @@ local function verify_compact(self)
     local shapes=self:_compact_shapes()
     local ammo_p=self._ammo_text
     if not rect(ammo_p,unpack(shapes._ammo_text)) or ammo_p:text()~=self._last_ammo or not isfinite(self._ammo_size)
-        or math.abs(ammo_p:font_size()-self._ammo_size)>.05 or not style(ammo_p,INK,self._selected and 1 or .7) then return false end
+        or math.abs(ammo_p:font_size()-self._ammo_size)>.05 or not self._ammo_qualified or not style(ammo_p,self._clip_ink,self._selected and 1 or .7) then return false end
     local aw,ah=measured(ammo_p)
     if not aw or aw>ammo_p:w()+.5 or ah>ammo_p:h()+.5 then return false end
     local res_p=self._reserve_text
     if not rect(res_p,unpack(shapes._reserve_text)) or res_p:text()~=self._last_reserve or not isfinite(self._reserve_size)
-        or math.abs(res_p:font_size()-self._reserve_size)>.05 or not style(res_p,INK,self._selected and 1 or .7) then return false end
+        or math.abs(res_p:font_size()-self._reserve_size)>.05 or not style(res_p,self._total_ink,self._selected and 1 or .7) then return false end
     local rw,rh=measured(res_p)
     if not rw or rw>res_p:w()+.5 or rh>res_p:h()+.5 then return false end
     if self._selected then

@@ -62,8 +62,7 @@ M._cached_square_fill_visible = M._cached_square_fill_visible
 M._title_fit = M._title_fit
 M._bags_label_fit = M._bags_label_fit
 M._bg_oblique = M._bg_oblique
-M._bg_mesh = M._bg_mesh
-M._bg_mesh_geom = M._bg_mesh_geom
+M._bg_marks = M._bg_marks
 
 local REQUIRED_CONTEXT = "lib/managers/hudmanagerpd2"
 local LOOT_CONTEXT = "lib/managers/lootmanager"
@@ -485,37 +484,18 @@ end
 
 local BACKGROUND_KEYS = {"timer", "title", "bags"}
 
-local function polygon_capable(root)
-    if not root or Vector3 == nil then return false end
-    -- Diesel constructors can be callable classes, unlike the plain Lua doubles.
-    local made, vertex = pcall(Vector3, 0, 0, 0)
-    if not made or not vertex then return false end
-    local ok, fn = pcall(read_field, root, "polygon")
-    return ok and type(fn) == "function"
-end
-
 local function background_visible(self, key)
     return not self._render_failed
         and (key ~= "timer" or (self._timer_known and self:_is_timer_enabled()))
 end
 
+local BACKGROUND_MASKS = {timer="right", title="band", bags="left"}
 local function background_expected(self, g, key)
-    if self._bg_oblique then
-        return 0, 0, g.root_w, g.root_h
-    end
     local shape = g[key .. "_bg"]
-    return shape.x, shape.y, shape.w, shape.h
-end
-
-local function background_mesh_geometry_current(self, g)
-    local geom = self._bg_mesh_geom
-    if not geom then return false end
-    local tbg, bbg = g.timer_bg, g.bags_bg
-    return geom.root_w == g.root_w and geom.root_h == g.root_h
-        and geom.timer_w == tbg.w
-        and geom.title_x == g.title_bg.x and geom.title_w == g.title_bg.w
-        and geom.bags_x == bbg.x and geom.bags_w == bbg.w
-        and geom.gap == g.gap
+    if not self._bg_oblique then return shape.x, shape.y, shape.w, shape.h end
+    local d = g.root_h * SLANT_FACTOR
+    local l, r = key == "timer" and 0 or d, key == "bags" and 0 or d
+    return shape.x - l, shape.y, shape.w + l + r, shape.h, d * 2
 end
 
 local function shape_matches_values(prim, x, y, w, h)
@@ -533,97 +513,21 @@ local function shape_matches_values(prim, x, y, w, h)
         and math.abs(ow - w) <= tol and math.abs(oh - h) <= tol
 end
 
-local function push_tri(list, ax, ay, bx, by, cx, cy)
-    local n = #list
-    list[n + 1] = Vector3(ax, ay, 0)
-    list[n + 2] = Vector3(bx, by, 0)
-    list[n + 3] = Vector3(cx, cy, 0)
-end
-
-local function push_quad(list, x0t, x1t, x0b, x1b, y0, y1)
-    push_tri(list, x0t, y0, x1t, y0, x1b, y1)
-    push_tri(list, x0t, y0, x1b, y1, x0b, y1)
-end
-
-local function build_background_mesh(g)
-    local h = g.root_h
-    local d = h * SLANT_FACTOR
-    local tw = g.timer_bg.w
-    local title_x, title_w = g.title_bg.x, g.title_bg.w
-    local bags_x, bags_w = g.bags_bg.x, g.bags_bg.w
-    local mesh = {}
-    local timer = {}
-    push_quad(timer, 0, tw + d, 0, tw - d, 0, h)
-    mesh.timer = timer
-    local title = {}
-    push_quad(title, title_x + d, title_x + title_w + d,
-        title_x - d, title_x + title_w - d, 0, h)
-    mesh.title = title
-    local bags = {}
-    push_quad(bags, bags_x + d, bags_x + bags_w,
-        bags_x - d, bags_x + bags_w, 0, h)
-    mesh.bags = bags
-    return mesh
-end
-
-local function clear_polygon(prim) return prim:clear() end
-local function add_polygon_triangles(prim, mesh) return prim:add_triangles(mesh) end
-
-local function apply_background_mesh(self, key, p)
-    local mesh = self._bg_mesh and self._bg_mesh[key]
-    if not mesh or not panel_alive(p) then return false end
-    local ok_clear, cleared = pcall(clear_polygon, p)
-    if not ok_clear or cleared == false then return false end
-    local ok_add, added = pcall(add_polygon_triangles, p, mesh)
-    if not ok_add or added == false then return false end
-    return true
-end
-
-local function polygon_api_present(p)
-    local ok_clear, clear_fn = pcall(read_field, p, "clear")
-    local ok_add, add_fn = pcall(read_field, p, "add_triangles")
-    return ok_clear and type(clear_fn) == "function"
-        and ok_add and type(add_fn) == "function"
-end
-
-local function create_background_polygon(self, key, x, y, w, h, visible)
-    local mesh = self._bg_mesh and self._bg_mesh[key]
-    if not mesh then return nil end
-    local status, created = safe_call(self._root_panel, "polygon", {
-        name = "mission_" .. key .. "_bg", x = x, y = y,
-        w = w, h = h, color = BACKGROUND_COLOR,
-        alpha = BACKGROUND_ALPHA, visible = visible, layer = -1,
-        triangles = mesh,
-    })
-    if status ~= CALL_OK or created == nil then return nil end
-    if not polygon_api_present(created) then
-        safe_call(self._root_panel, "remove", created)
-        return nil
-    end
-    if not apply_background_mesh(self, key, created) then
-        safe_call(self._root_panel, "remove", created)
-        return nil
-    end
-    return created
-end
-
 local function switch_backgrounds_to_rect(self)
     local root = self._root_panel
-    if self._backgrounds and root and panel_alive(root) then
-        for _, key in ipairs(BACKGROUND_KEYS) do
-            local p = self._backgrounds[key]
-            if p and panel_alive(p) then
-                local ok_child, child = safe_call(root, "child", "mission_" .. key .. "_bg")
-                if ok_child == CALL_OK and child == p then
-                    safe_call(root, "remove", p)
-                end
-            end
+    -- Keep each handle until removal is observed. A refusal on the second
+    -- leaf cannot leave an untracked bitmap behind the straight fallback.
+    self._bg_retiring = true
+    for _, key in ipairs(BACKGROUND_KEYS) do
+        local mark = self._bg_marks[key]
+        if mark then
+            local ok, gone = pcall(mark.surface.retire, root, mark.name, mark.p)
+            if not ok or not gone then return false end
+            self._backgrounds[key], self._bg_marks[key] = nil, nil
         end
     end
-    self._backgrounds = {}
-    self._bg_oblique = false
-    self._bg_mesh = nil
-    self._bg_mesh_geom = nil
+    self._bg_retiring, self._bg_oblique = nil, false
+    return true
 end
 
 local function sync_background_props(self, p, key, g, visible)
@@ -645,75 +549,49 @@ local function sync_background_props(self, p, key, g, visible)
     end
 end
 
+local function sync_background(self, g, key)
+    local p, root = self._backgrounds[key], self._root_panel
+    local visible = background_visible(self, key)
+    local x,y,w,h,slant = background_expected(self, g, key)
+    local name = "mission_" .. key .. "_bg"
+    local status, child = safe_call(root, "child", name)
+    if status ~= CALL_OK then return false end
+    if panel_alive(p) then
+        if child ~= p then return false end
+        if self._bg_oblique and not kyohud.hud.runtime:fit_mark(self._bg_marks[key], BACKGROUND_MASKS[key], w, slant) then
+            return false
+        end
+    else
+        if child then return false end
+        local cfg = {name=name, x=x, y=y, w=w, h=h, color=BACKGROUND_COLOR,
+            alpha=BACKGROUND_ALPHA, visible=visible, layer=-1}
+        if self._bg_oblique then
+            p, self._bg_marks[key] = kyohud.hud.runtime:mark_bitmap(root, cfg, BACKGROUND_MASKS[key], slant)
+        else
+            status, p = safe_call(root, "rect", cfg)
+            if status ~= CALL_OK then return false end
+        end
+        if not panel_alive(p) then return false end
+        self._backgrounds[key] = p
+    end
+    sync_background_props(self, p, key, g, visible)
+    return true
+end
+
 function M:_sync_backgrounds()
     local g = self._layout_cache
     if not g or not panel_alive(self._root_panel) then return end
-    if self._background_root ~= self._root_panel then
-        self._backgrounds = {}
+    if self._background_root ~= self._root_panel or not self._backgrounds then
+        local rt = kyohud.hud.runtime
         self._background_root = self._root_panel
-        self._bg_oblique = nil
-        self._bg_mesh = nil
-        self._bg_mesh_geom = nil
+        self._backgrounds, self._bg_marks, self._bg_retiring = {}, {}, nil
+        self._bg_oblique = not not (rt and rt.mark_bitmap and rt:_player_dds("marks"))
     end
-    self._backgrounds = self._backgrounds or {}
-    if self._bg_oblique == nil then
-        self._bg_oblique = polygon_capable(self._root_panel)
-    end
-    if self._bg_oblique then
-        if not self._bg_mesh or not background_mesh_geometry_current(self, g) then
-            self._bg_mesh = build_background_mesh(g)
-            self._bg_mesh_geom = {
-                root_w = g.root_w, root_h = g.root_h,
-                timer_w = g.timer_bg.w,
-                title_x = g.title_bg.x, title_w = g.title_bg.w,
-                bags_x = g.bags_bg.x, bags_w = g.bags_bg.w,
-                gap = g.gap,
-            }
-            for _, name in ipairs(BACKGROUND_KEYS) do
-                local p = self._backgrounds[name]
-                if panel_alive(p) and not apply_background_mesh(self, name, p) then
-                    switch_backgrounds_to_rect(self)
-                    break
-                end
-            end
-        end
-    end
+    if self._bg_retiring and not switch_backgrounds_to_rect(self) then return end
     for _, key in ipairs(BACKGROUND_KEYS) do
-        local p = self._backgrounds[key]
-        local visible = background_visible(self, key)
-        if not self._bg_oblique then
-            if not panel_alive(p) then
-                local x, y, w, h = background_expected(self, g, key)
-                local status, created = safe_call(self._root_panel, "rect", {
-                    name = "mission_" .. key .. "_bg", x = x, y = y,
-                    w = w, h = h, color = BACKGROUND_COLOR,
-                    alpha = BACKGROUND_ALPHA, visible = visible, layer = -1
-                })
-                if status == CALL_OK then p = created; self._backgrounds[key] = p end
-            end
-            if panel_alive(p) then
-                sync_background_props(self, p, key, g, visible)
-            end
-        else
-            if not panel_alive(p) then
-                local x, y, w, h = background_expected(self, g, key)
-                p = create_background_polygon(self, key, x, y, w, h, visible)
-                if p then
-                    self._backgrounds[key] = p
-                else
-                    switch_backgrounds_to_rect(self)
-                    self:_sync_backgrounds()
-                    return
-                end
-            end
-            if panel_alive(p) then
-                if not polygon_api_present(p) then
-                    switch_backgrounds_to_rect(self)
-                    self:_sync_backgrounds()
-                    return
-                end
-                sync_background_props(self, p, key, g, visible)
-            end
+        if not sync_background(self, g, key) then
+            if self._bg_oblique and switch_backgrounds_to_rect(self) then self:_sync_backgrounds() end
+            return
         end
     end
 end
@@ -728,26 +606,21 @@ local function background_matches(self, p, key)
         and p:visible() == (visible == true)
 end
 
-local function polygon_mesh_present(self, key)
-    local mesh = self._bg_mesh and self._bg_mesh[key]
-    return type(mesh) == "table" and #mesh == 6
-end
-
 function M:_verify_backgrounds()
     local g = self._layout_cache
-    if not g then return false end
-    if self._bg_oblique then
-        if not self._bg_mesh or not background_mesh_geometry_current(self, g) then return false end
-    end
+    if not g or self._bg_retiring or not panel_alive(self._root_panel) then return false end
     for _, key in ipairs(BACKGROUND_KEYS) do
         local p = self._backgrounds and self._backgrounds[key]
         if not p or not panel_alive(p) then return false end
-        local x, y, w, h = background_expected(self, g, key)
+        local x,y,w,h,slant = background_expected(self, g, key)
         if not shape_matches_values(p, x, y, w, h) then return false end
         if self._bg_oblique then
-            if not polygon_api_present(p) or not polygon_mesh_present(self, key) then
-                return false
-            end
+            local mark = self._bg_marks[key]
+            if not mark or mark.p ~= p or mark.kind ~= BACKGROUND_MASKS[key]
+                or mark.width ~= w or mark.slant ~= slant or not kyohud.hud.runtime:mark_valid(mark) then return false end
+        else
+            local status, child = safe_call(self._root_panel, "child", "mission_" .. key .. "_bg")
+            if status ~= CALL_OK or child ~= p then return false end
         end
         local ok, valid = pcall(background_matches, self, p, key)
         if not ok or not valid then return false end
@@ -1929,8 +1802,7 @@ function M:mount(manager)
         self._bags_square_prim = nil
         self._bags_square_fill_prim = nil
         self._backgrounds = nil
-        self._bg_mesh = nil
-        self._bg_mesh_geom = nil
+        self._bg_marks, self._bg_retiring = nil, nil
     end
 
     local status, existing = safe_call(parent, "child", MISSION_ROOT_NAME)
@@ -1999,8 +1871,7 @@ function M:unmount()
     self._backgrounds = nil
     self._background_root = nil
     self._bg_oblique = nil
-    self._bg_mesh = nil
-    self._bg_mesh_geom = nil
+    self._bg_marks, self._bg_retiring = nil, nil
     self._parent_panel = nil
     self._mounted = false
     self._layout_cache = nil
@@ -2018,7 +1889,6 @@ function M:unmount()
     self._cached_square_visible = nil
     self._cached_square_fill_visible = nil
     self._bags_label_fit = nil
-    self._bg_mesh_geom = nil
     return true
 end
 
@@ -2164,8 +2034,7 @@ function M:update(manager, t, dt)
         self._backgrounds = nil
         self._background_root = nil
         self._bg_oblique = nil
-        self._bg_mesh = nil
-        self._bg_mesh_geom = nil
+    self._bg_marks, self._bg_retiring = nil, nil
         self._mounted = false
         self._layout_cache = nil
         self._render_verified = false

@@ -121,7 +121,89 @@ def runtime():
     return lua
 
 
+def combat(fault=''):
+    from test_hud_r12_marks import install
+    vm = runtime()
+    install(vm, fault)
+    vm.execute(r"""
+        local mt=getmetatable(native)
+        local make=mt.bitmap
+        local configs={}
+        local polygon=mt.polygon
+        attempted,bitmap_attempts=0,0
+        function mt:polygon(o) attempted=attempted+1;return polygon(self,o) end
+        function mt:bitmap(o)
+            if o.texture~=target then return make(self,o) end
+            bitmap_attempts=bitmap_attempts+1
+            assert(not configs[o]); configs[o]=true
+            if fault=='factory' then error('refused') end
+            if fault=='nil' then return end
+            local p=make(self,o)
+            function p:texture_name() return fault=='binding' and 'wrong' or self.texture end
+            function p:texture_width() return fault=='size' and 128 or 512 end
+            function p:texture_height() return 256 end
+            function p:texture_rect() return unpack(self.rect) end
+            assert(p.rect[1]>=0 and p.rect[2]>=0 and p.rect[1]+p.rect[3]<=512 and p.rect[2]+p.rect[4]<=256)
+            return p
+        end
+        function marks(root)
+            assert(attempted==0,'procedural combat mark')
+            local out={}
+            for _,p in ipairs(leaves('bitmap',root)) do
+                if p.texture==target then out[#out+1]=p end
+            end
+            return out
+        end
+    """)
+    return vm
+
+
 class ClassicRenderTests(unittest.TestCase):
+    def test_autonomous_recovery_and_straight_fallback_for_each_binding_fault(self):
+        for fault in ('', 'missing', 'db', 'factory', 'nil', 'binding', 'size'):
+            with self.subTest(fault=fault):
+                combat(fault).execute(r"""
+                    kh.settings.combat_style=2
+                    kh.settings.killfeed_size=5
+                    init()
+                    for i=1,3 do kh:add_kill('Guard'..i,5,true) end
+                    tick(100.2)
+                    assert(not RT._mounted and not kh.settings.enable_hud_foundation)
+                    local view=kh._heist_score_view
+                    local row=kh._killfeed_row
+                    local banner=kh._feed_banner_view
+                    assert(view and row and banner and row.count==3 and label('Guard1') and label('+15'))
+                    if fault=='' then
+                        assert(#marks(view.panel)==3 and #marks(row.panel)==7 and #marks(banner.panel)==15)
+                        local a,b=0,0
+                        for _,q in ipairs(marks(banner.panel)) do
+                            if q.rect[2]==114 or q.rect[2]==170 then
+                                if q.x<banner.title.x then assert(q.rect[1]==380);a=a+1
+                                else assert(q.rect[1]==416);b=b+1 end
+                            end
+                        end
+                        assert(a==6 and b==6)
+                        local first=marks(view.panel)[1]
+                        local card=marks(row.panel)[2]
+                        local arrow=marks(banner.panel)[4]
+                        first.texture_width=function() return 0 end
+                        card.texture='foreign'
+                        arrow.texture_height=function() return 1 end
+                        tick(100.3)
+                        assert(not alive(first) and not alive(arrow) and not alive(card))
+                        assert(#marks(view.panel)==3 and #marks(kh._killfeed_row.panel)==7)
+                        assert(#marks(kh._feed_banner_view.panel)==15)
+                    else
+                        assert(#marks()==0 and #leaves('polygon')==0)
+                        assert(#leaves('rect',view.panel)>=3 and #leaves('rect',row.panel)>=7)
+                        assert(#leaves('rect',banner.panel)>=15 and banner.title.label~='')
+                    end
+                    local before=queries
+                    reset_counts();tick(100.4);tick(100.5)
+                    assert(queries==before and builds==0 and violations==0)
+                    assert(kh._heist_score_total==15 and label('Guard1') and label('+15'))
+                """)
+
     def test_flat_host_without_remove_clears_its_surface_on_rebind(self):
         runtime().execute(r"""
             local make=native.panel; native.child=function() end; native.remove=false
@@ -225,24 +307,24 @@ class ClassicRenderTests(unittest.TestCase):
         """)
 
     def test_score_facets_keep_signed_total_separate_from_record(self):
-        runtime().execute(r"""
+        combat().execute(r"""
             managers.localization={text=function(_,id)
                 return id=='ky_hud_score_total' and 'SCORE TOTAL' or 'RECORD'
             end}
             init(); kh:_record_heist_score(128764.5); kh._heist_score_best_streak=2460
             tick(100.1)
             local function check(text, tint)
-                local plates=leaves('polygon')
+                local plates=marks()
                 assert(#plates==3 and #leaves('gradient')==0, 'missing score facets')
                 local left, right, seam=unpack(plates)
                 local title, value=assert(label('SCORE TOTAL')), assert(label(text))
                 assert(value.color==tint and seam.color==tint)
                 assert(title.font_size<value.font_size and value.font_size>20)
-                assert(title.x>=left.x+left.triangles[1][1])
+                assert(title.x>=left.x+7)
                 assert(value.x>=seam.x+seam.width)
-                assert(value.x+value.width<=right.x+right.width-right.triangles[1][1]+.001)
+                assert(value.x+value.width<=right.x+right.width-7+.001)
                 for _,p in ipairs(plates) do
-                    assert(#p.triangles==6 and p.triangles[1][1]>0 and p.alpha>0)
+                    assert(p.texture==target and #p.rect==4 and p.rect[3]>0 and p.alpha>0)
                     assert(p.x>=6 and p.x+p.width<=native.width-6+.001)
                 end
                 return seam.x
@@ -256,17 +338,17 @@ class ClassicRenderTests(unittest.TestCase):
         """)
 
     def test_combat_style_switch_repaints_without_changing_scores(self):
-        runtime().execute(r"""
+        combat().execute(r"""
             init(); kh:_record_heist_score(-25); kh._heist_score_best_streak=350
             kh.settings.combat_style=2; tick(100.1)
-            local first=assert(label('-25')); assert(#leaves('polygon')==3)
+            local first=assert(label('-25')); assert(#marks()==3)
             kh.settings.combat_style=1; tick(100.2)
             local old=assert(label('-25'))
             assert(not alive(first) and old.font_size==20 and old.color==kh.KILLFEED_SCORE_PENALTY_COLOR)
-            assert(#leaves('gradient')==3 and #leaves('polygon')==0 and label('+350'))
+            assert(#leaves('gradient')==3 and #marks()==0 and label('+350'))
             reset_counts(); tick(100.3); assert(label('-25')==old and builds==0)
             kh.settings.combat_style=2; tick(100.4)
-            assert(not alive(old) and #leaves('polygon')==3 and #leaves('gradient')==0)
+            assert(not alive(old) and #marks()==3 and #leaves('gradient')==0)
             assert(label('+350') and label('-25').font_size==22 and violations==0)
         """)
 

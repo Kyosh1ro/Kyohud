@@ -93,18 +93,25 @@ local function create_root(parent)
     return root
 end
 
+local function layout_announcement(show)
+    local notices = kyohud.hud.notifications
+    if notices and notices.announce then notices:layout_announcement(show) end
+end
+
 local function apply_visibility()
     local root = RT._root_panel
     if root == nil then return end
     if not panel_alive(root) then return end
     local should_show = (not RT._disabled) and (not RT._freeflight)
     local status, _ = safe_call(root, "set_visible", should_show)
+    layout_announcement(should_show and status == CALL_OK)
     if status ~= CALL_OK then
         RT._needs_refresh = true
     end
 end
 
 function RT:_try_remove_root()
+    layout_announcement(false)
     local root = self._root_panel
     if not root then return true end
     if not panel_alive(root) then
@@ -311,6 +318,7 @@ function RT:_do_refresh()
         failed = true
     end
     self._needs_refresh = failed or nil
+    layout_announcement(should_show and not failed)
 end
 
 function RT:unmount()
@@ -385,6 +393,8 @@ function RT:rebuild(manager)
 end
 
 function RT:refresh_settings(manager)
+    local pickups = kyohud.hud.pickups
+    if pickups and pickups._pending then pickups:finish_pending(false) end
     local interaction = kyohud.hud.interaction
     if interaction then interaction:refresh_settings(manager) end
     if kyohud.settings.enable_hud_foundation == true then
@@ -426,6 +436,7 @@ function RT:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
+    if kyohud.hud.pickups then kyohud.hud.pickups._pending = nil end
     if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
     if kyohud.hud.notifications then kyohud.hud.notifications:destroy() end
     self:_coordinate_mission("destroy", manager)
@@ -466,6 +477,12 @@ function RT:update(manager, t, dt)
         if C and C._progress_routes then C:check_progress(t) end
     end
 
+    local notices = kyohud.hud.notifications
+    if notices and notices.retiring then notices:retry_edges() end
+    local pickups = kyohud.hud.pickups
+    if pickups and pickups._pending then pickups:finish_pending(true) end
+    local interaction = kyohud.hud.interaction
+    if interaction and interaction.remaining then interaction:animate_end(dt) end
     if kyohud.settings.enable_hud_foundation == true and kyohud.settings.enable_objectives == true then
         local objectives = kyohud.hud.objectives
         if objectives and type(objectives.animate) == "function" and objectives._mounted then
@@ -597,24 +614,27 @@ local player_surfaces = {
     join = {texture = "guis/textures/kyohud/player_join"},
     cells = {texture = "guis/textures/kyohud/player_cells"},
     skin = {texture = "guis/textures/kyohud/hud_skin"},
+    marks = {texture = "guis/textures/kyohud/hud_marks", width = 512, height = 256},
 }
 
 local function read_player_header(file)
     return file:read(128), file:seek("end")
 end
 
-local function valid_player_file(filename)
+local function valid_player_file(filename, surface)
     -- SuperBLT's XML loader raises on missing files. Keep this trial optional
     -- and accept only the single BGRA8 level emitted by generate_player_join.py.
     local file = io.open(filename, "rb")
     if not file then return false end
     local ok, header, size = pcall(read_player_header, file)
     file:close()
-    if not ok or size ~= 128 + 64 * 128 * 4 or not header or #header ~= 128 then return false end
+    local width, height = surface.width or 64, surface.height or 128
+    if not ok or size ~= 128 + width * height * 4 or not header or #header ~= 128 then return false end
     -- Header size/flags, dimensions, pitch, depth and mip count, then
     -- DDPIXELFORMAT (RGB + alpha, no FourCC, 32 bpp) and channel masks.
-    return header:sub(1, 32) == "DDS " .. string.char(124,0,0,0, 15,16,0,0, 128,0,0,0, 64,0,0,0,
-            0,1,0,0, 0,0,0,0, 1,0,0,0)
+    return header:sub(1, 32) == "DDS " .. string.char(124,0,0,0, 15,16,0,0,
+            height%256,math.floor(height/256),0,0, width%256,math.floor(width/256),0,0,
+            0,width/64,0,0, 0,0,0,0, 1,0,0,0)
         and header:sub(77, 108) == string.char(32,0,0,0, 65,0,0,0, 0,0,0,0, 32,0,0,0,
             0,0,255,0, 0,255,0,0, 255,0,0,0, 0,0,0,255)
         and header:sub(109) == string.char(0,16,0,0) .. string.rep("\0", 16) -- plain 2D texture
@@ -624,7 +644,7 @@ local function register_surface(surface)
     local path, kind = Idstring(surface.texture), Idstring("texture")
     if not DB:has(kind, path) then
         local filename = asset_root .. surface.texture .. ".dds"
-        if not valid_player_file(filename) then return nil end
+        if not valid_player_file(filename, surface) then return nil end
         blt.ignoretweak(path, kind)
         BLT.AssetManager:CreateEntry(path, kind, filename)
         if not DB:has(kind, path) then return nil end
@@ -635,7 +655,11 @@ end
 local function matches_surface(surface, p, crop)
     local name = p:texture_name()
     if name ~= surface.texture and (not name or type(name) == "string" or name:key() ~= surface.key) then return false end
-    if p:texture_width() ~= 64 or p:texture_height() ~= 128 then return false end
+    if p:texture_width() ~= surface.width or p:texture_height() ~= surface.height then return false end
+    if crop and surface.width == 512 then
+        local x,y,w,h = crop[1],crop[2],crop[3],crop[4]
+        if not (x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= 512 and y+h <= 256) then return false end
+    end
     -- Native Bitmap binds the crop at creation but has no rectangle getter.
     if crop and type(p.texture_rect) == "function" then
         local x,y,w,h = p:texture_rect()
@@ -662,10 +686,123 @@ function RT:_player_dds(id)
         surface.generation, surface.resolved = self._generation, nil
         local ok, key = pcall(register_surface, surface)
         if ok and key then
-            surface.resolved = {texture = surface.texture, key = key, matches = matches_surface, retire = retire_bitmap}
+            surface.resolved = {texture = surface.texture, key = key, matches = matches_surface,
+                width = surface.width or 64, height = surface.height or 128, retire = retire_bitmap}
         end
     end
     return surface.resolved
+end
+
+-- Hud marks use parallel edges. Crop both axes together: stretching a
+-- complete parallelogram would progressively shear a long objective title.
+local strips = {
+    {4,42,470,16}, {54,48,320,42}, {110,50,144,60},
+    {168,42,54,112}, {218,32,18,192},
+}
+function RT:mark_crop(kind, w, slant)
+    if kind == "arrow_l" or kind == "arrow_r" then
+        return kind == "arrow_l" and 416 or 380, 114, 24, 48
+    elseif kind == "hole_l" or kind == "hole_r" then
+        return kind == "hole_l" and 416 or 380, 170, 24, 48
+    end
+    if not (w > slant and w < math.huge and slant > 0) then return end
+    for i = 1, #strips do
+        local row = strips[i]
+        local span, shift = row[3], row[4]
+        local dx = span * slant / (w - slant)
+        if dx <= shift then
+            local tw = span + dx
+            if kind ~= "band" then
+                -- Leave the unused diagonal outside the sampled rectangle.
+                tw = span - 2
+                dx = tw * slant / w
+            end
+            local x = 4 + shift - dx
+            if kind == "right" then x = 4 + shift + span - tw end
+            return x, row[1], tw, row[2] * dx / shift
+        end
+    end
+end
+
+-- Binding receipts live on the owner, never on a Diesel userdata. A
+-- rejected bitmap is retired before a straight replacement can be drawn.
+local function mark_valid(mark)
+    local root, p = mark.root, mark.p
+    if not alive(root) or not alive(p) then return false end
+    if mark.name and (root:child(mark.name) ~= p or p:parent() ~= root) then return false end
+    return mark.surface:matches(p, mark.crop)
+end
+
+local function mark_create(root, cfg)
+    return root:bitmap(cfg)
+end
+
+local function mark_remove(root, name, p)
+    if name then return retire_bitmap(root, name, p) end
+    if not alive(root) or not alive(p) then return false end
+    if type(p.parent) == "function" and p:parent() ~= root then return false end
+    return root:remove(p) ~= false and not alive(p)
+end
+
+function RT:mark_bitmap(root, cfg, kind, slant)
+    local surface = self:_player_dds("marks")
+    if not surface or not alive(root) or not root.bitmap then return end
+    local x,y,w,h = self:mark_crop(kind, cfg.w, slant)
+    if not x or (cfg.name and root:child(cfg.name)) then return end
+    local crop = {x,y,w,h}
+    cfg.texture, cfg.texture_rect = surface.texture, crop
+    local ok, p = pcall(mark_create, root, cfg)
+    if not ok or not p then
+        if cfg.name and root:child(cfg.name) then return nil, false end
+        return
+    end
+    local mark = {surface=surface, p=p, root=root, name=cfg.name, crop=crop,
+        kind=kind, width=cfg.w, slant=slant}
+    local read, valid = pcall(mark_valid, mark)
+    if read and valid then return p, mark end
+    local removed, done = pcall(mark_remove, root, cfg.name, p)
+    if not removed or not done then return nil, false end
+end
+
+function RT:mark_valid(mark)
+    local ok, valid = pcall(mark_valid, mark)
+    return ok and valid == true
+end
+
+-- Only geometry changes may retarget a retained mark. Keep the constructor
+-- crop immutable, and never publish a new receipt after a refused write.
+local function fit_mark(rt, mark, kind, width, slant)
+    if not mark_valid(mark) then return false end
+    if mark.kind == kind and mark.width == width and mark.slant == slant then return true end
+    local x,y,w,h = rt:mark_crop(kind, width, slant)
+    if not x then return false end
+    local old = mark.crop
+    if old[1] ~= x or old[2] ~= y or old[3] ~= w or old[4] ~= h then
+        local p = mark.p
+        if not p.set_texture_rect or p:set_texture_rect(x,y,w,h) == false then return false end
+        local crop = {x,y,w,h}
+        if not mark.surface:matches(p, crop) then return false end
+        mark.crop = crop
+    end
+    mark.kind, mark.width, mark.slant = kind, width, slant
+    return true
+end
+
+function RT:fit_mark(mark, kind, width, slant)
+    local ok, done = pcall(fit_mark, self, mark, kind, width, slant)
+    return ok and done == true
+end
+
+local function list_valid(marks)
+    for i=1,#marks do
+        if not mark_valid(marks[i]) then return false end
+    end
+    return true
+end
+
+function RT:marks_valid(marks)
+    local ok, valid = pcall(list_valid, marks)
+    return ok and valid == true
 end
 
 -- One generation-scoped atlas. Only the owner of the primitives keeps their
@@ -715,11 +852,11 @@ function Skin:bitmap(root, name, key, layer)
 end
 
 local parts = {
-    {key = "_local_bg_body", name = "kyohud_shared_bg_body", r = 8, g = 9, b = 11, alpha = .86},
-    {key = "_local_bg_cut", name = "kyohud_shared_bg_cut", mesh = "left", r = 18, g = 26, b = 34, alpha = .91},
-    {key = "_local_bg_gear", name = "kyohud_shared_bg_gear", mesh = "right", r = 6, g = 10, b = 14, alpha = .88},
-    {key = "_local_bg_rim", name = "kyohud_shared_bg_rim", mesh = "rim", layer = 1, r = 200, g = 218, b = 230, alpha = .32},
-    {key = "_local_bg_timers", name = "kyohud_shared_bg_timers", timers = true, r = 6, g = 10, b = 14, alpha = .88},
+    {key = "_local_bg_body", name = "kyohud_shared_bg_body", r = 18, g = 26, b = 34, alpha = .91},
+    {key = "_local_bg_cut", name = "kyohud_shared_bg_cut", face = "left", r = 18, g = 26, b = 34, alpha = .91},
+    {key = "_local_bg_gear", name = "kyohud_shared_bg_gear", face = "right", r = 18, g = 26, b = 34, alpha = .91},
+    {key = "_local_bg_rim", name = "kyohud_shared_bg_rim", face = "rim", layer = 1, r = 200, g = 218, b = 230, alpha = .32},
+    {key = "_local_bg_timers", name = "kyohud_shared_bg_timers", timers = true, r = 18, g = 26, b = 34, alpha = .91},
 }
 local join_tint = {r = 255, g = 255, b = 255, alpha = 1}
 
@@ -738,57 +875,14 @@ function RT:_clear_local_backdrop()
     self._local_bg_dds = nil
     for _, part in ipairs(parts) do self[part.key] = nil end
     self._local_backdrop_verified = false
-    self._local_bg_verts_cache = nil
+    self._local_straight_join = nil
     self._last_backdrop_sync = nil
 end
 
--- Local coordinates only: moving the panel or extending the timer strip
--- doesn't invalidate the meshes. No trig (Diesel and LuaJIT differ on units).
-local function same_mesh(cache, g)
-    local old = cache and cache.geometry
+-- Only dimensions change the straight fallback, not the HUD's world offset.
+local function same_join(old, g)
     return old and old.w == g.w and old.upper == g.upper and old.axis == g.axis
-        and old.slope == g.slope and old.gap == g.gap and old.radius == g.radius and old.stroke == g.stroke
-end
-
-local function join_mesh(g)
-    local mesh = {geometry = g, left = {}, right = {}, rim = {}}
-    local r, h, m = g.radius, g.upper, g.slope
-    local length = math.sqrt(1 + m*m)
-    local function face(vertices, side, outer)
-        local anchor = Vector3(outer, 0, 0)
-        local previous, inset
-        local function triangle(list, a, b, c)
-            if side < 0 then b,c = c,b end
-            local n = #list
-            list[n+1],list[n+2],list[n+3] = a,b,c
-        end
-        -- Centres are one radius inside the common sloping line. Interpolate
-        -- unit normals to meet both horizontal tangents without a sharp tip.
-        local function arc(cy, vertical)
-            local cx = g.axis + (h/2-cy)*m - side*(g.gap/2 + r*length)
-            for i = 0, 6 do
-                local t = vertical < 0 and i/6 or 1-i/6
-                local nx = side*t/length
-                local ny = nx*m + vertical*(1-t)
-                local norm = math.sqrt(nx*nx + ny*ny)
-                nx,ny = nx/norm,ny/norm
-                local p = Vector3(cx+r*nx, cy+r*ny, 0)
-                local q = Vector3(cx+(r-g.stroke)*nx, cy+(r-g.stroke)*ny, 0)
-                if previous then
-                    triangle(vertices, anchor, previous, p)
-                    triangle(mesh.rim, previous, p, q)
-                    triangle(mesh.rim, previous, q, inset)
-                end
-                previous,inset = p,q
-            end
-        end
-        arc(r, -1)
-        arc(h-r, 1)
-        triangle(vertices, anchor, previous, Vector3(outer, h, 0))
-    end
-    face(mesh.left, 1, 0)
-    face(mesh.right, -1, g.w)
-    return mesh
+        and old.gap == g.gap and old.stroke == g.stroke
 end
 
 function RT:_local_backdrop_geometry()
@@ -827,13 +921,13 @@ local function bounds(part, g, dds, caps)
         if part.upper then return x,g.extra,inset,g.upper end
         return x,g.footer,inset,g.h-g.footer
     end
-    if dds and part.mesh then
-        local half = 24 * g.e
-        if part.mesh == "left" then return inset, g.extra, g.axis-half-inset, g.upper end
-        if part.mesh == "right" then return g.axis+half, g.extra, g.w-g.axis-half-inset, g.upper end
+    if part.face then
+        local half = dds and 24*g.e or g.gap*.5
+        if part.face == "left" then return inset, g.extra, g.axis-half-inset, g.upper end
+        if part.face == "right" then return g.axis+half, g.extra, g.w-g.axis-half-inset, g.upper end
+        if not dds then return g.axis-half-g.stroke, g.extra, g.stroke, g.upper end
         return g.axis-half, g.extra, 2*half, g.upper
     end
-    if part.mesh then return 0, g.extra, g.w, g.upper end
     if part.timers then return g.timer_x, 0, g.w-g.timer_x, g.extra end
     return inset, g.footer, g.w-2*inset, g.h-g.footer
 end
@@ -871,7 +965,7 @@ local function verify_parts(self)
     if als ~= CALL_OK or not finite(alpha) or math.abs(alpha - 1) > 0.01 then return false end
     local geom = self:_local_backdrop_geometry()
     local dds = self._local_bg_dds
-    if not geom or (not dds and not same_mesh(self._local_bg_verts_cache, geom)) then return false end
+    if not geom or (not dds and not same_join(self._local_straight_join, geom)) then return false end
     if not chk_geom(bg, geom.x, geom.y, geom.w, geom.h) then return false end
     for _, part in ipairs(parts) do
         local p = self[part.key]
@@ -886,7 +980,7 @@ local function verify_parts(self)
             local ls, layer = safe_call(p, "layer")
             if ls ~= CALL_OK or not finite(layer) or math.abs(layer - (part.layer or 0)) > .01 then return false end
             local style = part
-            if dds and part.mesh == "rim" then
+            if dds and part.face == "rim" then
                 local ok, valid = pcall(dds.matches, dds, p)
                 if not ok or not valid then return false end
                 style = join_tint
@@ -909,12 +1003,12 @@ function RT:_verify_local_backdrop(certifications)
     return true
 end
 
--- Polygon vertices are supplied at construction. Retire only our own named
+-- Retire only our own named
 -- children, and do not publish the new key until all obsolete faces are gone.
-local function prepare_mesh(self, bg, g)
-    if same_mesh(self._local_bg_verts_cache, g) then return true end
+local function prepare_join(self, bg, g)
+    if same_join(self._local_straight_join, g) then return true end
     for _, part in ipairs(parts) do
-        if part.mesh then
+        if part.face then
             local p = self[part.key]
             if panel_alive(p) then
                 if not owned(bg, part.name, p) or safe_call(bg, "remove", p) ~= CALL_OK then return false end
@@ -926,7 +1020,7 @@ local function prepare_mesh(self, bg, g)
             self[part.key] = nil
         end
     end
-    self._local_bg_verts_cache = join_mesh(g)
+    self._local_straight_join = g
     return true
 end
 
@@ -941,7 +1035,7 @@ local function draw_part(self, bg, part, g)
         return not p or safe_call(p, "set_visible", false) == CALL_OK
     end
     local dds = self._local_bg_dds
-    local bitmap = dds and part.mesh == "rim"
+    local bitmap = dds and part.face == "rim"
     local x,y,w,h = bounds(part, g, dds, self._local_caps)
     if w <= 0 or h <= 0 then return false end
     if not p then
@@ -951,8 +1045,6 @@ local function draw_part(self, bg, part, g)
         local kind = "rect"
         if bitmap then
             kind, cfg.texture = "bitmap", dds.texture
-        elseif part.mesh and not dds then
-            kind, cfg.triangles = "polygon", self._local_bg_verts_cache[part.mesh]
         end
         local status, child
         if part.cap then
@@ -975,7 +1067,7 @@ local function draw_part(self, bg, part, g)
 end
 
 local function present_parts(self, bg, g, certifications)
-    if not self._local_bg_dds and not prepare_mesh(self, bg, g) then return false end
+    if not self._local_bg_dds and not prepare_join(self, bg, g) then return false end
     for _, part in ipairs(parts) do
         if not draw_part(self, bg, part, g) then return false end
     end
@@ -1006,7 +1098,7 @@ function RT:_present_local_backdrop(certifications)
         if ps ~= CALL_OK or not panel_alive(panel) then return false end
         bg = panel
         for _, part in ipairs(parts) do self[part.key] = nil end
-        self._local_bg_verts_cache = nil
+        self._local_straight_join = nil
         self._local_bg_panel = bg
         self._local_bg_dds = self:_player_dds("join")
         self._local_caps = self._local_bg_dds and self:_new_skin() or nil
@@ -1021,7 +1113,7 @@ function RT:_present_local_backdrop(certifications)
     end
     if not self._local_bg_dds then return false end
     -- Never leave an incomplete strip or retry a bad bitmap on every frame.
-    -- The polygon path retires only our three upper pieces, not the footer.
+    -- The straight fallback retires only our three upper pieces, not the footer.
     self._local_bg_dds = nil
     return present_parts(self, bg, g, certifications)
 end
@@ -1890,9 +1982,10 @@ end
 function RT:_local_condition_leaf(entry, P, slot, r)
     local label = P._condition_text
     if not entry._main_player or entry._id ~= slot or entry._ai or r._condition_owner ~= entry
-        or type(r.condition_text) ~= "string" or r.condition_text == "" or P._exp_condition_text ~= r.condition_text
+        or P._status_kind ~= r.condition_icon or not P._status_art or not P._downs_icon_available
+        or type(P._exp_condition_text) ~= "string" or P._exp_condition_text == ""
         or not panel_alive(label) or label:parent() ~= P._root or not label:visible() or label:alpha() ~= 1
-        or label:text() ~= r.condition_text or not P:verify() then return end
+        or label:text() ~= P._exp_condition_text or not P:verify() then return end
     local icon = h5_child_verified(entry._panel, "condition_icon")
     if icon and icon == entry._condition_icon and icon == r._condition_leaf and icon:visible()
         and kyohud.hud.crew_card.local_condition_matches(icon, r.condition_icon) then return icon end
@@ -2290,11 +2383,32 @@ local function h5_append_crew_targets(targets, parent, names)
     end
 end
 
-local function h5_collect_crew_targets(entry_panel, current, shown, scratch, card)
+local function h5_collect_crew_targets(entry_panel, current, shown, scratch, card, native)
     local targets = scratch or {}
     if current.name and shown.name then h5_append_crew_targets(targets, entry_panel, H5_PLAYER_ID_LEAVES) end
     local health = current.health and shown.health
     local armor = current.armor and shown.armor
+    local wait_downs, wait_hp, wait_armor
+    local actors = kyohud.hud.actors
+    if current.unit_id and current.unit_id == shown.unit_id and native._player_panel
+        and actors.crew_waiting_vitals and ((current.wait_hp and shown.wait_hp)
+            or (current.wait_armor and shown.wait_armor) or (current.wait_downs and shown.wait_downs)) then
+        local player = h5_child_verified(entry_panel, "player")
+        if player and player == native._player_panel then
+            local badge = current.wait_downs and shown.wait_downs and h5_child_verified(player, "revive_panel")
+            local text = badge and h5_child_verified(badge, "revive_amount")
+            local ok, h, a, d = pcall(actors.crew_waiting_vitals, actors, current, native, text)
+            if ok then
+                wait_downs = d and current.wait_downs and shown.wait_downs
+                local radial = h5_child_verified(player, "radial_health_panel")
+                if radial and radial == native._radial_health_panel then
+                    wait_hp = h and current.wait_hp and shown.wait_hp
+                    wait_armor = a and current.wait_armor and shown.wait_armor
+                    health, armor = health or wait_hp, armor or wait_armor
+                end
+            end
+        end
+    end
     local ammo = not current.ai and ((current.ammo1 and shown.ammo1) or (current.ammo2 and shown.ammo2))
     -- Name-only coverage lives outside player. Resolve the subtree lazily,
     -- including when the first covered item is an equipment channel.
@@ -2306,15 +2420,15 @@ local function h5_collect_crew_targets(entry_panel, current, shown, scratch, car
     local radial = (health or armor) and h5_child(player, "radial_health_panel")
     if radial then
         if health then
-            local leaf = h5_child(radial, "radial_health")
-            if leaf then targets[#targets + 1] = leaf end
+            local leaf = h5_child_verified(radial, "radial_health")
+            if leaf then targets[#targets + 1] = leaf else health = false end
         end
         if armor then
-            local leaf = h5_child(radial, "radial_shield")
-            if leaf then targets[#targets + 1] = leaf end
+            local leaf = h5_child_verified(radial, "radial_shield")
+            if leaf then targets[#targets + 1] = leaf else armor = false end
         end
         if health and (current.ai or armor) then
-            local leaf = h5_child(radial, "radial_bg")
+            local leaf = h5_child_verified(radial, "radial_bg")
             if leaf then targets[#targets + 1] = leaf end
         end
     end
@@ -2334,10 +2448,18 @@ local function h5_collect_crew_targets(entry_panel, current, shown, scratch, car
         end
         for i = 1, #H5_CREW_CHANNELS do
             local channel = H5_CREW_CHANNELS[i]
-            if current[channel[2]] and shown[channel[2]] then
+            if current[channel[2]] and shown[channel[2]] or (wait_downs and channel[2] == "downs") then
                 player = player or h5_child(entry_panel, "player")
                 if not player then return targets end
-                h5_append_crew_targets(targets, h5_child(player, channel[1]), channel[3])
+                if channel[2] == "downs" then
+                    local badge = h5_child_verified(player, channel[1])
+                    for _, name in ipairs(channel[3]) do
+                        local leaf = badge and h5_child_verified(badge, name)
+                        if leaf then targets[#targets + 1] = leaf end
+                    end
+                else
+                    h5_append_crew_targets(targets, h5_child(player, channel[1]), channel[3])
+                end
             end
         end
         -- Suppress only the exact stock carry leaves when the owned peer badge is
@@ -3796,7 +3918,7 @@ function RT:_coordinate_h5_native_duplicates(crew_receipt)
                                 if entry_panel and panel_alive(entry_panel) then
                                     local key = H5_CREW_KEYS[pos]
                                     handled_keys[key] = true
-                                    local targets = h5_collect_crew_targets(entry_panel, current, shown, scratch, card)
+                                    local targets = h5_collect_crew_targets(entry_panel, current, shown, scratch, card, native)
                                     local state_icon
                                     if not current.ai and (card._transient or (C._recharges and C._recharges[pos])) then
                                         state_icon = self:_h5_crew_transient(C, pos, card, native, current, shown, targets, handled_keys)
@@ -4253,13 +4375,13 @@ local function dr_read_leaf(leaf)
             or not finite(live_scalar(leaf, "h")) or not finite(live_scalar(leaf, "alpha")) then return false end
     end
     local visible = live_scalar(leaf, "visible")
-    return visible == true or visible == false
+    return visible == true or visible == false, visible
 end
 
 local function dr_leaf_readable(leaf)
     if not panel_alive(leaf) then return false end
-    local ok, readable = pcall(dr_read_leaf, leaf)
-    return ok and readable
+    local ok, readable, visible = pcall(dr_read_leaf, leaf)
+    return ok and readable, visible
 end
 
 local function dr_reaches(panel, common)
@@ -5256,13 +5378,19 @@ function RT:_copr_native_chain(mgr, n)
     -- Recreate the native population from the parent every update: the native
     -- panel clears and rebuilds exactly the numeric children 0..n-1.
     local leaves = {}
+    local first_visible = n + 1
     for i = 0, n - 1 do
         local name = tostring(i)
         local ls, leaf = safe_call(copr, "child", name)
         if ls ~= CALL_OK or not leaf or not panel_alive(leaf) then return nil end
         local lp, leaf_parent = safe_call(leaf, "parent")
         if lp ~= CALL_OK or leaf_parent ~= copr then return nil end
-        if not dr_leaf_readable(leaf) then return nil end
+        local readable, visible = dr_leaf_readable(leaf)
+        if not readable then return nil end
+        -- A single native red threshold can only yield a visible suffix.
+        if visible then
+            if first_visible > n then first_visible = i + 1 end
+        elseif first_visible <= n then return nil end
         if not dr_reaches(leaf, common) then return nil end
         leaves[i + 1] = leaf
     end
@@ -5295,6 +5423,7 @@ function RT:_copr_native_chain(mgr, n)
         radial = radial,
         copr = copr,
         leaves = leaves,
+        first_visible = first_visible,
     }
 end
 
@@ -5377,6 +5506,8 @@ function RT:_copr_source_state(mgr, chain, live)
         return nil, "owned_exposure"
     end
 
+    local ok, mirrored = pcall(gauge.apply_copr_visibility, gauge, live.n, chain.first_visible)
+    if not ok or not mirrored then return nil, "marker_mismatch" end
     return {ratio = live.ratio, n = live.n, health_ratio = live.health_ratio},
         "covered"
 end
@@ -5585,6 +5716,23 @@ function RT:_sync_copr_replacement(mgr)
         return
     end
     binding.certified = true
+end
+
+-- set_copr_indicator clears/repopulates every notch synchronously. Do not
+-- carry a previous population or a stale same-frame update receipt across it.
+function RT:_on_copr_publication(mgr)
+    local P = kyohud.hud.player
+    if self._manager ~= mgr or not self._mounted or self._disabled or self._freeflight
+        or not P or not P._mounted or P._manager ~= mgr or is_vr()
+        or kyohud.settings.enable_hud_foundation ~= true or kyohud.settings.enable_player ~= true then return end
+    self:_release_copr_replacement(true)
+    P._verify_ok_now = false
+    local ok, verified = pcall(P._repair_and_certify, P, mgr)
+    if not ok or not verified then
+        P._render_verified = false
+        if panel_alive(P._root) then safe_call(P._root, "set_visible", false) end
+    end
+    self:_sync_local_backdrop(nil)
 end
 
 function RT:_copr_replacement_post_priority(t)

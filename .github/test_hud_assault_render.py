@@ -52,6 +52,7 @@ DIESEL = DIESEL_BASE + '''
 _polygon_mode = "ok"
 _polygon_calls = 0
 _polygon_removed = 0
+_mark_attempts, _mark_removed, _mark_crops = 0, 0, 0
 Vector3 = Vector3 or function(x, y, z) return {x = x, y = y, z = z} end
 function _make_panel_extended(name)
     _panel_id = _panel_id + 1
@@ -95,6 +96,7 @@ function _make_panel_extended(name)
     function p:remove(c)
         if c then
             if c._polygon_attempt then _polygon_removed = _polygon_removed + 1 end
+            if c._mark_attempt then _mark_removed=_mark_removed+1 end
             for k, v in pairs(self._children) do
                 if v == c then self._children[k] = nil; c._alive = false; return end
             end
@@ -216,7 +218,18 @@ function _make_panel_extended(name)
             _tr_w = opts.texture_rect[3]
             _tr_h = opts.texture_rect[4]
         end
+        if target and opts.texture==target then
+            _mark_attempts=_mark_attempts+1
+            if fault=='factory' then error('refused') end
+            if fault=='refuse' then return end
+            ch._mark_attempt=true
+            if fault=='wrong' then ch._texture='wrong' end
+            function ch:texture_width() return fault=='size' and 128 or 512 end
+            function ch:texture_height() if fault=='throw' then error('height') end;return 256 end
+            function ch:texture_rect() return unpack(self._texture_rect) end
+        end
         function ch:set_texture_rect(x, y, w, h)
+            if self._mark_attempt then _mark_crops=_mark_crops+1 end
             _tr_x, _tr_y, _tr_w, _tr_h = x, y, w, h
             self._texture_rect = {x,y,w,h}
         end
@@ -897,104 +910,69 @@ class AssaultLayerContractRegressionTests(unittest.TestCase):
         ''')
 
 
-class AssaultPlatePolygonPathTests(unittest.TestCase):
-    """R7 V3 plates use real polygon primitives with a guarded rect fallback."""
-
-    def test_real_polygon_plates_apply_triangles_and_keep_cache(self):
+class AssaultPlateMarkTests(unittest.TestCase):
+    def test_real_plate_masks_hold_the_slope_and_keep_cache(self):
         lua, ok = _lua_with_assault_state()
-        self.assertTrue(ok, "assault.lua must exist")
-        lua.execute('''
-            local RT = kyohud.hud.runtime
+        self.assertTrue(ok)
+        from test_hud_r12_marks import install
+        install(lua)
+        lua.execute(r"""
             RT:mount(managers.hud)
-            local A = kyohud.hud.assault
-            A:mount(managers.hud)
-            A:update(managers.hud, 10.0, 0.05)
+            local A=kyohud.hud.assault
+            A:update(managers.hud,10,.05)
             assert(A._render_verified and A._native_acquired)
-            assert(_polygon_mode == "ok" and _polygon_calls >= 4 and _polygon_removed == 0)
-
-            local g = A._layout_cache
-            local function check_plate(prim, poly, pg, name)
-                assert(poly == true, name .. " must flag polygon path")
-                assert(prim._is_polygon == true, name .. " must be a polygon primitive")
-                assert(#prim._triangles == 6, name .. " must receive 6 triangle vertices")
-                assert(prim._tri_clear >= 1 and prim._tri_add >= 1,
-                    name .. " must clear/add its triangle mesh")
-                local t1, t2, t3 = prim._triangles[1], prim._triangles[2], prim._triangles[3]
-                assert(math.abs(t1.x - (pg.x0t - pg.bx)) < 1e-6 and t1.y == 0)
-                assert(math.abs(t2.x - (pg.x1t - pg.bx)) < 1e-6 and t2.y == 0)
-                assert(math.abs(t3.x - (pg.x1b - pg.bx)) < 1e-6
-                    and math.abs(t3.y - pg.bh) < 1e-6)
-                assert(math.abs(pg.skew - pg.h * 0.13) < 1e-6)
-                assert(math.abs(prim:x() - pg.bx) < 1e-6
-                    and math.abs(prim:y() - pg.by) < 1e-6
-                    and math.abs(prim:w() - pg.bw) < 1e-6
-                    and math.abs(prim:h() - pg.bh) < 1e-6)
+            assert(_polygon_calls==0 and _mark_attempts==4 and registrations==1)
+            local g=A._layout_cache
+            local function check(p, pg)
+                local side=pg.slant_l and 'left' or 'right'
+                local a,b,c,d=RT:mark_crop(side,pg.bw,2*pg.skew)
+                assert(p._is_bitmap and p:texture_name()==target)
+                local x,y,w,h=p:texture_rect()
+                assert(x==a and y==b and w==c and h==d)
+                assert(math.abs(pg.skew-pg.h*.13)<1e-6)
+                assert(math.abs(p:x()-pg.bx)<1e-6 and math.abs(p:y()-pg.by)<1e-6)
+                assert(math.abs(p:w()-pg.bw)<1e-6 and math.abs(p:h()-pg.bh)<1e-6)
+                return p
             end
-            check_plate(A._bg_rect, A._bg_poly, g.title_plate, "bg")
-            check_plate(A._status_bg, A._status_bg_poly, g.status_plate, "status")
-            check_plate(A._hostages_bg, A._hostages_bg_poly, g.counter_hostages, "hostages")
-            check_plate(A._converted_bg, A._converted_bg_poly, g.counter_converted, "converted")
-
-            _bg_id, _status_id = A._bg_rect, A._status_bg
-            _hostages_id, _converted_id = A._hostages_bg, A._converted_bg
-            _tri_snapshot = {
-                A._bg_rect._tri_add, A._status_bg._tri_add,
-                A._hostages_bg._tri_add, A._converted_bg._tri_add,
-            }
-            for i = 1, 4 do
-                A:update(managers.hud, 10.0 + i * 0.05, 0.05)
+            local title=check(A._bg_rect,g.title_plate)
+            local status=check(A._status_bg,g.status_plate)
+            local hostages=check(A._hostages_bg,g.counter_hostages)
+            local converted=check(A._converted_bg,g.counter_converted)
+            for i=1,4 do A:update(managers.hud,10+i*.05,.05) end
+            assert(A._native_acquired and A._render_verified and _mark_attempts==4 and _mark_crops==0)
+            assert(A._bg_rect==title and A._status_bg==status and A._hostages_bg==hostages and A._converted_bg==converted)
+            for _,p in ipairs({title,status,hostages,converted}) do
+                local crop=p._texture_rect
+                p._texture_rect={0,0,1,1}
+                assert(not A:_verify_render())
+                p._texture_rect=crop
+                assert(A:_verify_render())
             end
-            assert(A._render_verified and A._native_acquired)
-            assert(A._bg_rect == _bg_id and A._status_bg == _status_id
-                and A._hostages_bg == _hostages_id and A._converted_bg == _converted_id,
-                "stable polygon plates must keep primitive identities")
-            assert(A._bg_rect._tri_add == _tri_snapshot[1]
-                and A._status_bg._tri_add == _tri_snapshot[2]
-                and A._hostages_bg._tri_add == _tri_snapshot[3]
-                and A._converted_bg._tri_add == _tri_snapshot[4],
-                "stable polygon geometry must reuse cached triangle meshes")
-        ''')
+        """)
 
-    def test_rect_fallback_when_polygon_or_vector_unavailable(self):
-        cases = (
-            ('missing', "_polygon_mode = 'missing'"),
-            ('throw', "_polygon_mode = 'throw'"),
-            ('invalid', "_polygon_mode = 'invalid'"),
-            ('no_vector', "Vector3 = nil"),
-        )
-        for name, setup in cases:
+    def test_clean_straight_fallback_when_atlas_binding_fails(self):
+        from test_hud_r12_marks import install
+        for name in ('missing','db','refuse','factory','wrong','size','throw'):
             with self.subTest(case=name):
                 lua, ok = _lua_with_assault_state()
-                self.assertTrue(ok, "assault.lua must exist")
-                lua.execute(setup + '''
-                    local RT = kyohud.hud.runtime
+                self.assertTrue(ok)
+                install(lua, name)
+                lua.execute(r"""
                     RT:mount(managers.hud)
-                    local A = kyohud.hud.assault
-                    A:mount(managers.hud)
-                    A:update(managers.hud, 10.0, 0.05)
-                    assert(A._render_verified and A._native_acquired,
-                        "rect fallback must still certify and acquire")
-                    assert(A._bg_poly == false and A._status_bg_poly == false
-                        and A._hostages_bg_poly == false and A._converted_bg_poly == false,
-                        "all plate flags must report rect fallback")
-                    for _, prim in ipairs({A._bg_rect, A._status_bg,
-                        A._hostages_bg, A._converted_bg}) do
-                        assert(prim._is_rect == true and prim._is_polygon ~= true,
-                            "fallback plate must be a rect primitive")
-                        assert(prim._triangles == nil)
+                    local A=kyohud.hud.assault
+                    A:update(managers.hud,10,.05)
+                    assert(A._render_verified and A._native_acquired and _polygon_calls==0)
+                    local g=A._layout_cache
+                    local function check(p,pg)
+                        assert(p._is_rect and not p._triangles and p:visible())
+                        assert(p:x()==pg.x and p:w()==pg.w and p:y()==pg.y and p:h()==pg.h)
+                        assert(p:parent()==A._root_panel and p:parent():child(p._name)==p)
                     end
-                    for _, child in pairs(A._root_panel._children) do
-                        assert(not child._is_polygon, "rejected polygon must not remain")
-                    end
-                ''')
-                calls = lua.eval('_polygon_calls')
-                removed = lua.eval('_polygon_removed')
-                if name == 'no_vector':
-                    self.assertEqual(calls, 0, "nil Vector3 must skip polygon creation")
-                else:
-                    self.assertGreaterEqual(calls, 4, "polygon attempt must be guarded")
-                if name == 'invalid':
-                    self.assertGreaterEqual(removed, 4,
-                        "invalid polygon primitives must be removed before rect fallback")
-                else:
-                    self.assertEqual(removed, 0)
+                    check(A._bg_rect,g.title_plate);check(A._status_bg,g.status_plate)
+                    check(A._hostages_bg,g.counter_hostages);check(A._converted_bg,g.counter_converted)
+                    for _,p in pairs(A._root_panel._children) do assert(not p._mark_attempt) end
+                    assert(_mark_removed==((fault=='wrong' or fault=='size' or fault=='throw') and 4 or 0))
+                    local n=_mark_attempts
+                    A:update(managers.hud,11,.05)
+                    assert(A._native_acquired and _mark_attempts==n)
+                """)

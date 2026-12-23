@@ -139,6 +139,52 @@ function M:release_crew(c, rebuilding)
     for _, r in pairs(c._pickup_rows) do release_row(c, r, rebuilding) end
 end
 
+-- Both stock bitmaps are called "bitmap". Identify the permanent art once,
+-- at construction of our own four-child view, never via a native tree scan.
+local function solid_icon(box)
+    local found
+    for _, child in pairs(box:children()) do
+        if alive(child) and child:name() == "bitmap" and child:layer() == 0 then
+            if found then return end
+            found = child
+        end
+    end
+    return found
+end
+
+local function surface(o, parent, x, y, w, h, visible)
+    if not alive(o) or o:parent() ~= parent then return false end
+    if visible then
+        if not near(o:x(), x) or not near(o:y(), y) or not near(o:w(), w) or not near(o:h(), h) then
+            o:set_shape(x, y, w, h)
+            if not near(o:x(), x) or not near(o:y(), y) or not near(o:w(), w) or not near(o:h(), h) then return false end
+        end
+        if o:alpha() ~= 1 then o:set_alpha(1) end
+        if o:alpha() ~= 1 then return false end
+    end
+    if o:visible() ~= visible then o:set_visible(visible) end
+    return o:visible() == visible
+end
+
+local function quantity(box, parts, n)
+    local label, bg = parts[1], parts[2]
+    if box:child("amount") ~= label or box:child("amount_bg") ~= bg or not alive(label) or not alive(bg)
+        or label:parent() ~= box or bg:parent() ~= box then return false end
+    local text, show = tostring(n), n > 1
+    if label:text() ~= text then label:set_text(text) end
+    if label:text() ~= text then return false end
+    -- Keep native centered text and its backing inside the owned cell. The
+    -- stock 32-wide Text shifted by 7 would extend into the next column.
+    if show and (parts.n ~= n or parts.fs ~= label:font_size()) then
+        local _, _, w, h = label:text_rect()
+        if not (w > 0 and h > 0 and w <= CELL and h <= CELL) then return false end
+        parts.w, parts.h = math.min(CELL, math.max(18, math.ceil(w)+2)), math.min(CELL, math.max(18, math.ceil(h)+2))
+        parts.n, parts.fs = n, label:font_size()
+    end
+    local w, h = parts.w or 18, parts.h or 18
+    return surface(bg, box, CELL-w, CELL-h, w, h, show) and surface(label, box, CELL-w, CELL-h, w, h, show)
+end
+
 local function paint(r, parent, x, y, cols, h)
     local w = cols * CELL
     if not (x >= 0 and y >= 0 and x+w <= parent:w()+.5 and y+h <= parent:h()+.5) then return false end
@@ -149,8 +195,7 @@ local function paint(r, parent, x, y, cols, h)
     end
     if parent ~= r.parent or not attached(r) then return false end
     local row = r._panel
-    row:set_shape(x, y, w, h)
-    if not near(row:x(),x) or not near(row:y(),y) or not near(row:w(),w) or not near(row:h(),h) then return false end
+    if not surface(row, parent, x, y, w, h, true) then return false end
     for i, d in ipairs(r.items) do
         local box = r._special_equipment[i]
         if not box then
@@ -161,19 +206,18 @@ local function paint(r, parent, x, y, cols, h)
             if not box or row:child(d.id) ~= box or not alive(box) then return false end
             local label, bg = box:child("amount"), box:child("amount_bg")
             if not alive(label) or not alive(bg) then return false end
-            r.counts[box] = {label, bg}
+            r.counts[box] = {label, bg, solid_icon(box)}
         end
         if not box or row:child(d.id) ~= box or not alive(box) or box:parent() ~= row then return false end
         local bx = CELL * ((i-1)%cols)
         if not r.index then bx = w - CELL - bx end
         local by = h - CELL * (math.floor((i-1)/cols)+1)
-        box:set_position(bx, by)
-        local icon = box:child("bitmap")
-        if not near(box:x(),bx) or not near(box:y(),by) or not near(box:w(),CELL) or not near(box:h(),CELL)
-            or not box:visible() or not alive(icon) or not icon:visible() then return false end
+        local parts = r.counts[box]
+        if not surface(box, row, bx, by, CELL, CELL, true) or not parts or not parts[3]
+            or not surface(parts[3], box, 0, 0, CELL, CELL, true)
+            or not quantity(box, parts, d.amount or 1) then return false end
     end
-    row:set_visible(true)
-    return row:visible() and row:alpha() > 0
+    return true
 end
 
 local function place(p, r, lc, anchor, wy, ey)
@@ -181,7 +225,7 @@ local function place(p, r, lc, anchor, wy, ey)
     if not alive(parent) or not alive(p._root) or p._root:parent() ~= parent or not p._root:visible()
         or p._root:alpha() <= 0 or not parent:visible() or parent:alpha() <= 0 then return false end
     if not native_attached(r) or not r.native:visible() or not stock_slot(r.slot) then return false end
-    local cols = math.floor(math.min(lc.w, r.native:w()) / CELL)
+    local cols = math.floor(lc.w / CELL)
     if cols < 1 then return false end
     local h = math.ceil(#r.items / cols) * CELL
     local x = lc.x + lc.w - cols * CELL
@@ -210,7 +254,10 @@ local function layout(p, r, hidden)
     if not p._render_verified then return false end
     r.hidden = nil
     local anchor, wy, ey = H.carry:stack_inputs(p, rt._root_panel)
-    if not r.dirty and r.lc == lc and r.anchor == anchor and r.wy == wy and r.ey == ey then return true end
+    local now = p._last_update_time
+    if not r.dirty and r.lc == lc and r.anchor == anchor and r.wy == wy and r.ey == ey
+        and (not now or (r.checked and now >= r.checked and now-r.checked < .5)) then return true end
+    r.checked = now
     local ok, shown = pcall(place, p, r, lc, anchor, wy, ey)
     return ok and shown
 end
@@ -240,13 +287,13 @@ local function place_peer(c, r)
     local g = card._exp.root -- verified this presentation, relative to the crew root
     if not card._pickup_h or card._pickup_h <= 0 then return false end
     local x, y = g.x + card._exp.tile_geo.x, g.y - card._pickup_h
-    if not r.dirty and r.lc == c._layout_cache and r.parent == c._root and r.x == x and r.top == y then
+    if not r.dirty and r.checked == c._last_poll_time and r.lc == c._layout_cache and r.parent == c._root and r.x == x and r.top == y then
         -- Card verification covers its own children, not this sibling row.
         return attached(r) and r._panel:visible() and r._panel:alpha() > 0
     end
     if not native_attached(r) or not r.native:visible() or not stock_slot(r.slot, true) then return false end
     if not paint(r, c._root, x, y, r.cols, r.height) then return false end
-    r.lc, r.x, r.top, r.dirty = c._layout_cache, x, y, nil
+    r.lc, r.x, r.top, r.dirty, r.checked = c._layout_cache, x, y, nil, c._last_poll_time
     return true
 end
 
@@ -269,11 +316,8 @@ local function change_item(r, i, id, n, removing)
         table.remove(r._special_equipment, i)
         return r._panel:child(id) ~= box
     end
-    local label, bg = box:child("amount"), box:child("amount_bg")
-    local counts = r.counts[box]
-    if not counts or label ~= counts[1] or bg ~= counts[2] or not alive(label) or not alive(bg) then return false end
-    label:set_text(tostring(n)); label:set_visible(n>1); bg:set_visible(n>1)
-    return label:text() == tostring(n) and label:visible() == (n>1) and bg:visible() == (n>1)
+    local parts = r.counts[box]
+    return parts and quantity(box, parts, n)
 end
 local function set_amount(p, r, i, n)
     local d = r.items[i]
@@ -282,7 +326,48 @@ local function set_amount(p, r, i, n)
     local ok, applied = pcall(change_item, r, i, d.id, n or 1, false)
     if not ok or not applied then release_row(p, r) end
 end
-local function add(p, slot, d, remote)
+-- An enabled game can publish before init_finalize. Keep only the same
+-- bounded records as for normal pickups: never adopt native children.
+-- An unsuccessful first mount or opt-out hands the visual back exactly once.
+function M:finish_pending(first_frame)
+    local s, p, c = kyohud.settings, H.player, H.crew
+    local waiting = false
+    if p and p._pickup_row and p._pickup_row.early then
+        local r = p._pickup_row
+        if not same_carrier(r) then release_row(p, r, false, true)
+        elseif not s.enable_hud_foundation or not s.enable_player or (first_frame and not p._mounted) then
+            release_row(p, r)
+        elseif p._mounted then r.early = nil
+        else waiting = true end
+    end
+    if c and c._pickup_rows then
+        for _, r in pairs(c._pickup_rows) do
+            if r.early then
+                if not same_carrier(r) then release_row(c, r, false, true)
+                elseif not s.enable_hud_foundation or not s.enable_crew or (first_frame and not c._mounted) then
+                    release_row(c, r)
+                elseif c._mounted then r.early = nil
+                else waiting = true end
+            end
+        end
+    end
+    self._pending = waiting
+end
+
+local function vacant(slot, id)
+    local native = slot._panel
+    return native and alive(native) and not native:child(id)
+end
+
+-- A pickup may wrap or unwrap between updates. Reuse the current progress;
+-- no invented frame time and no second announcement or gameplay relay.
+local function redock(p)
+    if p == H.player and not p._carry_stack and p._carry_badge and not p._carry_badge.hidden and p._carry_text then
+        H.runtime:_present_local_carry(p, false)
+    end
+end
+
+local function add(p, slot, d, remote, manager)
     local r = p._pickup_row
     if remote then r = p._pickup_rows and p._pickup_rows[slot._id] end
     if r and not same_carrier(r) then release_row(p, r, false, true); r = nil end
@@ -290,14 +375,19 @@ local function add(p, slot, d, remote)
         if r then release_row(p, r) end
         return false
     end
+    local ok, empty = pcall(vacant, slot, d.id)
+    if not ok or not empty then
+        if r then release_row(p, r) end
+        return false
+    end
     if remote then
-        local ok, inv, session, peer = pcall(peer_inventory, slot, p._manager)
+        local ok, inv, session, peer = pcall(peer_inventory, slot, manager)
         if not ok or type(inv) ~= "table" or not inv[d.id] or not slot._panel then
             if r then release_row(p, r) end
             return false
         end
         if not r then
-            r = {manager=p._manager, session=session, peer=peer, pm=managers.player, inventory=inv,
+            r = {manager=manager, session=session, peer=peer, pm=managers.player, inventory=inv,
                 slot=slot, native=slot._panel, items={}, index=slot._id, peer_id=slot._peer_id,
                 name=NAME.."_"..slot._id, _main_player=false, layout_special_equipments=noop}
             p._pickup_rows = p._pickup_rows or {}
@@ -317,17 +407,22 @@ local function add(p, slot, d, remote)
         local session = managers.network and managers.network._session
         local peer = local_peer(slot, session)
         if not peer or not slot._panel or not managers.player then return false end
-        r = {manager=p._manager, session=session, peer=peer, pm=managers.player, inventory=managers.player._equipment,
+        r = {manager=manager, session=session, peer=peer, pm=managers.player, inventory=managers.player._equipment,
             slot=slot, native=slot._panel, items={},
             name=NAME, _main_player=true, layout_special_equipments=noop}
         p._pickup_row = r
+    end
+    if not p._mounted then
+        local checked, attached_now = pcall(native_attached, r)
+        if not checked or not attached_now then release_row(p, r); return false end
+        r.early, M._pending = true, true
     end
     r.items[#r.items+1] = {id=d.id, icon=d.icon, amount=d.amount}
     r.dirty = true
     -- add_teammate_panel replays PM inventory before the caller sets panel_id.
     -- Wait for the next eligible crew presentation to resolve its real card.
-    if remote then return true end
-    if layout(p, r, r.hidden) then return true end
+    if remote or not p._mounted then return true end
+    if layout(p, r, r.hidden) then redock(p); return true end
     -- Restore prior items only; the intercepted item has not been claimed.
     r.items[#r.items] = nil
     M:release(p)
@@ -360,6 +455,7 @@ local function update_item(slot, id, amount, removing)
     else
         set_amount(p, r, i, amount)
     end
+    if removing then redock(p) end
 end
 
 -- A PostHook on add would leave an existing stock icon underneath. Only that
@@ -369,11 +465,12 @@ Hooks:OverrideFunction(HUDTeammate, ADD, function(slot, d, ...)
     local remote, s = slot._main_player == false, kyohud.settings
     local p = H.player
     if remote then p = H.crew end
-    if M._replaying ~= slot and p and p._mounted and s and s.enable_hud_foundation == true
-        and managers and p._manager and p._manager == managers.hud and p._manager._teammate_panels
+    local manager = managers and managers.hud
+    if M._replaying ~= slot and p and s and s.enable_hud_foundation == true
+        and manager and manager._teammate_panels and (not p._mounted or p._manager == manager)
         and ((remote and s.enable_crew == true) or (not remote and s.enable_player == true and H.carry
-            and p._manager._teammate_panels[HUDManager.PLAYER_PANEL] == slot)) then
-        local shown = add(p, slot, d, remote)
+            and manager._teammate_panels[HUDManager.PLAYER_PANEL] == slot)) then
+        local shown = add(p, slot, d, remote, manager)
         if shown then return end
     end
     return stock[ADD](slot, d, ...)
@@ -384,7 +481,7 @@ Hooks:PostHook(HUDTeammate, "remove_panel", "KyoHUD_MissionPickupClear", functio
     -- Vanilla has already cleared _peer_id and _ai. Retire this exact slot's
     -- view without replay, even when its peer left the session first.
     local p, r = slot_row(slot)
-    if p then release_row(p, r, false, true) end
+    if p then release_row(p, r, false, true); redock(p) end
 end)
 for _, method in ipairs(methods) do
     dispatch[method], installed[method] = HUDTeammate[method], Hooks:GetFunction(HUDTeammate, method)

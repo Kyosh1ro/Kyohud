@@ -6,19 +6,19 @@ from test_hud_local_stoic import combat
 
 
 class PlayerVitalsTests(unittest.TestCase):
-    def test_partial_polygon_failure_preserves_certified_gauge(self):
+    def test_no_skin_uses_straight_verified_rails_without_any_mesh(self):
         mounted().execute(r'''
             local mt=getmetatable(P._gauge.root).__index
             local polygon=mt.polygon
-            local failed=false
+            local attempted=false
             function mt:polygon(cfg)
-                if cfg.name and cfg.name:match('_segment_fill_poly2$') then failed=true; error('unsupported') end
+                if cfg.name and cfg.name:match('_segment_fill_poly2$') then attempted=true; error('unsupported') end
                 return polygon(self,cfg)
             end
             kyohud.settings.enable_player=false;RT:refresh_settings(managers.hud)
             kyohud.settings.enable_player=true;RT:refresh_settings(managers.hud)
             RT:update(managers.hud,2,.1)
-            assert(failed and P:verify() and P:verify_perk('vitals'))
+            assert(not attempted and P:verify() and P:verify_perk('vitals'))
             local g=P._gauge
             assert(g._armor_bg:visible() and g.health_segments[1].fill:visible())
             assert(not g._armor_track_poly and not g.health_segments[2].background_poly)
@@ -44,14 +44,15 @@ class PlayerVitalsTests(unittest.TestCase):
                         eq(P._root:x()+g.root:x(),W._root:x())
                         eq(P._root:y()+g.root:y()+g.root:h(),h)
                         eq(RT._local_bg_body:h(),54*e)
-                        eq(a:x(),98*e); eq(a:w(),230*e); eq(b:w(),a:w()); eq(b:x(),a:x())
+                        local side=(48+33+2*(8+10.5*math.tan(math.rad(17))))*e
+                        eq(a:x(),side);eq(a:w(),426*e-2*side);eq(b:w(),a:w());eq(b:x(),a:x())
                         eq(a:h(),5*e); eq(b:h(),13*e); eq(b:y()-a:y()-a:h(),3*e)
-                        local cut=g._armor_cut[2]
+                        local cut=g._armor_cut[1]
                         eq(cut:x()+cut:w()/2,a:x()+a:w()/2)
                         cut:set_visible(false)
                         assert(not P:verify() and not P:verify_perk('vitals'))
                         RT:update(managers.hud,3,.1)
-                        assert(cut==g._armor_cut[2] and cut:visible() and P:verify())
+                        assert(cut==g._armor_cut[1] and cut:visible() and P:verify())
                         for _,key in ipairs({'enable_weapons','enable_equipment'}) do
                             kyohud.settings[key]=false
                             RT:refresh_settings(managers.hud)
@@ -72,14 +73,14 @@ class PlayerVitalsTests(unittest.TestCase):
                 local v={valid=true,provenance='local',current=r*100,total=100,ratio=r}
                 g:render(v,v,'percentage',10)
                 assert(g:verify() and g.health_text:text()==math.round(r*100)..'%')
-                near(g.armor_fill:w(),230*e*r)
+                near(g.armor_fill:w(),g._armor_bg:w()*r)
                 local last=0
                 for i=1,4 do
                     local f=g.health_segments[i].fill
                     if f:w()>.00001 then last=f:x()+f:w() end
                 end
                 local gaps=r>.75 and 3 or r>.50 and 2 or r>.30 and 1 or 0
-                near(last,(221*r+3*gaps)*e)
+                near(last,(g.health_fill:w()-9*e)*r+3*gaps*e)
             end
             g:render(nil,nil,'percentage',10)
             assert(g:verify() and g.health_text:text()=='--' and g.armor_text:text()=='--')
@@ -94,7 +95,7 @@ class PlayerVitalsTests(unittest.TestCase):
             debt(12); check_debt(12)
             pm.conversion=nil; cd.cap=25; entry._armor_data.total=25
             RT:update(mgr,2,.1)
-            assert(G._armor_track_poly:visible() and G.armor_fill:w()==0 and not G._armor_fill_poly:visible() and G._shield[1]:visible())
+            assert(G._armor_bg:visible() and G.armor_fill:w()==0 and not G.armor_fill:visible() and G._shield[1]:visible())
             assert(G.health_fill:w()<width and G._armor_cut[1]:visible())
             armor(25); assert(G.armor_fill:w()==G._armor_bg:w() and P:verify())
         ''')
@@ -120,7 +121,7 @@ class PlayerVitalsTests(unittest.TestCase):
                 width,origin=width or b:w(),origin or b:x()
                 assert(width==b:w() and origin==b:x())
                 assert(g.health_text:x()+g.health_text:w()<origin)
-                assert(g._shield[1]:x()>origin+width and g._shield[6]:visible())
+                assert(g._shield[1]:x()>origin+width and g._shield[2]:visible())
             end
         ''')
 
@@ -137,7 +138,7 @@ class PlayerVitalsTests(unittest.TestCase):
             assert(g:apply_dodge(.4,true))
             assert(g:verify())
             local function near(x,y) assert(math.abs(x-y)<.01,x..' expected '..y) end
-            for _,p in ipairs({g._delayed_armor,g._dodge_indicator,g._armor_fill_poly}) do
+            for _,p in ipairs({g._delayed_armor,g._dodge_indicator,g.armor_fill}) do
                 assert(p:visible()); near(p:h(),g._armor_bg:h()); near(p:y(),g._armor_bg:y())
             end
             local s=g.health_segments[2].background

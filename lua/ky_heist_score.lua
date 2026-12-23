@@ -116,8 +116,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     local facet = KH.DrawCombatFacet
 
     local function draw_heist_score_frame(panel, x, y, w, h, seam, color, alpha)
-        local canvas = panel == KH._heist_score_view and panel.panel or panel
-        local slant = canvas.polygon and Vector3 and 7 or 0
+        local slant = 7
         if seam <= x or seam + slant + 3 >= x + w then
             -- On a very narrow surface keep the signed total, not a seam over it.
             panel:rect({x=x, y=y, w=w, h=h, color=C.VALUE_BG, alpha=alpha, layer=101})

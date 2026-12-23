@@ -158,6 +158,27 @@ function B:local_label(manager, unit, session, peer, pid)
     end
 end
 
+-- TeamAI has no PlayerManager inventory. The movement may name the bag
+-- before CarryData has accepted a link, or outlive it on transfer/death.
+local function linked_bag(unit, movement)
+    if not movement or movement._unit ~= unit or not movement:carrying_bag() then return end
+    local bag = movement._carry_unit
+    if not bag or not alive(bag) then return end
+    local data = bag:carry_data()
+    if not data or data._unit ~= bag or data:is_linked_to_unit() ~= unit then return end
+    return movement:carry_id()
+end
+
+function B:bot_label(entry, movement)
+    if type(movement) ~= "table" or not movement._carry_unit then return end
+    local ok, id = pcall(linked_bag, entry._unit, movement)
+    if not ok or type(id) ~= "string" or id == "" then return end
+    if entry._bag_id ~= id or not entry._bag_label then
+        entry._bag_id, entry._bag_label = id, peer_caption(id, nil)
+    end
+    return entry._bag_label
+end
+
 -- The roster has already qualified the live NetworkPeer, not just its number.
 -- A replay inside add_teammate_panel cannot bind a card until its caller has
 -- published panel_id and the occupied panel agrees with the fresh roster.
@@ -238,7 +259,7 @@ local function position(b, u)
     return b.cx + (b.dx-b.cx)*u, b.cy + (b.dy-b.cy)*u
 end
 
-local function show(holder, parent, text, x, y, width, e, right, progress)
+local function show(holder, parent, text, x, y, width, e, right, progress, bot)
     local b = holder._carry_badge
     if b and b.parent ~= parent then
         if right then return false end
@@ -294,6 +315,14 @@ local function show(holder, parent, text, x, y, width, e, right, progress)
     if not shape(root, left, y, w, h, right) or not shape(b.bg, 0, 0, w, h, right)
         or not shape(b.icon, pad, (h-icon)/2, icon, icon, right)
         or not shape(label, pad+icon+gap, 0, w-2*pad-icon-gap, h, right) then return false end
+    -- AI has no native peer badge to restore. For humans leave the fault
+    -- observable until the coordinator has released the exact native leaves.
+    if bot then
+        if b.icon:alpha() ~= 1 then b.icon:set_alpha(1) end
+        if label:alpha() ~= 1 then label:set_alpha(1) end
+        if root:alpha() ~= 1 then root:set_alpha(1) end
+        if not b.bg:visible() then b.bg:set_visible(true) end
+    end
     if not b.icon:visible() then b.icon:set_visible(true) end
     if not label:visible() then label:set_visible(true) end
     b.hidden = false
@@ -302,13 +331,13 @@ local function show(holder, parent, text, x, y, width, e, right, progress)
         and (not right or (root:alpha()>0 and label:alpha()>0 and b.icon:alpha()>0 and b.bg:visible()))
 end
 
-function B:present(holder, parent, text, x, y, width, e, right, progress)
+function B:present(holder, parent, text, x, y, width, e, right, progress, bot)
     if not text then
         local b = holder._carry_badge
         if b and not b.hidden then pcall(hide, b) end
         return false
     end
-    local ok, shown = pcall(show, holder, parent, text, x, y, width, e, right, progress)
+    local ok, shown = pcall(show, holder, parent, text, x, y, width, e, right, progress, bot)
     if not ok or not shown then pcall(hide, holder._carry_badge); return false end
     return true
 end

@@ -83,10 +83,10 @@ class SharedSkinTests(unittest.TestCase):
             assert(P:verify() and P._gauge.armor_fill._kind=='rect')
         ''')
 
-    def test_invalid_asset_keeps_the_procedural_player(self):
+    def test_invalid_asset_keeps_the_straight_player(self):
         textured(True).execute(r'''
             assert(loads==1 and P:verify() and P._gauge._cross[2]:visible())
-            assert(P._gauge._shield[9]:visible() and P._gauge.armor_fill._kind=='rect')
+            assert(P._gauge._shield[2]:visible() and P._gauge.armor_fill._kind=='rect')
         ''')
 
     def test_only_occupied_neighbors_cut_their_own_edges(self):

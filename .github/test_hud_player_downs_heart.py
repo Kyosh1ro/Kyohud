@@ -3,7 +3,7 @@
 Tests the downs icon (heart) using guis/dlcs/chico/textures/pd2/specialization/icons_atlas
 with crop {64,0,64,64} from hudlist_catalog line 446 (passive_health_regen perk_icon(1,0,chico)).
 
-Owned P._downs_icon Bitmap; current _downs_bg retained but HIDDEN, number retained native fitting.
+Owned P._downs_icon Bitmap; visible capsule backing, number retained native fitting.
 Heart geometry: x=24*rootw, y=206*rootw, size=16*rootw where rootw=player_root_w/380, ge=(360/440)*rootw.
 Downs number at x=42*rootw, w=32*rootw, same font size 24*ge center preserved.
 
@@ -82,8 +82,8 @@ class DownsHeartIconTests(unittest.TestCase):
             assert(P._downs_icon._texture == "guis/dlcs/chico/textures/pd2/specialization/icons_atlas")
         ''')
 
-    def test_heart_count_visible_bg_not_visible(self):
-        """Heart icon and count visible, _downs_bg retained but HIDDEN."""
+    def test_heart_count_visible_on_owned_background(self):
+        """The compact horizontal variant has the same backing as the joined tile."""
         lua, ok = mounted_with_heart_texture()
         self.assertTrue(ok, "crew+weapons+equipment must load")
         lua.execute(SETUP)
@@ -100,9 +100,9 @@ class DownsHeartIconTests(unittest.TestCase):
             assert(P._downs_text:visible(), 'RED: downs count must be visible')
             assert(P._downs_text:text() == '3', 'RED: count must be 3')
             
-            -- _downs_bg must be retained but HIDDEN
+            -- Background belongs to the player, below both pieces of ink.
             assert(P._downs_bg ~= nil, 'RED: _downs_bg must be retained')
-            assert(not P._downs_bg:visible(), 'RED: _downs_bg must be HIDDEN')
+            assert(P._downs_bg:visible() and P._downs_bg:layer()<P._downs_icon:layer())
         ''')
 
     def test_heart_geometry_scalar_snapshots(self):

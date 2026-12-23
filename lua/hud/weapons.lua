@@ -684,7 +684,7 @@ function weapons:_render()
     local texts = self._texts or btexts()
     for i = 1, 2 do
         local slot = snap.slots[i] or {present=false}
-        if self._cards[i] then self._cards[i]:render(slot, snap.selected==i, texts) end
+        if self._cards[i] then self._cards[i]:render(slot, snap.selected==i, texts, i) end
     end
     local valid = self:verify()
     if self._root and check_alive(self._root) then

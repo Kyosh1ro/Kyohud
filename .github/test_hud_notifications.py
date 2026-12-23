@@ -18,7 +18,7 @@ def install(lua):
         function Hooks:OverrideFunction(c,k,f) c[k]=f end
         if not HUDAssaultCorner then
             HUDAssaultCorner={}
-            function HUDAssaultCorner:_popup_wave(text,color) self.original=text end
+            function HUDAssaultCorner:_popup_wave(text,color) self.original,self.original_color=text,color end
             function HUDAssaultCorner:_start_assault() self._assault=true end
             function HUDAssaultCorner:_end_assault() self._assault=false end
             function HUDAssaultCorner:should_display_waves() return true end
@@ -99,6 +99,66 @@ class Notifications(unittest.TestCase):
             assert(notice_gui.count_in(root,'RANSOM')==1 and not root:child('kyohud_announce'):child('title'))
         ''')
 
+    def test_silent_detach_refusal_is_retried_without_adopting_another_panel(self):
+        lua = portable()
+        fixture.notice_spaces(lua)
+        lua.execute("""
+            announce(5);n.ticks(2);local msg,edges=continuous()
+            local old=target_panel;local real=old.remove
+            old.remove=function() end
+            target_panel=new_target('replacement');n.tick()
+            assert(old:child(edge_name)==edges and not edges:visible())
+            old.remove=real;n.tick();assert(continuous()==msg)
+            assert(not old:child(edge_name),'abandoned owned sibling')
+            local page=target_panel;local edge=page:child(edge_name)
+            page.remove=function() end;n.ticks(45)
+            assert(finished==1 and not edge:visible() and not root:child('kyohud_announce'))
+            page.remove=real;n.tick();assert(not page:child(edge_name),'orphan after close')
+            local foreign=page:panel({name=edge_name});foreign:set_alpha(.26)
+            rt:destroy(hud);assert(page:child(edge_name)==foreign and foreign:alpha()==.26)
+        """)
+
+    def test_unreadable_title_or_body_yields_the_remaining_time(self):
+        for fault in ('p:set_x(msg:w())', 'p:set_layer(0)',
+                      'p.text_rect=function() return 0,0,p:w()+1,p:h() end',
+                      'p.color=function() return Color(0,1,1,1) end',
+                      'p.text_rect=function() return 0,0,0/0,15 end',
+                      'p:set_color(Color(1,0,0,0))'):
+            with self.subTest(fault=fault):
+                lua = portable()
+                fixture.notice_spaces(lua)
+                lua.execute("""
+                    announce(5);n.ticks(2);local msg,edges=continuous()
+                    local p=assert(msg:child('body'))
+                    """ + fault + """
+                    n.tick();assert(not alive(edges) and not alive(msg),'bad ink accepted')
+                    local handoff=hud._hud_presenter.stock
+                    assert(handoff and handoff.seconds>0 and handoff.seconds<5 and not finished)
+                """)
+
+    def test_teardown_does_not_dispatch_queued_message(self):
+        lua = portable()
+        fixture.notice_spaces(lua)
+        lua.execute("""
+            announce(5);n.ticks(2);continuous();rt:destroy(hud);rt:destroy(hud)
+            notice_gui.advance(.25)
+            assert(not target_panel:child(edge_name) and not finished,'stale completion callback')
+        """)
+
+    def test_announce_starts_in_phase_and_never_orphans_its_edges(self):
+        lua = portable()
+        fixture.notice_spaces(lua)
+        lua.execute("""
+            announce(5);local m,e=continuous();local first=m:alpha()
+            notice_gui.advance(.015);local msg,edges=continuous()
+            assert(first<=msg:alpha() and msg==m and e==edges,'flashed before fade-in')
+            rt:refresh_settings(hud);assert(continuous()==m)
+            kyohud.settings.enable_hud_foundation=false;rt:refresh_settings(hud)
+            assert(not target_panel:child(edge_name) and not alive(e))
+            notice_gui.advance(.04);assert(hud._hud_presenter.stock.seconds<5 and not finished)
+            rt:destroy(hud);rt:destroy(hud);assert(not target_panel:child(edge_name))
+        """)
+
     def test_loss_and_destroy(self):
         lua = portable()
         lua.execute("""
@@ -178,6 +238,71 @@ class Notifications(unittest.TestCase):
             corner:_start_assault(); assert(first==root:child('kyohud_wave'))
             corner:_end_assault(); n.ticks(3); assert(notice_gui.count_in(root,'FIN')==1)
             n.ticks(26); corner:_end_assault(); assert(not root:child('kyohud_wave'))
+        """)
+
+    def test_constant_alpha_loss_replacement_and_fallback(self):
+        lua = portable()
+        fixture.notice_spaces(lua)
+        lua.execute("""
+            announce(5);n.ticks(2)
+            local msg,edges=continuous();local body=msg:child('body')
+            for _,name in ipairs({'left','right','both'}) do
+                if name=='both' then target_panel:remove(edges) else edges:remove(edges:child(name)) end
+                n.tick();local m,e=continuous();assert(m==msg and m:child('body')==body);edges=e
+            end
+            local next_parent=new_target('replacement');target_panel=next_parent
+            n.tick();assert(continuous()==msg and not original_target:child(edge_name))
+            target_panel=nil;n.tick();assert(partial()==msg and not next_parent:child(edge_name))
+            target_panel=original_target;n.tick();assert(continuous()==msg)
+            n.ticks(40);assert(finished==1 and not original_target:child(edge_name))
+            assert(not hud._hud_presenter.stock and not root:child('kyohud_announce'))
+        """)
+
+    def test_only_qualified_clipped_paths_and_no_foreign_mutations(self):
+        lua = portable()
+        fixture.notice_spaces(lua)
+        lua.execute("""
+            local link=new_target('intermediate',nil,-15,-9)
+            target_panel=new_target('nested',link,-2,-1)
+            target_panel:set_w(full:panel():w()+17);target_panel:set_h(full:panel():h()+10)
+            local player=s.player.panel;local top=safe:panel()
+            local via=top:panel({name='bridge',x=-5,y=-.25,w=top:w()+12,h=top:h()+1})
+            top._children[player:name()]=nil;player._parent=via;via._children[player:name()]=player
+            player:set_position(5,.25)
+            announce(6);n.ticks(2);local msg,edges=continuous()
+            link:set_w(link:w()-1);n.tick();assert(partial()==msg and not target_panel:child(edge_name))
+            link:set_w(link:w()+1);n.tick();assert(continuous()==msg)
+            local prev=target_panel;target_panel=new_target('unrelated',safe:panel());n.tick()
+            assert(partial()==msg and not prev:child(edge_name) and not target_panel:child(edge_name))
+            local other=original_target:panel({name=edge_name});other:set_alpha(.28)
+            target_panel=original_target;n.tick();assert(partial()==msg)
+            assert(original_target:child(edge_name)==other and other:alpha()==.28 and not next(other:children()))
+            original_target:remove(other);n.tick();assert(continuous()==msg)
+            local convert=managers.gui_data.convert_pos_float
+            managers.gui_data.convert_pos_float=function() return 0/0,math.huge end;n.tick()
+            assert(partial()==msg and not target_panel:child(edge_name))
+            managers.gui_data.convert_pos_float=convert;n.tick();assert(continuous()==msg)
+            target_panel:set_alpha(.6);n.tick();assert(partial()==msg and not target_panel:child(edge_name))
+            target_panel:set_alpha(1);n.tick();assert(continuous()==msg)
+            rt:destroy(hud);assert(not target_panel:child(edge_name))
+        """)
+
+    def test_no_single_and_double_margins_and_return_during_fade(self):
+        lua = portable()
+        fixture.notice_spaces(lua)
+        lua.execute("""
+            target_panel=nil;announce(1);notice_gui.advance(.03);local msg=partial();near(msg:alpha(),.25)
+            target_panel=original_target;notice_gui.advance(.03);assert(continuous()==msg);near(msg:alpha(),.5)
+            for _,x in ipairs({0,80,40,0}) do
+                safe.mapping.x=x;notice_gui.advance(.1);assert(continuous()==msg)
+            end
+            full:panel():set_w(safe:panel():w());notice_gui.advance(.1);assert(continuous()==msg)
+            full:panel():set_w(safe:panel():w()+80);safe.mapping.x=40
+            for i=1,9 do notice_gui.advance(.1);assert(continuous()==msg) end
+            assert(msg:alpha()<1);target_panel=nil;notice_gui.advance(.01);assert(partial()==msg)
+            target_panel=original_target;notice_gui.advance(.01);assert(continuous()==msg and msg:alpha()<1)
+            assert(not finished);notice_gui.advance(.2)
+            assert(finished==1 and not target_panel:child(edge_name) and not root:child('kyohud_announce'))
         """)
 
     def test_full_bleed_preserves_safe_text(self):

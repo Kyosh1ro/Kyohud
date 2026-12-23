@@ -14,7 +14,7 @@ _SETUP = r'''
     _GAUGE = P._gauge.root; local gc = _GAUGE:color()
     _G_R, _G_G, _G_B = gc and gc.r, gc and gc.g, gc and gc.b
     _G_X, _G_Y, _G_W, _G_H = _GAUGE:x(), _GAUGE:y(), _GAUGE:w(), _GAUGE:h()
-    _ABG = P._gauge._armor_track_poly; local ac = _ABG:color()
+    _ABG = P._gauge._armor_bg; local ac = _ABG:color()
     _A_R, _A_G, _A_B = ac and ac.r, ac and ac.g, ac and ac.b
     _A_X, _A_Y, _A_W, _A_H = _ABG:x(), _ABG:y(), _ABG:w(), _ABG:h()
     _CD = managers.player:player_unit():character_damage()

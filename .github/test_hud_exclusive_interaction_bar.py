@@ -700,6 +700,8 @@ class GameRelayTests(unittest.TestCase):
                 if i<3 then release() else tick(4.1) end
                 assert(not showing() and not native._interact_circle and circles==1 and #events.peers==2*i)
                 assert(events.peers[2*i][3]==(i==3) and events.flashes==0)
+                local cue=foundation:child('kyohud_hold_end')
+                assert((cue and cue:visible() or false)==(i==3), 'pager hold handoff')
                 check_neighbors()
             end
             assert(table.concat(sent,',')=='1,1,2,1,3' and bluffs==1)
@@ -973,6 +975,7 @@ class GameRelayTests(unittest.TestCase):
             state:_interupt_action_use_item();assert(not showing() and not hint:visible() and stops==1 and uses==0)
             mode='carry';state:_start_action_use_item(20);state:_update_use_item_timers(22)
             assert(not showing() and not hint:visible() and uses==1 and stops==2 and circles==0 and events.peers[4][3])
+            assert(assert(foundation:child('kyohud_hold_end'),'deploy finish'):visible())
             state._setting_tap_to_interact_show_text=true;state:_start_action_use_item(30)
             valid=false;state:_update_use_item_timers(31)
             assert(showing() and bad:visible() and bad:text()==utf8.to_upper('Relâcher [H]'))
@@ -1042,6 +1045,7 @@ class GameRelayTests(unittest.TestCase):
             assert(tick(8.1))
             assert(not showing() and circles==0 and events.flashes==0 and events.requests==1)
             assert(events.sequences==0 and events.unjams==0 and device._jammed and device._current_timer==97)
+            assert(assert(foundation:child('kyohud_hold_end'),'hold ended despite refusal'):visible())
             check_neighbors()
         ''')
 
@@ -1061,6 +1065,7 @@ class GameRelayTests(unittest.TestCase):
             assert(not showing() and not prompt:visible() and events.requests==1 and events.sequences==1)
             assert(circles==0 and events.flashes==0 and device._jammed and events.unjams==0)
             assert(events.sequence_target==drill and events.starts==1 and #events.peers==2)
+            assert(assert(foundation:child('kyohud_hold_end'),'hold before actual unjam'):visible())
             events.sequence_target:timer_gui():start()
             device:update(drill,10,1)
             assert(not device._jammed and events.unjams==1 and device._current_timer==96)

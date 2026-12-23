@@ -48,7 +48,7 @@ FIELDS = {
                 "_converted_icon", "_hostages_prim", "_converted_prim"],
     "casing": ["_casing_root_panel", "_casing_ticker_panel", "_casing_a",
                "_casing_b", "_casing_bg"],
-    "pnr": ["_root_panel", "_pnr_bg", "_pnr_time_bg", "_timer_prim",
+    "pnr": ["_root_panel", "_pnr_bg", "_pnr_time_bg", "_pnr_accent", "_timer_prim",
             "_title_prim"],
 }
 DECORATION = {"assault": "_hostages_bg", "casing": "_casing_bg", "pnr": "_pnr_bg"}
@@ -329,7 +329,7 @@ class LayoutScaleMatrixTests(unittest.TestCase):
         lua = runtime("pnr", r'''
             local original = managers.localization.text
             function managers.localization:text(key, macros)
-                if key == "ky_hud_pnr_title" then
+                if key == "ky_hud_pnr_outside" then
                     return "POINT DE NON-RETOUR : ÉVACUEZ IMMÉDIATEMENT LA ZONE DANGEREUSE"
                 end
                 return original(self, key, macros)

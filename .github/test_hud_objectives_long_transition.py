@@ -73,6 +73,12 @@ class ObjectivesLongTitleTransitionTests(unittest.TestCase):
             local bg_box_native = native_obj._bg_box
             assert(bg_box_native._scheduled_fn, "bg_box has scheduled coroutine")
 
+            native_obj:remind_objective("next_obj")
+            assert(native_obj.reminder_fired=="next_obj")
+            r.icon_objectivebox:set_y(12)
+            local function offset(row)
+                return row.marker:y()+row.marker:h()/2-row.bg:y()-row.bg:h()/2
+            end
             local native_co = coroutine.create(bg_box_native._scheduled_fn)
             local native_args = bg_box_native._scheduled_args or {}
             local ok1, err1 = coroutine.resume(native_co, bg_box_native, unpack(native_args))
@@ -119,6 +125,13 @@ class ObjectivesLongTitleTransitionTests(unittest.TestCase):
                         cb_vis = cb_vis + 1
                     end
                     assert(cb_vis == 1, "cb_vis i=" .. i .. " got " .. cb_vis)
+                    local old = O._slot_prims[i < 75 and 1 or 2]
+                    assert(math.abs(offset(old)) < .1, "outgoing/history got the next reminder")
+                    if i >= 57 then
+                        local current = i < 75 and O._coordinated_slide_extra or O._slot_prims[1]
+                        assert(current.marker:visible() and current.marker:alpha()>0 and offset(current)>1,
+                            "reminder missing on incoming occurrence at "..i)
+                    end
                 end
 
                 if i == 57 or i == 66 or i == 74 then
@@ -194,6 +207,15 @@ class ObjectivesLongTitleTransitionTests(unittest.TestCase):
             assert(bg_box:visible() == true, "bg_box remains")
             assert(sentinel:visible() == true, "sentinel remains")
             assert(sentinel:alpha() == 1, "sentinel alpha 1")
+            -- The extra row is still retained but its ancestor is removed
+            -- by the runtime. A stale child handle may keep reporting alive.
+            local extra=assert(O._coordinated_slide_extra)
+            local reads=0
+            for _,p in ipairs({extra.text,extra.amount}) do
+                p.parent=function() reads=reads+1;error('stale extra parent') end
+            end
+            RT:destroy(managers.hud);RT:destroy(managers.hud)
+            assert(reads==0,'read after parent teardown')
         ''')
 
 

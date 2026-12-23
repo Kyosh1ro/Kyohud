@@ -382,7 +382,7 @@ class AssaultR7V3PresentationTests(unittest.TestCase):
         ''')
 
     def test_r7_v3_geometry_and_colors(self):
-        """R7 V3 layout, plate skew bounds, palettes, counters and icons."""
+        """R7 V3 layout, straight fallback gaps, palettes, counters and icons."""
         lua, ok = _lua_with_presentation_state(
             difficulty_stars=3, hostages=4, converted_alive=2,
             assault_mode=True, hunt_mode=False, assault_number=3,
@@ -425,8 +425,8 @@ class AssaultR7V3PresentationTests(unittest.TestCase):
             }
             expected.root_x = parent_w - expected.right_margin - expected.root_w
             expected.root_y = expected.top
-            local skew = expected.ticker_h * 0.13
-            local cell_skew = expected.counter_h * 0.13
+            local skew = 0 -- Rectangular fallback must not overlap at the join.
+            local cell_skew = 0
 
             local root = A._root_panel
             assert(math.abs(root:x() - expected.root_x) < tol)
@@ -439,19 +439,19 @@ class AssaultR7V3PresentationTests(unittest.TestCase):
                 return p:x(), p:y(), p:w(), p:h()
             end
 
-            -- Slanted upper plates (rect fallback bounds include oblique cuts).
+            -- Fallback excludes mask overscan. The DDS fixture checks the slanted path.
             local bx, by, bw, bh = rect(A._bg_rect)
             assert(math.abs(bx - 0) < tol and math.abs(by - 0) < tol)
             assert(math.abs(bw - (expected.title_plate_w + skew)) < tol,
-                "title plate width must include right skew, got " .. bw)
+                "title plate width must preserve the clear gap, got " .. bw)
             assert(math.abs(bh - expected.ticker_h) < tol)
 
             bx, by, bw, bh = rect(A._status_bg)
             assert(math.abs(bx - (expected.status_x - skew)) < tol,
-                "status plate left bound must include left skew, got " .. bx)
+                "status plate left bound must preserve the clear gap, got " .. bx)
             assert(math.abs(by - 0) < tol)
             assert(math.abs(bw - (expected.plate_status_w + skew)) < tol,
-                "status plate width must include left skew, got " .. bw)
+                "status plate width must preserve the clear gap, got " .. bw)
             assert(math.abs(bh - expected.ticker_h) < tol)
 
             assert(math.abs(A._ticker_panel:x() - expected.ticker_x) < tol)
@@ -508,12 +508,12 @@ class AssaultR7V3PresentationTests(unittest.TestCase):
             assert(math.abs(hy - expected.counter_y) < tol)
             assert(math.abs(hh - expected.counter_h) < tol)
             assert(math.abs(hw - (expected.counter_w + cell_skew)) < tol,
-                "hostages cell must include right skew, got " .. hw)
+                "hostages cell must preserve the clear gap, got " .. hw)
 
             local cx, cy, cw, ch = rect(A._converted_bg)
             local converted_x = expected.root_w - expected.counter_w
             assert(math.abs(cx - (converted_x - cell_skew)) < tol,
-                "converted cell must include left skew, got " .. cx)
+                "converted cell must preserve the clear gap, got " .. cx)
             assert(math.abs(cy - expected.counter_y) < tol)
             assert(math.abs(cw - (expected.counter_w + cell_skew)) < tol)
             assert(math.abs(ch - expected.counter_h) < tol)

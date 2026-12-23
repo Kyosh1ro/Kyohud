@@ -39,10 +39,21 @@ SCENE = r'''
         WB:child('right_bottom'):set_visible(false)
         foreign=W:rect({name='foreign'})
     end
-    B=_na.buffs_panel; B:set_shape(1420,0,200,38)
-    V=B:panel({x=162,y=0,w=38,h=38}); C._vip_bg_box=V
-    shield=V:bitmap({name='vip_icon',texture='guis/textures/pd2/hud_buff_shield',w=38,h=38})
-    V:rect({name='bg'})
+    C:init({panel=C._hud_panel})
+    B=C._hud_panel:child('buffs_panel'); _na.buffs_panel=B
+    V=C._vip_bg_box; shield=V:child('vip_icon')
+    function check_vip_cover()
+        assert(visible() and A:_verify_render() and B:visible() and V:visible())
+        assert(A._root_panel:y()==36*A._layout_cache.es and A._layout_cache.root_y==A._root_panel:y(),
+               'reserved an empty strip above Winters')
+        for _,id in ipairs({'vip_icon','bg','left_top','left_bottom','right_top','right_bottom'}) do
+            local leaf=V:child(id)
+            assert(leaf and not leaf:visible(),id..' still visible')
+            assert(NV:_holds_hidden_visible('assault',RT._generation,leaf),id..' not leased')
+            assert(NV._whitelist[leaf].visible and not NV._whitelist[leaf].alpha)
+        end
+        assert(not NV._whitelist[B] and not NV._whitelist[V] and #NV._entries==20)
+    end
     function vip(enabled, buff)
         G._hunt_mode=enabled; H:sync_set_assault_mode(enabled and 'phalanx' or 'normal')
         H:set_buff_enabled('vip',buff)
@@ -83,6 +94,37 @@ SCENE = r'''
 
 
 RELAYS = r'''
+    -- Same constructor boundary as HUDAssaultCorner:init, including the
+    -- frame factory. Test the original functions before installing hooks.
+    if not Hooks.GetFunction then
+        local install, originals=Hooks.PostHook,{}
+        function Hooks:PostHook(obj,key,...)
+            originals[obj]=originals[obj] or {}
+            originals[obj][key]=originals[obj][key] or obj[key]
+            return install(self,obj,key,...)
+        end
+        function Hooks:GetFunction(obj,key) return originals[obj] and originals[obj][key] or obj[key] end
+    end
+    assert(loadstring([[
+        function HUDBGBox_create(parent,params)
+            local box=parent:panel(params)
+            local bg=box:rect({name='bg',w=box:w(),h=box:h(),layer=-1,alpha=.25})
+            bg.child=nil
+            for _,id in ipairs({'left_top','left_bottom','right_top','right_bottom'}) do
+                box:bitmap({name=id,texture='guis/textures/pd2/hud_corner',w=8,h=8})
+            end
+            return box
+        end
+    ]], '@lib/managers/hud/hudobjectives.lua'))()
+    assert(loadstring([[
+        function HUDAssaultCorner:init(hud)
+            self._hud_panel=hud.panel
+            local buffs=hud.panel:panel({name='buffs_panel',x=1420,y=0,w=200,h=38,visible=false})
+            local box=HUDBGBox_create(buffs,{x=162,y=0,w=38,h=38})
+            self._vip_bg_box=box
+            box:bitmap({name='vip_icon',texture='guis/textures/pd2/hud_buff_shield',w=38,h=38})
+        end
+    ]], '@lib/managers/hud/hudassaultcorner.lua'))()
     function HUDManager:sync_start_anticipation_music() end
     function HUDManager:set_buff_enabled(name, value)
         self._hud_assault_corner._hud_panel:child('buffs_panel'):set_visible(value)
@@ -225,12 +267,12 @@ class CaptainTests(unittest.TestCase):
                 vip(true,false);tick(.6);assert(visible() and A._title_run_base=='ÉLIMINEZ LE VIP')
                 assert(A._glyph_prim==nil, 'R7 V3 removes the owned status glyph')
                 assert(A._bg_rect:color().g==.5 and not B:visible())
-                H:set_buff_enabled('vip',true);tick();assert(visible() and #NV._entries==14)
-                assert(A._root_panel:y()>B:y()+B:h() and B:visible() and shield:visible())
+                H:set_buff_enabled('vip',true);tick();check_vip_cover()
                 assert(A._hostages_prim:text()=='4' and A._converted_prim:text()=='2')
-                tick(.51);assert(visible() and B:visible())
+                tick(.51);check_vip_cover()
                 vip(false,false);tick();assert(visible() and A._title_run_base=='POLICE ASSAULT IN PROGRESS')
-                assert(A._root_panel:y()==36 and not A._state.endless)
+                assert(A._root_panel:y()==36 and not A._state.endless and #NV._entries==14)
+                assert(not B:visible() and shield:visible() and V:child('bg'):visible())
                 G._hunt_mode=true;tick(.51);assert(visible() and A._state.endless)
                 assert(A._title_run_base~='ÉLIMINEZ LE VIP')
                 G._hunt_mode=false;tick(.51);assert(not A._state.endless)
@@ -279,16 +321,16 @@ class CaptainTests(unittest.TestCase):
                     else UnitNetworkHandler:sync_damage_reduction_buff(n) end
                     tick();assert(visible())
                 end
-                damage(.1);assert(B:visible() and A._title_run_base:find('10%',1,true))
+                damage(.1);assert(B:visible() and A._vip_line:text():find('10%',1,true))
                 local writes,measures=0,0
-                local write=A._title_a.set_text
-                function A._title_a:set_text(value) writes=writes+1;return write(self,value) end
+                local write=A._vip_line.set_text
+                function A._vip_line:set_text(value) writes=writes+1;return write(self,value) end
                 local rect=A._hostages_prim.text_rect
                 function A._hostages_prim:text_rect() measures=measures+1;return rect(self) end
-                damage(.1);assert(writes==0,'same protection rewrote the title')
-                measures=0;damage(.35);assert(A._title_run_base:find('35%',1,true))
-                assert(writes==1 and measures==1,'only update the title; still fully certify counters')
-                tick(10);assert(A._title_run_base:find('35%',1,true))
+                damage(.1);assert(writes==0,'same protection rewrote the fixed line')
+                measures=0;damage(.35);assert(A._vip_line:text():find('35%',1,true))
+                assert(writes==1 and measures==1,'update only the fixed value; still fully certify counters')
+                tick(10);assert(A._vip_line:text():find('35%',1,true))
                 damage(-1);assert(not B:visible() and A._title_run_base=='ÉLIMINEZ LE VIP')
                 G:set_assault_endless(false);tick();assert(visible() and not A._vip)
                 assert(sent==(host and 6 or 0))

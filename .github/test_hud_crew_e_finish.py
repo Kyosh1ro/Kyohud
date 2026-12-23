@@ -406,10 +406,10 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
         self.assertTrue(bool(g._bd_exists), "RED: _backdrop rect must exist")
         self.assertTrue(bool(g._bd_parent_ok), "RED: _backdrop parent==inst.root")
         self.assertTrue(bool(g._bd_vis), "RED: _backdrop visible")
-        self.assertLessEqual(float(g._bd_r), 0.1, "RED: dark R<=.1")
-        self.assertLessEqual(float(g._bd_g), 0.1, "RED: dark G<=.1")
-        self.assertLessEqual(float(g._bd_b), 0.1, "RED: dark B<=.1")
-        self.assertAlmostEqual(float(g._bd_alpha), 0.86, places=2, msg="RED: alpha .86")
+        self.assertAlmostEqual(float(g._bd_r), 18/255, places=3)
+        self.assertAlmostEqual(float(g._bd_g), 26/255, places=3)
+        self.assertAlmostEqual(float(g._bd_b), 34/255, places=3)
+        self.assertAlmostEqual(float(g._bd_alpha), 0.91, places=3)
         self.assertLessEqual(float(g._bd_y), float(g._nm_y) + 0.5, "RED: covers name top")
         self.assertGreaterEqual(float(g._bd_y) + float(g._bd_h), float(g._nm_bottom) - 0.5, "RED: covers name")
         self.assertGreaterEqual(float(g._bd_y) + float(g._bd_h), float(g._wp_bottom) - 0.5, "RED: covers ammo")
@@ -429,7 +429,7 @@ class CrewCardDownsHeartAmmoFinishTests(unittest.TestCase):
         self.assertFalse(bool(gc._ok_bad), "RED: verifyfalse after set_alpha(0)")
         self.assertTrue(bool(gc._ok_rep), "RED: update verifies true")
         self.assertTrue(bool(gc._same_bg), "RED: samebg after repair")
-        self.assertAlmostEqual(float(gc._bd_alpha_rep), 0.86, places=2, msg="RED: alpha restored")
+        self.assertAlmostEqual(float(gc._bd_alpha_rep), 0.91, places=2, msg="RED: alpha restored")
         lua.execute('''
             _g_actor.interaction = {enabled=true, success=false, tweak_data_id="lockpick", duration=10, started_t=0}
             _inst:update(_g_actor, 5)

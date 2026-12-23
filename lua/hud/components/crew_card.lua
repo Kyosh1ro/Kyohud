@@ -16,11 +16,13 @@ local HP_LO = Color(0.9, 0.2, 0.2)
 local ARMOR_CLR = Color(0.4, 0.6, 0.9)
 local WARN = Color(1, 0.85, 0.2)
 local BAR_BG = Color(0.15, 0.15, 0.15)
-local BACKDROP = Color(0.02, 0.025, 0.03)
+local BACKDROP = Color(18/255, 26/255, 34/255)
+local BACKDROP_ALPHA = .91
 local HP_TRACK_SHADE = 0.25
 local CREW_RED = Color(1, 111 / 255, 101 / 255)
 local CREW_RED_TRACK = Color(103 / 255, 42 / 255, 42 / 255)
 local RANK_CLR = Color(166 / 255, 171 / 255, 177 / 255)
+local AMMO_WARNING = {empty = Color(.9,.3,.3), low = Color(.9,.9,.3)}
 local FIXED_BLUE = Color(0.35, 0.70, 0.95)
 local INTERACT_FILL = Color(1, 0.60, 0.10)
 local INTERACT_FILL_ALPHA = 1
@@ -589,7 +591,7 @@ function CC.new(parent, name, fallback)
         self.root:set_visible(false)
 
         self._backdrop = skin and skin:bitmap(self.root, name.."_bg", "flat", -1)
-            or self.root:rect({name = name .. "_bg", layer = -1, color = Color(0.02, 0.025, 0.03)})
+            or self.root:rect({name = name .. "_bg", layer = -1})
         self._tile = skin and skin:bitmap(self.root, name.."_tile", "tile", 0)
             or self.root:rect({name=name.."_tile", layer=0})
         self._alert_text = self.root:text({name=name.."_alert", font=FONT, align="center", vertical="center", layer=3, text=""})
@@ -627,8 +629,9 @@ function CC.new(parent, name, fallback)
         self._downs_text = self.root:text({name = name .. "_dwnt", font = FONT, layer = 2, text = ""})
         self._downs_label = self.root:text({name = name .. "_dwnl", font = FONT, layer = 2, text = ""})
 
-        self._state_bg = self.root:rect({name = name .. "_stbg", layer = 0, color = Color(0.02, 0.025, 0.03), visible = false})
+        self._state_bg = self.root:rect({name = name .. "_stbg", layer = 0, visible = false})
         self._condition_icon = self.root:bitmap({name = name .. "_condi", layer = 2, visible = false})
+    self._stop_icon = self.root:bitmap({name = name .. "_stay", layer = 2, visible = false})
         self._recharge_fill = self.root:rect({name = name .. "_recharge", layer = 3, color = RECHARGE, visible = false})
         -- Bind each edge's tint on first use. A shared constructor color can
         -- otherwise carry one edge's opacity into a different card.
@@ -723,7 +726,7 @@ local BODY_PRIM_KEYS = {
     "_deployable_icon", "_cables_icon", "_projectile_icon",
     "_interaction_text", "_interaction_fill", "_status_text",
     "_downs_icon", "_downs_text", "_downs_label", "_recharge_fill",
-    "_state_bg", "_condition_icon", "_down_top", "_down_bottom", "_down_left", "_down_right",
+    "_state_bg", "_condition_icon", "_stop_icon", "_down_top", "_down_bottom", "_down_left", "_down_right",
 }
 
 -- A missing handle or a thrown alive() aborts the same read-only pass.
@@ -1195,6 +1198,19 @@ local function matches_condition(p, res)
     return x == res.rect[1] and y == res.rect[2] and w == res.rect[3] and h == res.rect[4]
 end
 
+-- One visual language. The local player only shares immutable art/palette,
+-- not the crew slot, world timer, alert animation or native ownership.
+function CC.condition_style(kind)
+    local alert = alerts[kind]
+    if not alert then return end
+    local art = resolve_icon(kind)
+    return localized("ky_hud_alert_" .. alert[1], alert[2]), alert[3], art and art.ok and art or nil
+end
+
+function CC.condition_art_matches(bitmap, art)
+    return matches_condition(bitmap, art)
+end
+
 -- Swan Song shares the downed caption; text alone cannot replace it.
 function CC.local_condition_matches(icon, kind)
     local res = kind ~= "mugshot_swansong" and alerts[kind] and resolve_icon(kind)
@@ -1331,6 +1347,32 @@ local function downed_border(card, exp, active, e, x, y, w, h)
     exp.down_right_visible, exp.down_right_color, exp.down_right_alpha = active, rgb, alpha
 end
 
+local function mark_ink(actor)
+    if not actor.ai and actor.marked then
+        local ink = tweak_data and tweak_data.screen_colors and tweak_data.screen_colors.pro_color
+        if not ink or not finite(ink.r) or not finite(ink.g) or not finite(ink.b) then
+            error("missing native peer signal colour")
+        end
+        return ink
+    end
+end
+
+-- A late native mark can arrive between roster polls, even with no world
+-- label. Keep the peer swatch and vitals intact. During an interaction,
+-- the percentage, not the hidden name, carries the signal.
+function Card:sync_peer_mark(marked)
+    local exp, actor = self._exp, self._presented_actor
+    if not actor or actor.ai or not exp then return false end
+    actor.marked = marked
+    local ink = mark_ink(actor)
+    local name = ink or peer_palette(self, actor)
+    local rank = exp.interaction_text_visible and ink or RANK_CLR
+    write_color(self._name_text, name)
+    write_color(self._rank_text, rank)
+    exp.name_color, exp.rank_text_color = store_color(name), store_color(rank)
+    return self:verify()
+end
+
 local function render_header(self, exp, e, status_str, suffix, int_str, int_frac, white_rgb)
     local int_visible, status_visible = int_str ~= "", status_str ~= ""
     local state_font = STATE_TEXT_FONT_E * e
@@ -1429,7 +1471,7 @@ local function backdrop(self,exp,w,y,h)
             local x = left and 0 or w-cap
             shape(p,x,y,cap,h)
             write_color(p,BACKDROP)
-            set_alpha(p,.86)
+            set_alpha(p,BACKDROP_ALPHA)
             set_visible(p,shown)
             expect_rect(exp,key,x,y,cap,h)
             exp[key.."_visible"] = shown
@@ -1437,7 +1479,7 @@ local function backdrop(self,exp,w,y,h)
     end
     shape(self._backdrop,cap,y,w-2*cap,h)
     write_color(self._backdrop,BACKDROP)
-    set_alpha(self._backdrop,.86)
+    set_alpha(self._backdrop,BACKDROP_ALPHA)
     set_visible(self._backdrop,true)
     expect_rect(exp,"backdrop_geo",cap,y,w-2*cap,h)
 end
@@ -1455,6 +1497,10 @@ local function render_condition(self, exp, e, column_x, column_w, body_offset, b
     local state_icon_sz = math.min(STATE_ICON_SZ_E * e, column_w - 4 * e, backdrop_h - 4 * e)
     local x = column_x + (column_w - state_icon_sz) * 0.5
     local y = body_offset + 10*e
+    if exp.bot_icon_x then
+        state_icon_sz = 20*e
+        x, y = exp.bot_icon_x, body_offset + 7*e
+    end
     shape(ci, x, y, state_icon_sz, state_icon_sz)
     local tint = alerts[exp.condition][3]
     write_color(ci, tint)
@@ -1466,6 +1512,33 @@ local function render_condition(self, exp, e, column_x, column_w, body_offset, b
     exp.condition_icon_color = store_color(tint)
     exp.condition_icon_alpha = a
     exp.condition_icon_texture = condition.texture
+end
+
+local function ammo_inks(actor, ammo, selection, normal)
+    local actors = kyohud.hud.actors
+    if not ammo or not actors or not actors.ammo_warnings then return normal, DIM end
+    local a, b, ok = actors:ammo_warnings(ammo, actor.slot, selection)
+    return AMMO_WARNING[a] or normal, AMMO_WARNING[b] or DIM, ok
+end
+
+-- The other weapon is one compact Text. Diesel exposes only a range setter;
+-- refresh both spans on any rebind, text repair, capacity or preference change.
+local function paint_other(self, item, text, split, left, right, changed)
+    local last = self._ammo_spans
+    local color = item:color()
+    if not color or not color_near(color.r, DIM.r) or not color_near(color.g, DIM.g) or not color_near(color.b, DIM.b) then
+        item:set_color(DIM)
+        changed = true
+    end
+    if last and not changed and last.item == item and last.text == text
+        and last.left == left and last.right == right then return end
+    if split and (left ~= DIM or right ~= DIM or (last and last.text == text)) then
+        item:set_range_color(0, split, left)
+        item:set_range_color(split + 1, #text, right)
+    end
+    last = last or {}
+    last.item, last.text, last.left, last.right = item, text, left, right
+    self._ammo_spans = last
 end
 
 local function card_world_position(root)
@@ -1483,9 +1556,10 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     local margin = (self._cut_right and 24 or 10)*e
     local column_x, column_w = pad, 64*e
     local kind = state and state.kind or actor.condition_icon
-    local alert = state_active
+    local alert = state_active and alerts[kind]
     local middle = is_bot and pad or pad+72*e
-    local edge = w-margin-(is_bot and 0 or 51*e)
+    local gear_w, clearance = 47*e, 8*e
+    local edge = w-margin-(is_bot and 0 or gear_w+clearance)
     local column = condition and condition.ok and state_active
         and _bind_icon(self, self._condition_icon, "_condition_ic", condition, true)
     exp.condition = column and kind or nil
@@ -1498,16 +1572,39 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     local identity_y = body_offset + (is_bot and 5 or 2)*e
     local name_str = fmt_name(actor)
     local rank_str = is_bot and localized("ky_hud_crew_ai", "AI") or fmt_rank_level(actor)
+    local stay = is_bot and actor.stopped and resolve_icon("ai_stopped")
+    local hand = self._stop_icon
+    if stay and stay.ok and _bind_icon(self, hand, "_stop_ic", stay, true) then
+        local sx, sy = middle + 14*e, identity_y + 2*e
+        shape(hand, sx, sy, 10*e, 20*e)
+        write_color(hand, WHITE)
+        set_alpha(hand, 1)
+        set_visible(hand, true)
+        expect_rect(exp, "stop_geo", sx, sy, 10*e, 20*e)
+        exp.stop_texture, exp.stop_color = stay.texture, store_color(WHITE)
+    else
+        set_visible(hand, false)
+    end
+    if is_bot and alert then
+        rank_str = localized("ky_hud_alert_" .. alert[1], alert[2])
+        if actor.bot_seconds then rank_str = rank_str .. " " .. actor.bot_seconds end
+        exp.bot_alert = true
+    end
+    if is_bot and actor.stopped and not exp.stop_geo then
+        rank_str = localized("ky_hud_ai_stay", "HOLD") .. " " .. rank_str
+    end
 
     if int_str ~= "" then
         rank_str = finite(int_frac) and (math.floor(int_frac*100).."%") or ""
     end
     local peer_clr, peer_track = peer_palette(self, actor)
+    local mark = mark_ink(actor)
+    local rank_clr = is_bot and alert and alert[3] or int_str ~= "" and mark or RANK_CLR
 
     local dot_size = (is_bot and 10 or 5)*e
     local dot_x = middle
 
-    local rank_sz = r0.h * 0.75
+    local rank_sz = r0.h * (exp.bot_alert and .625 or .75)
     set_font_size(self._rank_text, rank_sz)
     if self._rank_text:text() ~= rank_str then self._rank_text:set_text(rank_str) end
     local rank_ink_w, rank_ink_h = measure(self._rank_text)
@@ -1520,19 +1617,23 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     shape(self._rank_text, rank_x, rank_y, rank_w, r0.h)
     set_visible(self._rank_text, true)
     exp.rank_text_visible = true
-    pcall(write_color, self._rank_text, RANK_CLR)
+    pcall(write_color, self._rank_text, rank_clr)
     expect_rect(exp, "rank_text_geo", rank_x, rank_y, rank_w, r0.h)
     exp.rank_text = {text = rank_str, fsize = rank_sz}
-    exp.rank_text_color = store_color(RANK_CLR)
+    exp.rank_text_color = store_color(rank_clr)
 
-    local name_x = dot_x + dot_size + 8*e
+    local name_x = dot_x + dot_size + (exp.stop_geo and 18 or 8)*e
+    if exp.bot_alert and column then
+        exp.bot_icon_x = rank_x - 24*e
+        rank_x = exp.bot_icon_x
+    end
     local name_w = rank_x - name_x - 4*e
     if name_w <= 0 then error("name budget exhausted") end
     local fit_w, fit_h = shape(self._name_text, name_x, identity_y, name_w, r0.h)
     set_visible(self._name_text, int_str == "")
     expect_rect(exp, "name_text_geo", name_x, identity_y, name_w, r0.h)
     exp.name_text = self:_fit(self._name_text, "nm", name_str, 22 * e, true, nil, fit_w, fit_h, true)
-    local name_clr = is_bot and WHITE or peer_clr
+    local name_clr = mark or (is_bot and WHITE or peer_clr)
     local accent = is_bot and FIXED_BLUE or peer_clr
     pcall(write_color, self._name_text, name_clr)
     exp.name_color = store_color(name_clr)
@@ -1546,9 +1647,8 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     exp.peer_dot_visible = true
     pcall(write_color, self._peer_dot, accent)
     expect_rect(exp, "peer_dot_geo", dot_x, dot_y, dot_size, dot_size)
-    -- Share only within this unpublished receipt: the human name and
-    -- health accent use the same palette, the AI uses two separate inks.
-    exp.peer_dot_color = is_bot and store_color(accent) or exp.name_color
+    -- A marked name never recolours the callsign or the health bar.
+    exp.peer_dot_color = (is_bot or mark) and store_color(accent) or exp.name_color
 
     local r1 = rows[2]
     local r2 = rows[3]
@@ -1650,12 +1750,19 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     -- clip/reserve at the same nominal font, never invented.
     local custody_totals = in_custody and state and state.totals or nil
     local ia_str = custody_totals or ""
+    local clip_color, total_color, other_clip, other_total = WHITE, DIM, DIM, DIM
+    local split
     if ammo_visible then
         local wp_sel = wp and wp.selection_index
         local other = (wp_sel == 1 and 2) or (wp_sel == 2 and 1) or nil
         local ia_data = other and actor.ammo_slots and actor.ammo_slots[other] or nil
-        ia_str = fmt_ammo_value(ia_data and ia_data.current_clip)
-            .. "/" .. fmt_ammo_value(ia_data and ia_data.reserve)
+        local first = fmt_ammo_value(ia_data and ia_data.current_clip)
+        split = #first
+        ia_str = first .. "/" .. fmt_ammo_value(ia_data and ia_data.reserve)
+        local active_ok, other_ok
+        clip_color, total_color, active_ok = ammo_inks(actor, ammo, wp_sel, WHITE)
+        other_clip, other_total, other_ok = ammo_inks(actor, ia_data, other, DIM)
+        exp.ammo_unknown = active_ok == false or other_ok == false
     end
 
     local ammo_y = body_offset + 55*e
@@ -1735,8 +1842,8 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     set_visible(self._weapon_text, ammo_visible)
     exp.weapon_text_visible = ammo_visible
     exp.weapon_text = self:_fit(self._weapon_text, "wp", clip_str, common_sz, false, nil, ammo_avail, ammo_h)
-    pcall(write_color, self._weapon_text, WHITE)
-    exp.weapon_text_color = white_rgb
+    write_color(self._weapon_text, clip_color)
+    exp.weapon_text_color = clip_color == WHITE and white_rgb or clip_color
     local clip_ink_w = exp.weapon_text.ink_w or ammo_avail
     shape(self._weapon_text, right_x, ammo_y, clip_ink_w + 0.5 * e, ammo_h)
     expect_rect(exp, "weapon_text_geo", right_x, ammo_y, clip_ink_w + 0.5 * e, ammo_h)
@@ -1747,8 +1854,8 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     set_visible(self._reserve_text, ammo_visible)
     exp.reserve_text_visible = ammo_visible
     exp.reserve_text = self:_fit(self._reserve_text, "rv", res_str, common_sz, false, nil, res_avail, ammo_h)
-    pcall(write_color, self._reserve_text, DIM)
-    exp.reserve_text_color = dim_rgb
+    write_color(self._reserve_text, total_color)
+    exp.reserve_text_color = total_color == DIM and dim_rgb or total_color
     local res_ink_w = exp.reserve_text.ink_w or res_avail
     shape(self._reserve_text, res_x, ammo_y, res_ink_w + 0.5 * e, ammo_h)
     expect_rect(exp, "reserve_text_geo", res_x, ammo_y, res_ink_w + 0.5 * e, ammo_h)
@@ -1758,8 +1865,9 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     if ia_avail < 10 * e then ia_avail = 10 * e end
     set_visible(self._inactive_ammo_text, ammo_visible or custody_totals ~= nil)
     exp.inactive_ammo_text_visible = ammo_visible or custody_totals ~= nil
+    local changed = self._inactive_ammo_text:text() ~= ia_str
     exp.inactive_ammo_text = self:_fit(self._inactive_ammo_text, "iaw", ia_str, common_sz, false, nil, ia_avail, ammo_h)
-    pcall(write_color, self._inactive_ammo_text, DIM)
+    paint_other(self, self._inactive_ammo_text, ia_str, split, other_clip, other_total, changed)
     exp.inactive_ammo_text_color = dim_rgb
     local ia_ink_w = exp.inactive_ammo_text.ink_w or ia_avail
     shape(self._inactive_ammo_text, ia_x, ammo_y, ia_ink_w + 0.5 * e, ammo_h)
@@ -1785,7 +1893,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     shape(self._downs_text, count_x, count_y, count_ink_w2 + 0.5 * e, ammo_h)
     expect_rect(exp, "downs_text_geo", count_x, count_y, count_ink_w2 + 0.5 * e, ammo_h)
 
-    local eq_x, eq_w = edge+4*e, 47*e
+    local eq_x, eq_w = edge+clearance, gear_w
     local cb_x, pj_x, cb_w, pj_w = eq_x, eq_x, eq_w, eq_w
     local eq_sz = 19*e
 
@@ -1913,7 +2021,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
 
     local backdrop_h = (is_bot and 54 or 82)*e
     backdrop(self,exp,w,body_offset,backdrop_h)
-    paint_tile(self,exp,actor,alerts[kind],column_x,body_offset+9*e,column_w,e,t,is_bot and FIXED_BLUE or peer_clr)
+    paint_tile(self,exp,actor,not_bot and alerts[kind],column_x,body_offset+9*e,column_w,e,t,is_bot and FIXED_BLUE or peer_clr)
 
     render_header(self, exp, e, status_str, suffix, int_str, int_frac, white_rgb)
     render_condition(self, exp, e, column_x, column_w, body_offset, backdrop_h, condition, t)
@@ -1944,13 +2052,14 @@ function Card:update(actor, t)
     end
     local state = self._transient
     local kind = state and state.kind or actor.condition_icon
-    local alert = not_bot and alerts[kind]
+    local alert = alerts[kind]
+    if is_bot and (kind == "mugshot_swansong" or kind == "mugshot_in_custody") then alert = nil end
     local status_str = not alert and fmt_status(actor) or ""
     local state_active = alert or status_str ~= ""
     local downed_decor = kind == "mugshot_downed" and not_bot
     local condition = alert and not actor.condition_unverified and resolve_icon(kind)
     local suffix
-    if alert and (state or (actor.condition_text and actor.condition_text ~= "")) then
+    if not_bot and alert and (state or (actor.condition_text and actor.condition_text ~= "")) then
         if state and state.native_kind ~= kind then resolve_icon(state.native_kind) end
         exp.tile_caption = true
         local base = kind == "mugshot_swansong" and localized("ky_hud_alert_swan", "SWAN") or fmt_status(actor)
@@ -1958,11 +2067,12 @@ function Card:update(actor, t)
     end
     local body_offset = 0
     local carry = kyohud.hud.carry
-    local carry_text = not_bot and not in_custody and actor.carry_label or nil
+    local carry_text = not in_custody and actor.carry_label or nil
     local left = (self._cut_left and 24 or 10)*e
     local right = (self._cut_right and 24 or 10)*e
     local shown = carry and (carry_text or self._carry_badge)
-        and carry:present(self, self.root, carry_text, left, body_offset, w-left-right, e, false)
+        and carry:present(self, self.root, carry_text, left, body_offset, w-left-right, e, false, nil, is_bot)
+    if is_bot then exp.bot_carry = carry_text end
     self._carry_h = shown and carry.HEIGHT * e or 0
     body_offset = body_offset + self._carry_h
 
@@ -1987,6 +2097,40 @@ function Card:update(actor, t)
     pcall(function() self.root:set_visible(false) end)
     self._exp = nil
     return false
+end
+
+-- Network publications can arrive between two HUD updates. A bar only needs
+-- its width (and the removal of the waiting legend) before the next paint.
+-- A downs change also moves/recolors the heart and can change the text budget.
+function Card:sync_vital(actor, r, key, t)
+    local exp = self._exp
+    if not exp or not self.root:visible() or self.root:alpha() ~= 1 then return false end
+    if key == "downs" then
+        actor.downs, actor.revives = r.downs, r.revives
+        if tonumber(exp.downs_text.text) ~= actor.downs and not self:update(actor, t) then return false end
+        return self:revive_displayed(actor) and self:verify()
+    end
+    local bar = r[key]
+    if not bar or not bar.valid or bar.provenance ~= "network_quantized" then return false end
+    local hp = key == "health"
+    local bg = hp and self._hp_bg or self._ar_bg
+    local fill = hp and self._health_fill or self._armor_fill
+    local rail = hp and exp.hp_bg_geo or exp.ar_bg_geo
+    local rect = hp and exp.health_fill_geo or exp.armor_fill_geo
+    if not displayed(self.root, bg, rail) or not live(fill) or fill:parent() ~= self.root then return false end
+    local width = clamp01(bar.ratio) * rail.w
+    shape(fill, rail.x, rail.y, width, rail.h)
+    rect.w = width
+    if hp and exp.health_text_visible then
+        set_visible(self._health_text, false)
+        if self._health_text:visible() then return false end
+        exp.health_text_visible = false
+    end
+    if not matches_shape(fill, rect) or fill:alpha() ~= 1 or not fill:visible() then return false end
+    actor[key] = bar
+    if not hp then exp.armor_known = true end
+    exp.impact_source = true
+    return true
 end
 
 -- Protect each live read independently so one broken getter does not skip
@@ -2091,27 +2235,33 @@ local function verify_card(self)
     result = checked(result, self.root:alpha() == 1)
 
     result = chk_stroke(self.root,self._tile,exp.tile_geo,exp.armor_visible,exp.tile_color,exp.tile_alpha) and result
-    result = chk_text(self._alert_text,exp.alert_text,exp.alert_geo,exp.weapon_text_color,exp.alert_visible) and result
+    result = chk_text(self._alert_text,exp.alert_text,exp.alert_geo,WHITE,exp.alert_visible) and result
     if self._skin then
         for _,key in ipairs(ends) do
             result = checked(result, self.root:child(self._key..key) == self[key])
-            result = chk_stroke(self.root,self[key],exp[key],exp[key.."_visible"],BACKDROP,.86) and result
+            result = chk_stroke(self.root,self[key],exp[key],exp[key.."_visible"],BACKDROP,BACKDROP_ALPHA) and result
         end
     end
     local bg = self._backdrop
     local bg_geo = exp.backdrop_geo
     result = checked(result, bg:parent() == self.root and bg:visible() == true)
     result = checked(result, matches_shape(bg, bg_geo))
-    result = checked(result, color_near(bg:alpha(), 0.86))
+    result = checked(result, color_near(bg:alpha(), BACKDROP_ALPHA))
     local bg_color = bg:color()
-    result = checked(result, bg_color ~= nil and color_near(bg_color.r, 0.02)
-        and color_near(bg_color.g, 0.025) and color_near(bg_color.b, 0.03))
+    result = checked(result, bg_color ~= nil and color_near(bg_color.r, BACKDROP.r)
+        and color_near(bg_color.g, BACKDROP.g) and color_near(bg_color.b, BACKDROP.b))
 
     result = chk_text(self._name_text, exp.name_text, exp.name_text_geo, exp.name_color, not exp.interaction_text_visible) and result
 
     result = checked(result, matches_shape(self._peer_dot, exp.peer_dot_geo))
     result = checked(result, self._peer_dot:visible() == exp.peer_dot_visible)
     result = checked(result, self._peer_dot:alpha() == 1)
+    if exp.stop_geo then
+        result = checked(result, self._stop_icon:parent() == self.root)
+        result = chk_icon(self._stop_icon, exp.stop_geo, true, exp.stop_texture, exp.stop_color) and result
+    else
+        result = checked(result, not self._stop_icon:visible())
+    end
     local pdc = safe_color(self, "_peer_dot")
     if pdc then
         result = checked(result, color_near(pdc.r or 0, exp.peer_dot_color.r))
@@ -2172,6 +2322,7 @@ local function verify_card(self)
     result = chk_text(self._armor_text, exp.armor_text, exp.armor_text_geo, exp.armor_text_color, exp.armor_text_visible) and result
     result = chk_text(self._weapon_text, exp.weapon_text, exp.weapon_text_geo, exp.weapon_text_color, exp.weapon_text_visible) and result
     result = chk_text(self._reserve_text, exp.reserve_text, exp.reserve_text_geo, exp.reserve_text_color, exp.reserve_text_visible) and result
+    result = not exp.ammo_unknown and result
     result = chk_text(self._inactive_ammo_text, exp.inactive_ammo_text, exp.inactive_ammo_text_geo, exp.inactive_ammo_text_color, exp.inactive_ammo_text_visible) and result
     result = chk_text(self._equipment_text, exp.equipment_text, exp.equipment_text_geo, exp.equipment_text_color, exp.armor_visible) and result
     result = chk_text(self._cables_text, exp.cables_text, exp.cables_text_geo, exp.cables_text_color, exp.armor_visible) and result
@@ -2199,8 +2350,8 @@ local function verify_card(self)
     result = checked(result, matches_shape(sbg, sbg_geo))
     result = checked(result, color_near(sbg:alpha(), 0.65))
     local sbg_color = sbg:color()
-    result = checked(result, sbg_color ~= nil and color_near(sbg_color.r, 0.02)
-        and color_near(sbg_color.g, 0.025) and color_near(sbg_color.b, 0.03))
+    result = checked(result, sbg_color ~= nil and color_near(sbg_color.r, BACKDROP.r)
+        and color_near(sbg_color.g, BACKDROP.g) and color_near(sbg_color.b, BACKDROP.b))
 
     local ifl = self._interaction_fill
     local ifl_geo = exp.interaction_fill_geo
@@ -2247,6 +2398,10 @@ function Card:verify()
     local worked, result = pcall(verify_card, self)
 
     if not worked then return false end
+    if self._exp.bot_carry then
+        local b = self._carry_badge
+        if not b or b.text ~= self._exp.bot_carry or not kyohud.hud.carry:peer_badge_certified(self) then return false end
+    end
     if not self:verify_deck() then result = false end
     return result
 end
@@ -2271,6 +2426,7 @@ function Card:destroy()
     self._armor_text = nil
     self._weapon_text = nil
     self._reserve_text = nil
+    self._ammo_spans = nil
     self._inactive_ammo_text = nil
     self._equipment_text = nil
     self._cables_text = nil
@@ -2291,6 +2447,7 @@ function Card:destroy()
     self._condition_ic = nil
     self._state_bg = nil
     self._condition_icon = nil
+    self._stop_icon, self._stop_ic = nil, nil
     self._recharge_fill = nil
     self._transient = nil
     self._down_top = nil

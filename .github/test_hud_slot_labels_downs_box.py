@@ -68,7 +68,7 @@ class SlotLabelsDownsBoxTests(unittest.TestCase):
             assert(math.abs(P._root:x()+d.gauge.x-left)<.05,'gauge starts under weapons')
             assert(math.abs(d.gauge.w-426*e)<.05)
             assert(math.abs(d.gauge.h-54*e)<.05)
-            assert(math.abs(d.downs_box.y+d.downs_box.h/2-157*e)<.05)
+            assert(math.abs(d.downs_box.y+43*e-157*e)<.05)
             assert(P:verify())
             local bg=P._downs_bg
             local x,y,w,h=bg:x(),bg:y(),bg:w(),bg:h()

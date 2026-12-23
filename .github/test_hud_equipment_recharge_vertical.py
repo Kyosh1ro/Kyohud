@@ -5,21 +5,16 @@ The recharge reveal must fill bottom-up: at progress p the owned
 h=row_height*p. Its silhouette children must use the existing
 KILLFEED_SCORE_COLOR orange (1, 0.63, 0.12), preserve the icon/text
 content, and stay inside the local reveal box without relying on panel
-clipping. The right cut's captured triangle payload must have a bounding
-box width of the full cut width times p, never the full cut width.
-
-The fixture extends the presentation primitive mock with the native
-CircleGuiObject polygon API (`clear` / `add_triangles`) before production
-component chunks load. `add_triangles` eagerly copies x/y/z so a later
-`mvector3.set_static` reuse of a cached vector cannot hide the observed
-payload. `Vector3` calls are counted from the same pre-load window.
+clipping. Right and left occupy exactly the same x intervals as the stationary
+cell at every height. Count vectors before mount and trap a missing shape
+setter on the retained fill before letting the ordinary update recover it.
 """
 import unittest
 
 import test_hud_equipment_presentation as presentation_module
 from test_hud_equipment_recharge_visual import _presentation_with_text_align
 
-POLYGON_TRACER_FIXTURE = r'''
+VECTOR_TRACER_FIXTURE = r'''
     _G._vector3_calls = 0
     local base_vector3 = Vector3
     if type(base_vector3) == 'function' then
@@ -44,99 +39,17 @@ POLYGON_TRACER_FIXTURE = r'''
         end
     end
 
-    local function copy_point(v)
-        if type(v) ~= 'table' then return nil end
-        if type(v.x) == 'number' and type(v.y) == 'number' then
-            return {x = v.x, y = v.y, z = v.z or 0}
-        end
-        if #v == 3 and type(v[1]) == 'number' and type(v[2]) == 'number' then
-            return {x = v[1], y = v[2], z = v[3] or 0}
-        end
-        return nil
-    end
 
-    local function collect(v, out)
-        if type(v) ~= 'table' then return end
-        local pt = copy_point(v)
-        if pt then out[#out + 1] = pt return end
-        if type(v[1]) == 'number' then
-            for i = 1, #v - 2, 3 do
-                out[#out + 1] = {x = v[i], y = v[i + 1], z = v[i + 2] or 0}
-            end
-            return
-        end
-        for i = 1, #v do collect(v[i], out) end
-    end
-
-    local function copy_triangles(triangles)
-        local out = {}
-        collect(triangles, out)
-        return out
-    end
-
-    local function attach(p)
-        p._test_points = copy_triangles(p._triangles)
-        p._test_triangle_groups = {}
-        p.clear = function(self)
-            self._test_points = {}
-            self._test_triangle_groups = {}
-        end
-        p.add_triangles = function(self, ...)
-            local args = {...}
-            for i = 1, #args do
-                local before = #self._test_points
-                collect(args[i], self._test_points)
-                local group = {}
-                for j = before + 1, #self._test_points do
-                    group[#group + 1] = self._test_points[j]
-                end
-                if #group > 0 then
-                    self._test_triangle_groups[#self._test_triangle_groups + 1] = group
-                end
-            end
-        end
-    end
-
-    local proto = getmetatable(panel_double)
-    assert(proto and proto.polygon, 'fixture prototype must expose polygon')
-    local base_polygon = proto.polygon
-    proto.polygon = function(self, cfg)
-        local p = base_polygon(self, cfg)
-        attach(p)
-        return p
-    end
-
-    local function seed(p)
-        if type(p) ~= 'table' then return end
-        if p._kind == 'polygon' or p._triangles ~= nil then attach(p) end
-        for _, child in pairs(p._children or {}) do seed(child) end
-    end
-    seed(panel_double)
-
-    mvector3 = mvector3 or {}
-    local base_set_static = mvector3.set_static
-    mvector3.set_static = function(vec, x, y, z)
-        if type(y) == 'table' then
-            x, y, z = y.x, y.y, y.z
-        end
-        if type(vec) == 'table' then
-            vec.x = x
-            vec.y = y
-            vec.z = z
-        end
-        if base_set_static then pcall(base_set_static, vec, x, y, z) end
-        return vec
-    end
 '''
 
 
 def _presentation_with_vertical_fixture():
-    """Reuse _presentation_with_text_align, but install polygon tracing first."""
+    """Reuse _presentation_with_text_align, but install vector tracing first."""
     original = presentation_module._lua_with_weapons_runtime
 
     def wrapped():
         lua, weapons_exists, player_exists = original()
-        lua.execute(POLYGON_TRACER_FIXTURE)
+        lua.execute(VECTOR_TRACER_FIXTURE)
         return lua, weapons_exists, player_exists
 
     presentation_module._lua_with_weapons_runtime = wrapped
@@ -192,20 +105,8 @@ HELPERS = r'''
         return c and close(c.r, 1) and close(c.g, 0.63) and close(c.b, 0.12)
     end
     local function bbox(child)
-        local minx, miny, maxx, maxy
-        local function add(x, y)
-            minx = minx and math.min(minx, x) or x
-            miny = miny and math.min(miny, y) or y
-            maxx = maxx and math.max(maxx, x) or x
-            maxy = maxy and math.max(maxy, y) or y
-        end
-        local pts = child._test_points or {}
-        for _, pt in ipairs(pts) do add(child:x() + pt.x, child:y() + pt.y) end
-        if child:w() ~= 0 or child:h() ~= 0 or #pts == 0 then
-            add(child:x(), child:y())
-            add(child:x() + child:w(), child:y() + child:h())
-        end
-        return minx, miny, maxx, maxy, #pts
+        assert(not child._triangles, 'unexpected procedural cut')
+        return child:x(),child:y(),child:x()+child:w(),child:y()+child:h()
     end
     local function visible_orange()
         local n = 0
@@ -249,30 +150,20 @@ HELPERS = r'''
         assert(#children == 3, tag .. ': three silhouette children are required')
         local cut_found = false
         for _, child in ipairs(children) do
-            local minx, miny, maxx, maxy, npoints = bbox(child)
+            local minx, miny, maxx, maxy = bbox(child)
             assert(minx and maxx and miny and maxy, tag .. ': child bbox required')
             assert(minx >= -0.05 and maxx <= row_w + 0.05,
-                tag .. ': child rect/triangle x must stay inside the row')
+                tag .. ': child box x must stay inside the row')
             assert(miny >= -0.05 and maxy <= fill_h + 0.05,
-                tag .. ': child rect/triangle y must stay inside local 0..fillH')
+                tag .. ': child box y must stay inside local 0..fillH')
             assert(is_orange(child:color()),
                 tag .. ': reveal children must use KILLFEED_SCORE_COLOR orange')
             assert(child:visible(), tag .. ': reveal children must be visible')
-            for _, pt in ipairs(child._test_points or {}) do
-                assert(pt.x >= -0.05 and pt.x <= row_w + 0.05,
-                    tag .. ': actual triangle x must stay inside the row')
-                assert(pt.y >= -0.05 and pt.y <= fill_h + 0.05,
-                    tag .. ': actual triangle y must stay inside local 0..fillH')
-            end
             if child:name() == 'reveal_cut' then
                 cut_found = true
-                assert(npoints > 0, tag .. ': right cut must expose actual triangle payload')
-                local cut_w = maxx - minx
-                assert(full_cut_w, tag .. ': right cut shape width is required')
-                assert(close(cut_w, full_cut_w * p, 0.1),
-                    tag .. ': right cut bbox width must be fullCutW*p, not fullCutW')
-                assert(cut_w <= full_cut_w + 0.05,
-                    tag .. ': right cut must not keep its full width')
+                assert(child._kind == 'rect' and close(maxx - minx, full_cut_w),
+                    tag .. ': full straight side without DDS')
+                assert(close(minx,shapes.cut[1]) and close(maxx,row_w))
             end
         end
         assert(cut_found, tag .. ': right cut child must be owned by the reveal')
@@ -300,7 +191,7 @@ class EquipmentRechargeVerticalFillTests(unittest.TestCase):
                     'silhouette children must be retained from zero progress')
             end
             local calls_at_015 = _G._vector3_calls
-            assert(calls_at_015 > 0, 'Vector3 wrapper must observe creation')
+            assert(calls_at_015 == 0, 'no Vector3 during placement or recharge')
 
             _game_clock:set_time(1005)
             RT:update(managers.hud, 1.06, 0.06)
@@ -328,15 +219,8 @@ class EquipmentRechargeVerticalFillTests(unittest.TestCase):
                 'full progress must show every orange silhouette child')
         ''')
 
-    def test_missing_static_setter_fails_closed_then_recovers_same_reveal(self):
-        """Missing mvector3.set_static must fail verify/hide, then recover in place.
-
-        The real runtime row is brought to positive progress 0.15. Removing only
-        mvector3.set_static makes the production helper return false, but the
-        current reveal path ignores that result and keeps the owned root visible,
-        so the negative assertions are RED. Restoring the same API and running an
-        ordinary RT:update must recertify the same row/reveal identities.
-        """
+    def test_missing_shape_setter_fails_closed_then_recovers_same_reveal(self):
+        """Removing the retained cut's shape writer must fail closed."""
         lua = _presentation_with_vertical_fixture()
         lua.execute(RUNTIME_SETUP + HELPERS + r'''
             _game_clock:set_time(1000)
@@ -349,8 +233,9 @@ class EquipmentRechargeVerticalFillTests(unittest.TestCase):
             positive_visible = E._root:visible() == true
             positive_count = #positive_children
 
-            local saved_set_static = mvector3.set_static
-            mvector3.set_static = nil
+            local saved_shape = row._reveal_cut.set_shape
+            assert(type(saved_shape)=='function')
+            row._reveal_cut.set_shape = false
 
             _game_clock:set_time(1005)
             E:_animate_recharge()
@@ -370,7 +255,7 @@ class EquipmentRechargeVerticalFillTests(unittest.TestCase):
                 end
             end
 
-            mvector3.set_static = saved_set_static
+            row._reveal_cut.set_shape = saved_shape
             _game_clock:set_time(1010)
             RT:update(managers.hud, 1.12, 0.06)
 
@@ -397,7 +282,7 @@ class EquipmentRechargeVerticalFillTests(unittest.TestCase):
         self.assertIs(g.positive_visible, True,
                       "positive 0.15 owned root must be visible")
         self.assertIs(g.missing_verify_failed, True,
-                      "RED: missing mvector3.set_static must fail owned verification")
+                      "RED: missing cut:set_shape must fail owned verification")
         self.assertIs(g.missing_hidden, True,
                       "RED: a failed recharge write must hide the owned root")
         self.assertIs(g.missing_same_row, True,
@@ -407,7 +292,7 @@ class EquipmentRechargeVerticalFillTests(unittest.TestCase):
         self.assertIs(g.missing_same_children, True,
                       "failure must retain the same reveal children")
         self.assertIs(g.recovered_verify, True,
-                      "restoring mvector3.set_static must recertify on ordinary update")
+                      "restoring cut:set_shape must recertify on ordinary update")
         self.assertIs(g.recovered_visible, True,
                       "restored ordinary update must show the owned root again")
         self.assertIs(g.recovered_same_row, True,

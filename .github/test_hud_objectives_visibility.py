@@ -130,6 +130,15 @@ end
 function HUDObjectives:_animate_activate_objective(objectives_panel)
 end
 
+-- Only the accepted ID and the end boundary are stubbed here. The real
+-- moving icon / background coroutines run in the native announcement suite.
+function HUDObjectives:remind_objective(id)
+    if self._active_objective_id == id then self.reminder_fired = id end
+end
+function HUDObjectives:_animate_icon_objectivebox(icon)
+    icon:set_y(0)
+end
+
 local box_speed = 1000
 
 function HUDBGBox_animate_open_right(panel, wait_t, target_w, done_cb)

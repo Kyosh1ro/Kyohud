@@ -8,7 +8,7 @@ OBSERVE = r"""
 local g = _P._gauge
 assert(g:verify() and g:verify_perk('maniac'))
 local lookups, calls = 0, 0
-local watched = {}
+local watched, by_method = {}, {alpha=0,color=0,layer=0}
 for _, d in ipairs(g._expected) do
     local p = d.p
     if not watched[p] then
@@ -23,6 +23,7 @@ for _, d in ipairs(g._expected) do
             lookups=lookups+1
             return function(...)
                 calls=calls+1
+                by_method[k]=by_method[k]+1
                 return fn(...)
             end
         end
@@ -34,13 +35,16 @@ end
 
 class GaugeReads(unittest.TestCase):
     def test_live_method_resolution(self):
-        for mode in ('full', 'maniac', 'vitals'):
+        # Straight rails have no duplicate polygon over each verified rect.
+        # Count each live property, not merely a lower bound on their sum.
+        for mode, expected in (('full', (68,66,52)), ('maniac', (15,13,2)), ('vitals', (38,36,22))):
             with self.subTest(mode=mode):
-                reads, calls = fixture().execute(OBSERVE + r"""
+                reads, calls, alpha, color, layer = fixture().execute(OBSERVE + r"""
                 if ...=='full' then assert(g:verify()) else assert(g:verify_perk(...)) end
-                return lookups, calls
+                return lookups, calls, by_method.alpha, by_method.color, by_method.layer
                 """, mode)
-                self.assertGreater(calls, 30)
+                self.assertEqual((alpha, color, layer), expected)
+                self.assertEqual(calls, sum(expected))
                 self.assertEqual(reads, calls)
 
     def test_freshness_after_getter_replacement(self):

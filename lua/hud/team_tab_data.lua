@@ -612,6 +612,8 @@ function D:rows(hud, buffer)
                 if not showing or not ai then row.bot_factory, row.bot_ability, row.bot_boost = nil, nil, nil end
                 row.primary_weapon, row.secondary_weapon = primary_weapon, secondary_weapon
                 row.color = colors[ai and #colors or id] or Color.white
+                row.name_color = peer and peer ~= me and get(peer, "is_cheater") == true
+                    and tweak_data.screen_colors and tweak_data.screen_colors.pro_color or row.color
                 rows[slot] = row
             end
         end

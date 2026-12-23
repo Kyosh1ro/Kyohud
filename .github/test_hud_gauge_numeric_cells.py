@@ -1,7 +1,7 @@
 """Gauge numeric cells -- HP/armor value text backgrounds and frames (RED).
 
 NEW required contract (not yet implemented in gauge.lua):
-  _health_value_bg / _armor_value_bg: rect layer 4, RGB(.03,.035,.043) a=.86,
+  _health_value_bg / _armor_value_bg: rect layer 4, RGB(18,26,34)/255 a=.91,
     x=text.x-4e y=0 w=text.w+8e h=32e
   _health_value_frame[1..4] / _armor_value_frame[1..4]: rect layer 5,
     RGB(.35,.38,.42) thickness 1e, order top/right/bottom/left.
@@ -63,9 +63,9 @@ class NumericCellsTests(unittest.TestCase):
                             assert(math.abs(bg:y()+bg:h()-32*e)<.01,ga.lb.." bg bottom")
                             assert(bg:layer()==4,ga.lb.." bg layer")
                             local bc=bg:color()
-                            assert(math.abs(bc.r-.03)<.001 and math.abs(bc.g-.035)<.001,ga.lb.." bg rg")
-                            assert(math.abs(bc.b-.043)<.001,ga.lb.." bg b")
-                            assert(math.abs(bg:alpha()-.86)<.001,ga.lb.." bg alpha")
+                            assert(math.abs(bc.r-18/255)<.001 and math.abs(bc.g-26/255)<.001,ga.lb.." bg rg")
+                            assert(math.abs(bc.b-34/255)<.001,ga.lb.." bg b")
+                            assert(math.abs(bg:alpha()-.91)<.001,ga.lb.." bg alpha")
                             local fex={
                                 {x=bg:x(),y=bg:y(),w=bg:w(),h=e},
                                 {x=bg:x()+bg:w()-e,y=bg:y(),w=e,h=bg:h()},
@@ -254,9 +254,7 @@ class NumericCellsTests(unittest.TestCase):
         """Separate native tint/primitive opacity: effective = color().a * alpha().
 
         Override Panel metatable to model Diesel: set_color stores {r,g,b,a},
-        set_alpha stores self._alpha. If gauge sets color().a=1 and alpha()=.86,
-        effective=.86. Current gauge code sets both to .86, producing .7396
-        (meaningful RED -- test fails, demonstrating the bug).
+        set_alpha stores self._alpha. Apply the 0.91 opacity exactly once.
         """
         lua, ok = _L()
         self.assertTrue(ok)
@@ -283,7 +281,7 @@ class NumericCellsTests(unittest.TestCase):
             local ar = {current=65, total=100, ratio=.65, valid=true, provenance="local"}
             g:render(hp, ar, "real", 10)
 
-            -- Check both bgs: effective = color().a * alpha() must = .86
+            -- Check both bgs: effective = color().a * alpha() must = .91
             local hbg = g._health_value_bg
             local abg = g._armor_value_bg
             _hbg_ca = hbg:color().a
@@ -297,13 +295,13 @@ class NumericCellsTests(unittest.TestCase):
             _ok = g:verify()
         ''')
         g = lua.globals()
-        # tintalpha=1, primitivealpha=.86
+        # tintalpha=1, primitivealpha=.91
         self.assertAlmostEqual(float(g._hbg_ca), 1.0, places=3, msg="health bg tint alpha")
-        self.assertAlmostEqual(float(g._hbg_pa), 0.86, places=3, msg="health bg primitive alpha")
-        self.assertAlmostEqual(float(g._hbg_eff), 0.86, places=3, msg="health bg effective alpha")
+        self.assertAlmostEqual(float(g._hbg_pa), 0.91, places=3, msg="health bg primitive alpha")
+        self.assertAlmostEqual(float(g._hbg_eff), 0.91, places=3, msg="health bg effective alpha")
         self.assertAlmostEqual(float(g._abg_ca), 1.0, places=3, msg="armor bg tint alpha")
-        self.assertAlmostEqual(float(g._abg_pa), 0.86, places=3, msg="armor bg primitive alpha")
-        self.assertAlmostEqual(float(g._abg_eff), 0.86, places=3, msg="armor bg effective alpha")
+        self.assertAlmostEqual(float(g._abg_pa), 0.91, places=3, msg="armor bg primitive alpha")
+        self.assertAlmostEqual(float(g._abg_eff), 0.91, places=3, msg="armor bg effective alpha")
         self.assertTrue(bool(g._ok), "verify positive")
 
     def test_numeric_text_centered_in_framed_cells(self):

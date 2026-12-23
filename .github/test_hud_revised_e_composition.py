@@ -70,17 +70,16 @@ class RevisedECompositionTests(unittest.TestCase):
             assert(E._rows[2]._value:text()=='1' and RT:_verify_local_backdrop())
             assert(E._root:x()==x and RT._local_bg_cut==left and RT._local_bg_gear==right,
                 'shrinking quantities must not shift the join')
-            local function max_x(mesh)
-                local x=0
-                for _,v in ipairs(mesh._triangles) do x=math.max(x,v.x) end
-                return x
+            local function max_x(face)
+                assert(face._kind=='rect' and face:visible())
+                return face:x()+face:w()
             end
             local initial=max_x(left)
             managers.player:_native_remove_equipment('trip_mine')
             RT:update(managers.hud,3,.1)
             assert(RT:_verify_local_backdrop() and not E._rows[2]._root:visible())
             assert(E._root:x()>x and not alive(left) and not alive(right))
-            assert(RT._local_bg_body==body and RT._local_bg_cut:w()==body:w())
+            assert(RT._local_bg_body==body and math.abs(RT._local_bg_cut:w()+RT._local_bg_gear:w()+7*E._layout.e-body:w())<.05)
             assert(math.abs(max_x(RT._local_bg_cut)-initial-(E._root:x()-x))<.05)
         ''')
 
@@ -195,17 +194,17 @@ class RevisedECompositionTests(unittest.TestCase):
                         local cut = RT._local_bg_cut
                         assert(body:x()==0 and math.abs(body:w()-bg:w())<.05, 'full footer')
                         assert(math.abs(body:y()-cut:h()-5*e)<.05, 'open horizontal gap')
-                        assert(math.abs(cut:w() - 426 * e) < .05, 'cut full bgw')
+                        assert(math.abs(cut:w()+RT._local_bg_gear:w()+7*e-bg:w())<.05,'full upper span')
                         local bc = body:color()
-                        assert(bc and math.abs(bc.r - 8/255) < .005 and math.abs(bc.g - 9/255) < .005 and math.abs(bc.b - 11/255) < .005, 'RED: body color RGB')
-                        assert(math.abs(body:alpha() - .86) < .005, 'RED: body alpha .86')
+                        assert(bc and math.abs(bc.r - 18/255) < .005 and math.abs(bc.g - 26/255) < .005 and math.abs(bc.b - 34/255) < .005, 'RED: body color RGB')
+                        assert(math.abs(body:alpha() - .91) < .005, 'RED: body alpha .91')
                         local cc = cut:color()
                         assert(cc and math.abs(cc.r - 18/255) < .005 and math.abs(cc.g - 26/255) < .005 and math.abs(cc.b - 34/255) < .005)
                         assert(math.abs(cut:alpha() - .91) < .005)
                         local gear=RT._local_bg_gear
                         local gc=gear:color()
-                        assert(math.abs(gc.r-6/255)<.005 and math.abs(gc.g-10/255)<.005 and math.abs(gc.b-14/255)<.005)
-                        assert(math.abs(gear:alpha()-.88)<.005 and math.abs(RT._local_bg_rim:alpha()-.32)<.005)
+                        assert(math.abs(gc.r-18/255)<.005 and math.abs(gc.g-26/255)<.005 and math.abs(gc.b-34/255)<.005)
+                        assert(math.abs(gear:alpha()-.91)<.005 and math.abs(RT._local_bg_rim:alpha()-.32)<.005)
                         for i = 1, 4 do
                             assert(E._rows[i]._cell_cut and E._rows[i]._cell_cut:visible(), 'RED: cell right cut '..i)
                             assert(E._rows[i]._cell_left_cut and E._rows[i]._cell_left_cut:visible(), 'RED: cell left cut '..i)
@@ -288,7 +287,7 @@ class RevisedECompositionTests(unittest.TestCase):
     def test_backdrop_rebuilds_once_on_scale_change_not_on_throttle(self):
         mounted().execute('''
             local body = assert(RT._local_bg_body)
-            local mesh, cut = assert(RT._local_bg_verts_cache), assert(RT._local_bg_cut)
+            local mesh, cut = assert(RT._local_straight_join), assert(RT._local_bg_cut)
             local present, calls = RT._present_local_backdrop, 0
             RT._present_local_backdrop = function(...)
                 calls = calls + 1
@@ -298,19 +297,19 @@ class RevisedECompositionTests(unittest.TestCase):
             RT:update(managers.hud, 7.1, .05)
             assert(calls == 2 and RT:_verify_local_backdrop())
             RT:update(managers.hud, 7.11, .01)
-            assert(calls == 2 and RT._local_bg_verts_cache == mesh and RT._local_bg_cut == cut)
+            assert(calls == 2 and RT._local_straight_join == mesh and RT._local_bg_cut == cut)
             local width = body:w()
             kyohud.settings.hud_scale = 1.05
             RT:refresh_settings(managers.hud)
-            local resized, next_cut = assert(RT._local_bg_verts_cache), assert(RT._local_bg_cut)
+            local resized, next_cut = assert(RT._local_straight_join), assert(RT._local_bg_cut)
             assert(calls == 3 and resized ~= mesh and next_cut ~= cut and not alive(cut))
             assert(RT._local_bg_body == body and math.abs(body:w() - width * 1.05) < .01)
             RT:update(managers.hud, 7.25, .1)
             assert(calls == 4 and RT:_verify_local_backdrop() and RT._local_bg_panel:visible())
-            assert(RT._local_bg_verts_cache == resized and RT._local_bg_cut == next_cut)
+            assert(RT._local_straight_join == resized and RT._local_bg_cut == next_cut)
         ''')
 
-    def test_polygon_point_alloc_stable_during_unchanged_updates(self):
+    def test_backdrop_point_alloc_stable_during_unchanged_updates(self):
         lua = mounted()
         lua.execute(r'''
             local cut = RT._local_bg_cut

@@ -1,11 +1,11 @@
-"""R1: measure the actual Diesel triangles, not the desired layout cache."""
+"""Measure the live fallback faces, not their layout descriptor."""
 import unittest
 from test_hud_revised_e_composition import _crew_lua, SETUP, mounted
 
 
 class RoundedBackdropGeometryTests(unittest.TestCase):
 
-    def test_partial_mesh_removal_retries_without_adopting_foreign_rim(self):
+    def test_partial_join_removal_retries_without_adopting_foreign_rim(self):
         lua = mounted()
         lua.execute(r'''
             assert(RT:_verify_local_backdrop())
@@ -20,7 +20,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             assert(P:verify() and W:verify() and E:verify())
             bg.remove = remove
             RT:update(managers.hud, 3, .1)
-            assert(not alive(right) and RT:_verify_local_backdrop(), 'retry failed mesh retirement')
+            assert(not alive(right) and RT:_verify_local_backdrop(), 'retry failed join retirement')
 
             local rim = RT._local_bg_rim
             local name = rim:name()
@@ -35,7 +35,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             assert(RT:_verify_local_backdrop() and RT._local_bg_panel==bg)
         ''')
 
-    def test_only_moving_the_panel_does_not_rebuild_fractional_mesh(self):
+    def test_only_moving_the_panel_does_not_rebuild_fractional_join(self):
         lua = mounted()
         lua.execute(r'''
             kyohud.settings.hud_scale=1.049
@@ -47,7 +47,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             RT:refresh_settings(managers.hud)
             assert(RT:_verify_local_backdrop() and math.abs(bg:x()-old_x-640)<.05)
             assert(left==RT._local_bg_cut and right==RT._local_bg_gear and rim==RT._local_bg_rim,
-                'world position is not part of local mesh geometry')
+                'world position is not part of local join geometry')
         ''')
 
     def test_open_seam_and_heart_count_containment(self):
@@ -75,60 +75,20 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         assert(body:x() == 0 and math.abs(body:w()-bgw)<.05)
                         assert(math.abs(body:y()+body:h()-bgh)<.05)
                         local gear, rim = assert(RT._local_bg_gear), assert(RT._local_bg_rim)
-                        for _,mesh in ipairs({cut,gear,rim}) do
-                            assert(mesh:visible() and mesh:x()==0 and mesh:y()==0)
-                            assert(math.abs(mesh:w()-bgw)<.05 and math.abs(mesh:h()-76*e)<.05)
-                            local tri = mesh._triangles
-                            assert(#tri>6 and #tri%3==0)
-                            for _,v in ipairs(tri) do
-                                assert(v.x>=-.001 and v.x<=bgw+.001 and v.y>=-.001 and v.y<=mesh:h()+.001)
-                            end
-                            for i=1,#tri,3 do
-                                local a,b,c=tri[i],tri[i+1],tri[i+2]
-                                assert((b.x-a.x)*(c.y-a.y) > (c.x-a.x)*(b.y-a.y), 'inverted or flat triangle')
-                            end
-                        end
-                        -- Intersect horizontal scanlines with every triangle, detecting
-                        -- uncovered or double-tinted strips as well as a closed join.
-                        local function section(mesh,y)
-                            local tri,lo,hi,total=mesh._triangles,math.huge,-math.huge,0
-                            for i=1,#tri,3 do
-                                local l,r=math.huge,-math.huge
-                                for j=0,2 do
-                                    local a,b=tri[i+j],tri[i+(j+1)%3]
-                                    if (a.y<=y) ~= (b.y<=y) then
-                                        local x=a.x+(y-a.y)*(b.x-a.x)/(b.y-a.y)
-                                        l,r=math.min(l,x),math.max(r,x)
-                                    end
-                                end
-                                if l<=r then
-                                    lo,hi,total=math.min(lo,l),math.max(hi,r),total+r-l
-                                end
-                            end
-                            return lo,hi,total
+                        for _,face in ipairs({cut,gear,rim}) do
+                            assert(face:visible() and face._kind=='rect' and face:y()==0)
+                            assert(not face._triangles and math.abs(face:h()-76*e)<.05)
+                            assert(face:w()>0 and face:x()>=0 and face:x()+face:w()<=bgw+.01)
                         end
                         local last=W._cards[1]._root
                         local a=W._root:x()+last:x()+last:w()-bg:x()
                         local b=E._root:x()-bg:x()
-                        for _,y in ipairs({.1,1,8,24,38,55,67,68,75,75.9}) do
-                            local l,x,left=section(cut,y*e)
-                            local z,r,right=section(gear,y*e)
-                            assert(math.abs(l)<.01 and math.abs(r-bgw)<.01)
-                            assert(math.abs(left-x)<.01 and math.abs(right-(bgw-z))<.01)
-                            if y>=8 and y<=68 then
-                                assert(x>a and z<b, 'join crosses a content cell')
-                            end
-                            -- The bottom arc starts below
-                            -- the last row of the cell. Only straight runs are parallel.
-                            if y>=8 and y<=68 then
-                                assert(math.abs(z-x-7*e)<.01, 'parallel opening')
-                                assert(math.abs((x+z-a-b)/2-(38-y)*e*26/76)<.01, 'wrong axis')
-                                local rl,rr,ink=section(rim,y*e)
-                                assert(rl<x and rr>z and math.abs((x-rl)+(rr-z)-ink)<.01, 'internal stroke')
-                            else
-                                assert(z-x>7*e, 'softened tips widen the opening')
-                            end
-                        end
+                        local x,z=cut:x()+cut:w(),gear:x()
+                        assert(cut:x()==0 and math.abs(z+gear:w()-bgw)<.01)
+                        assert(x>a and z<b,'join crosses a content cell')
+                        assert(math.abs(z-x-7*e)<.01,'open seam')
+                        assert(math.abs(x+z-a-b)<.01,'wrong axis')
+                        assert(math.abs(rim:x()+rim:w()-x)<.01 and math.abs(rim:w()-e)<.01,'internal stroke')
                         local P = kyohud.hud.player
                         assert(P._downs_icon, 'RED: heart icon exists')
                         local hx = P._downs_icon:x()
@@ -178,11 +138,11 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         assert(RT:_verify_local_backdrop(), 'RED: RT backdrop verify')
                     ''')
 
-    def test_mesh_identity_stable_then_corrupted_shape_rejected_then_repaired(self):
+    def test_join_identity_stable_then_corrupted_shape_rejected_then_repaired(self):
         lua = mounted()
         lua.execute(r'''
             local cut = RT._local_bg_cut
-            local tri_before = cut._triangles
+            assert(cut._kind=='rect' and not cut._triangles)
             local original_Vector3 = Vector3
             local allocations = 0
             Vector3 = function(...) allocations = allocations + 1; return original_Vector3(...) end
@@ -192,7 +152,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             end
             assert(allocations == 0, 'RED: no Vector3 allocations during unchanged updates')
             assert(RT._local_bg_cut == cut, 'RED: same cut object after stable updates')
-            assert(RT._local_bg_cut._triangles == tri_before, 'RED: same triangle table')
+            assert(not cut._triangles and cut._kind=='rect')
             Vector3 = original_Vector3
             local body = RT._local_bg_body
             body:set_shape(body:x() + 50, body:y(), body:w(), body:h())
@@ -211,15 +171,15 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
         ''')
 
 
-    def test_native_construction_bounds_bg_panel_and_cut_polygon(self):
+    def test_native_construction_bounds_bg_panel_and_cut_rect(self):
         lua, crew_ok, weapons_ok, equipment_ok = _crew_lua()
         assert crew_ok and weapons_ok and equipment_ok
         lua.execute(r'''
             local Panel_mt = getmetatable(panel_double)
             local orig_panel = Panel_mt.__index.panel
-            local orig_polygon = Panel_mt.__index.polygon
+            local orig_rect = Panel_mt.__index.rect
             captured_bg_panels = {}
-            captured_cut_polys = {}
+            captured_cut_rects = {}
             captured_bg_cfgs = {}
             captured_cut_cfgs = {}
             Panel_mt.__index.panel = function(self, cfg)
@@ -233,14 +193,14 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                 end
                 return ch
             end
-            Panel_mt.__index.polygon = function(self, cfg)
+            Panel_mt.__index.rect = function(self, cfg)
                 if type(cfg) == "table" and cfg.name == "kyohud_shared_bg_cut" then
                     local snap = {x=cfg.x, y=cfg.y, w=cfg.w, h=cfg.h}
                     captured_cut_cfgs[#captured_cut_cfgs + 1] = snap
                 end
-                local ch = orig_polygon(self, cfg)
+                local ch = orig_rect(self, cfg)
                 if type(cfg) == "table" and cfg.name == "kyohud_shared_bg_cut" then
-                    captured_cut_polys[#captured_cut_polys + 1] = ch
+                    captured_cut_rects[#captured_cut_rects + 1] = ch
                 end
                 return ch
             end
@@ -274,14 +234,14 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             assert(math.abs(first_bg_cfg.w - bgw) < .05, 'RED: first bg_cfg w equals actual bg w')
             assert(math.abs(first_bg_cfg.h - bgh) < .05, 'RED: first bg_cfg h equals actual bg h')
 
-            assert(#captured_cut_polys >= 1, 'RED: cut polygon factory captured')
-            assert(#captured_cut_cfgs >= 1, 'RED: cut polygon cfg captured')
+            assert(#captured_cut_rects >= 1, 'RED: cut rect factory captured')
+            assert(#captured_cut_cfgs >= 1, 'RED: cut rect cfg captured')
             local cut = RT._local_bg_cut
-            assert(cut == captured_cut_polys[1], 'RED: captured cut is RT cut')
-            assert(math.abs(cut:x() - 0) < .05, 'RED: cut polygon constructor x=0')
-            assert(math.abs(cut:y() - 0) < .05, 'RED: cut polygon constructor y=0')
-            assert(math.abs(cut:w() - bgw) < .05, 'RED: cut polygon constructor w=bgw')
-            assert(math.abs(cut:h() - 76) < .05 and cut:h()<bgh, 'upper mesh height')
+            assert(cut == captured_cut_rects[1], 'RED: captured cut is RT cut')
+            assert(math.abs(cut:x() - 0) < .05, 'RED: cut rect constructor x=0')
+            assert(math.abs(cut:y() - 0) < .05, 'RED: cut rect constructor y=0')
+            assert(cut:w()<bgw and math.abs(cut:w()-RT:_local_backdrop_geometry().axis+3.5)<.05, 'RED: cut rect constructor w before gap')
+            assert(math.abs(cut:h() - 76) < .05 and cut:h()<bgh, 'upper join height')
 
             local first_cut_cfg = captured_cut_cfgs[1]
             assert(type(first_cut_cfg.x) == 'number' and first_cut_cfg.x == first_cut_cfg.x, 'RED: first cut_cfg x explicit number')
@@ -290,10 +250,10 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             assert(type(first_cut_cfg.h) == 'number' and first_cut_cfg.h == first_cut_cfg.h and first_cut_cfg.h > 0, 'RED: first cut_cfg h explicit number')
             assert(math.abs(first_cut_cfg.x - 0) < .05, 'RED: first cut_cfg x equals 0')
             assert(math.abs(first_cut_cfg.y - 0) < .05, 'RED: first cut_cfg y equals 0')
-            assert(math.abs(first_cut_cfg.w - bgw) < .05, 'RED: first cut_cfg w equals bgw')
-            assert(math.abs(first_cut_cfg.h - cut:h()) < .05, 'constructor matches upper mesh')
+            assert(math.abs(first_cut_cfg.w - cut:w()) < .05, 'RED: first cut_cfg w equals cut width')
+            assert(math.abs(first_cut_cfg.h - cut:h()) < .05, 'constructor matches upper join')
 
-            local poly_count_before = #captured_cut_polys
+            local rect_count_before = #captured_cut_rects
             local cfg_count_before = #captured_cut_cfgs
 
             RT._parent_panel:set_shape(0, 0, 1680, 1050)
@@ -301,23 +261,23 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
             RT:refresh_settings(managers.hud)
             RT:update(managers.hud, 2, .06)
 
-            assert(#captured_cut_polys > poly_count_before, 'RED: cut polygon recreated after resize')
-            assert(#captured_cut_cfgs > cfg_count_before, 'RED: cut polygon cfg recreated after resize')
-            local new_cut = captured_cut_polys[#captured_cut_polys]
+            assert(#captured_cut_rects > rect_count_before, 'RED: cut rect recreated after resize')
+            assert(#captured_cut_cfgs > cfg_count_before, 'RED: cut rect cfg recreated after resize')
+            local new_cut = captured_cut_rects[#captured_cut_rects]
             local new_bg = RT._local_bg_panel
             local new_bgw = new_bg:w()
             local new_bgh = new_bg:h()
             assert(new_cut ~= cut, 'RED: new cut is different object after resize')
-            assert(math.abs(new_cut:x() - 0) < .05, 'RED: new cut polygon constructor x=0')
-            assert(math.abs(new_cut:y() - 0) < .05, 'RED: new cut polygon constructor y=0')
-            assert(math.abs(new_cut:w() - new_bgw) < .05, 'RED: new cut polygon constructor w matches new bgw')
+            assert(math.abs(new_cut:x() - 0) < .05, 'RED: new cut rect constructor x=0')
+            assert(math.abs(new_cut:y() - 0) < .05, 'RED: new cut rect constructor y=0')
+            assert(new_cut:w()<new_bgw and math.abs(new_cut:w()-RT:_local_backdrop_geometry().axis+3.5*W._layout_cache.e) < .05, 'RED: new cut rect constructor w matches new cut')
             assert(math.abs(new_cut:h() - 76*W._layout_cache.e) < .05 and new_cut:h()<new_bgh)
 
             local last_cut_cfg = captured_cut_cfgs[#captured_cut_cfgs]
             assert(math.abs(last_cut_cfg.x - 0) < .05, 'RED: last cut_cfg x equals 0')
             assert(math.abs(last_cut_cfg.y - 0) < .05, 'RED: last cut_cfg y equals 0')
-            assert(math.abs(last_cut_cfg.w - new_bgw) < .05, 'RED: last cut_cfg w equals new bgw')
-            assert(math.abs(last_cut_cfg.h - new_cut:h()) < .05, 'resized constructor matches mesh')
+            assert(math.abs(last_cut_cfg.w - new_cut:w()) < .05, 'RED: last cut_cfg w equals new cut width')
+            assert(math.abs(last_cut_cfg.h - new_cut:h()) < .05, 'resized constructor matches join')
         ''')
 
     def test_backdrop_margin_and_content_origin_alignment(self):

@@ -426,9 +426,11 @@ function V:crew()
                 self:put(r.name, v.name); self:put(r.skills, v.ai and self.ai or v.skills or DASH)
                 self:put(r.perk, v.perk or DASH); self:put(r.ping, v.ping and (v.ping .. " ms") or DASH)
                 self:put(r.kills, v.kills or DASH); self:put(r.specials, v.specials or DASH)
-                if r.color ~= v.color then
-                    r.name.p:set_color(v.color); r.rule:set_color(v.color); r.color = v.color
+                local name_color = v.name_color or v.color
+                if r.name_color ~= name_color then
+                    r.name.p:set_color(name_color); r.name_color = name_color
                 end
+                if r.color ~= v.color then r.rule:set_color(v.color); r.color = v.color end
             end
             self:render_weapons(r, v, now)
             self:render_armor(r, v, now)

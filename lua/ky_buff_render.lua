@@ -1302,6 +1302,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
         local persistent, debuff = false, true
         local game, app, player, first_game, first_app, first_player
+        local capacity_ratio
         local live, excluded = 0, false
         for _, source in pairs(sources) do
             source._live = false
@@ -1310,6 +1311,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             if not deadline and not duration then
                 source._live = true
                 persistent = true
+                if buff_id == "maniac" and source.source_id == "maniac" then
+                    local v = source.progress
+                    if type(v) == "number" and v > 0 and v <= 1 then capacity_ratio = v end
+                end
                 if not source.is_debuff then debuff = false end
             else
                 local observed = game_t
@@ -1391,6 +1396,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             end
         else
             self:add_buff(buff_id, nil, left, nil, persistent, debuff, value_text, stack_text, game_t, span, timers)
+        end
+        if buff_id == "maniac" and self._buffs[buff_id] then
+            self._buffs[buff_id].capacity_ratio = capacity_ratio
         end
     end
 

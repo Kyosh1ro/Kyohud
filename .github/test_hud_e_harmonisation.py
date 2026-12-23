@@ -147,7 +147,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
     - P._layout_cache: positive geometry, w=380e, h=120e, x/y from production formula
     - layout.local_loadout: w=380e, h=102e, same x as P root
     - Gauge worldy = P.y + 187e
-    - Condition text local y=90e, h=22e within P root
+    - Condition text local y=0, h=26e within P root
     - Condition change via real callback: no geometry jump
 
     A-B-A: 1280x1024 s0.95 -> 1920x1080 s1.0 -> 1280x1024 s0.95
@@ -233,7 +233,8 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
             local dl = P:_desired_layout()
             assert(dl ~= nil, "P:_desired_layout() must return geometry")
             _cond_y = dl.condition_text.y; _cond_h = dl.condition_text.h
-            _cond_exp_y = 0; _cond_exp_h = 22 * e
+            _cond_exp_y = 0; _cond_exp_h = 26 * e
+            assert(math.abs(P._condition_text:font_size()-22*e)<.01)
 
             assert(P:verify(), "P:verify() must be true with known source")
             assert(W:verify(), "W:verify() must be true with known source")
@@ -361,7 +362,7 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
                         gauge_worldy = gw,
                         gauge_exp_y = gw_exp,
                         cond_y = cy, cond_h = ch,
-                        cond_exp_y = 0, cond_exp_h = 22 * ee,
+                        cond_exp_y = 0, cond_exp_h = 26 * ee,
                         ee = ee,
                         pos_ok = pos_ok, ll_ok = ll_ok, certify = certify,
                     }})
@@ -408,9 +409,9 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
         cond_exp_y = float(g._cond_exp_y)
         cond_exp_h = float(g._cond_exp_h)
         self.assertAlmostEqual(cond_y, cond_exp_y, places=1,
-            msg=f"condition y {cond_y:.2f} must be 90e={cond_exp_y:.2f}")
+            msg=f"condition y {cond_y:.2f} must be 0={cond_exp_y:.2f}")
         self.assertAlmostEqual(cond_h, cond_exp_h, places=1,
-            msg=f"condition h {cond_h:.2f} must be 22e={cond_exp_h:.2f}")
+            msg=f"condition h {cond_h:.2f} must be 26e={cond_exp_h:.2f}")
 
         self.assertLessEqual(float(g._cond_dx), 0.5,
             "condition text x must not jump on real condition callback")
@@ -470,9 +471,9 @@ class H2LocalGroupAnchorTests(unittest.TestCase):
             self.assertAlmostEqual(float(r.gauge_worldy), float(r.gauge_exp_y), places=1,
                 msg=f"{w}x{h} s{sc}: gauge worldy must be P.y+187e")
             self.assertAlmostEqual(float(r.cond_y), float(r.cond_exp_y), places=1,
-                msg=f"{w}x{h} s{sc}: condition y must be 90e")
+                msg=f"{w}x{h} s{sc}: condition y must be 0")
             self.assertAlmostEqual(float(r.cond_h), float(r.cond_exp_h), places=1,
-                msg=f"{w}x{h} s{sc}: condition h must be 22e")
+                msg=f"{w}x{h} s{sc}: condition h must be 26e")
 
 
 class H3CrewLayoutComputationTests(unittest.TestCase):

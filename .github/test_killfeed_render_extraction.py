@@ -143,11 +143,11 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
         self.assertIn("local function special_enemy_color(kind)", self.module_source)
         self.assertIn("local function multikill_chevron_fill(count)", self.module_source)
         self.assertIn(
-            "local function draw_multikill_chevrons(panel, x, y, direction, color, alpha, layer, filled)",
+            "local function draw_multikill_chevrons(panel, x, y, direction, color, alpha, layer, filled, owner)",
             self.module_source,
         )
         self.assertIn(
-            "local function draw_chevrons(panel, x, y, direction, color, alpha, layer, style)",
+            "local function draw_chevrons(panel, x, y, direction, color, alpha, layer, style, owner)",
             self.module_source,
         )
         self.assertIn(
@@ -186,7 +186,7 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
 
     def test_module_uses_parent_chevron_cache_semantics(self):
         # Parent used `local count = SPECIAL_CHEVRON_SLOTS`, `size_key = w..":"..h`,
-        # bucket by size_key, triangles by dir_key (1 or -1). Module must match.
+        # bucket by size_key, mask by dir_key (1 or -1). Module must match.
         self.assertIn('local count = C.SPECIAL_CHEVRON_SLOTS', self.module_source)
         self.assertIn('local dir_key = direction > 0 and 1 or -1', self.module_source)
         self.assertIn('local size_key = arrow_w .. ":" .. arrow_h', self.module_source)
@@ -552,10 +552,10 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
                 local n = 0
                 for _ in pairs(bucket) do n = n + 1 end
                 assert(n == 2, "each size_key bucket must hold exactly 2 dir_keys (1,-1); key="..k.." had "..tostring(n))
-                assert(bucket[1] ~= nil, "dir_key +1 must exist under "..k)
-                assert(bucket[-1] ~= nil, "dir_key -1 must exist under "..k)
+                assert(bucket[1] == "arrow_r", "dir_key +1 must exist under "..k)
+                assert(bucket[-1] == "arrow_l", "dir_key -1 must exist under "..k)
             end
-            -- Cache keys follow the locally reduced vertices, not unscaled bounds.
+            -- Cache keys follow the locally scaled marks, not unscaled bounds.
             local k = 5/6
             assert(chevrons[7*k .. ":" .. 12*k], "missing scaled special chevrons")
             assert(chevrons[6*k .. ":" .. 9*k], "missing scaled streak chevrons")
@@ -774,9 +774,13 @@ class KillfeedRenderExtractionTests(unittest.TestCase):
         self.assertIn("C.MULTIKILL_CHEVRON_SHAPES", self.module_source)
         self.assertIn("C.TEXT_GLOW_OFFSETS", self.module_source)
         self.assertIn("BANNER_CHEVRON_TEXT_GAP", self.module_source)
-        # chevron_triangles and inset_chevron_triangles must exist as local helpers
-        self.assertIn("local function chevron_triangles(w, h, direction)", self.module_source)
-        self.assertIn("local function inset_chevron_triangles(w, h, direction, inset)", self.module_source)
+        # Geometry is now sampled from two private mirrored crops.
+        self.assertIn('"arrow_l"', self.module_source)
+        self.assertIn('"arrow_r"', self.module_source)
+        self.assertIn('"hole_l"', self.module_source)
+        self.assertIn('"hole_r"', self.module_source)
+        self.assertNotIn('panel:polygon(', self.module_source)
+        self.assertNotIn('Vector3(', self.module_source)
         # They must NOT be on KH (private to the module)
         self.assertNotIn("KH.chevron_triangles", self.module_source)
         self.assertNotIn("KH.inset_chevron_triangles", self.module_source)

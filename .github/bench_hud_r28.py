@@ -70,7 +70,7 @@ LOOP = r'''
         elseif total then covered(2)
         else
             assert(visible() and A._title_run_base:find('ÉLIMINEZ LE VIP',1,true))
-            if final then assert(A._title_run_base:find('10%',1,true)) end
+            if final then assert(A._vip_line:visible() and A._vip_line:text():find('10%',1,true)) end
         end
     end
     function heap(n)

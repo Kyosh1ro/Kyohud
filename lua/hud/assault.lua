@@ -418,12 +418,11 @@ A._ticker_gap = A._ticker_gap
 A._status_font_size = A._status_font_size
 A._hostages_measured_w = A._hostages_measured_w or 0
 A._converted_measured_w = A._converted_measured_w or 0
-A._bg_poly = A._bg_poly or false
-A._status_bg_poly = A._status_bg_poly or false
-A._hostages_bg_poly = A._hostages_bg_poly or false
-A._converted_bg_poly = A._converted_bg_poly or false
-A._wave_bg_poly = A._wave_bg_poly or false
-A._plate_cache = A._plate_cache or {}
+A._bg_mark = A._bg_mark or false
+A._status_bg_mark = A._status_bg_mark or false
+A._hostages_bg_mark = A._hostages_bg_mark or false
+A._converted_bg_mark = A._converted_bg_mark or false
+A._wave_bg_mark = A._wave_bg_mark or false
 A._color_current = A._color_current
 A._color_target = A._color_target
 A._color_fade_active = A._color_fade_active or false
@@ -529,14 +528,12 @@ local TEX_CONVERTED = "guis/textures/pd2/skilltree/icons_atlas"
 local TEX_CONVERTED_RECT = { 384, 512, 64, 64 }
 
 local REF_MARGIN_RIGHT = 40
-local REF_TOP = 36
 local REF_WIDTH = 383
 local REF_HEIGHT = 78
 local REF_TICKER_W = 383
 local REF_TICKER_H = 40
 local REF_STATUS_W = 40
 local REF_STATUS_H = 40
-local REF_GAP = 3
 local REF_COUNTER_VGAP = 4
 local REF_COUNTER_H = 34
 local REF_FONT_SIZE = 20
@@ -699,7 +696,10 @@ end
 local function a_color_values(prim)
     local c = prim:color()
     if type(c) ~= "table" and type(c) ~= "userdata" then return end
-    return c.r, c.g, c.b, prim:alpha()
+    -- The tint can be transparent even when the primitive reports full alpha.
+    local alpha = prim:alpha()
+    if alpha == 1 and (not a_is_finite(c.a) or math.abs(c.a - 1) > .02) then return end
+    return c.r, c.g, c.b, alpha
 end
 
 local function a_read_color(prim)
@@ -720,8 +720,7 @@ local function a_resolve_status_texture(endless)
     end
 end
 
--- R7 V3: plates use short parallel oblique cuts. Rectangles remain a guarded
--- fallback when the engine polygon factory or Vector3 is unavailable.
+-- Parallel mask slopes are specified at the centre of each cut.
 local function a_plate_geometry(x, y, w, h, slant_l, slant_r)
     if not (a_is_finite(x) and a_is_finite(y) and a_is_finite(w) and a_is_finite(h)) then return nil end
     if w <= 0 or h <= 0 then return nil end
@@ -741,77 +740,53 @@ local function a_plate_geometry(x, y, w, h, slant_l, slant_r)
     }
 end
 
-local function a_plate_vectors(pg)
-    if Vector3 == nil then return nil end
-    local ok, vecs = pcall(function()
-        local bx, bh = pg.bx, pg.bh
-        local x0t, x1t, x1b, x0b = pg.x0t - bx, pg.x1t - bx, pg.x1b - bx, pg.x0b - bx
-        local v1 = Vector3(x0t, 0, 0)
-        local v2 = Vector3(x1t, 0, 0)
-        local v3 = Vector3(x1b, bh, 0)
-        local v4 = Vector3(x0b, bh, 0)
-        return { v1, v2, v3, v1, v3, v4 }
-    end)
-    if not ok or type(vecs) ~= "table" then return nil end
-    return vecs
-end
-
-local function a_is_polygon(p)
-    local ok, result = pcall(function()
-        return type(p.clear) == "function" and type(p.add_triangles) == "function"
-    end)
-    return ok and result == true
+local function a_plate_kind(pg)
+    if pg.slant_l then return pg.slant_r and "band" or "left" end
+    if pg.slant_r then return "right" end
 end
 
 local function a_new_plate(root, name, layer, pg, color)
     if not root or not pg then return nil end
-    local vecs = a_plate_vectors(pg)
-    if vecs then
-        local status, prim = a_safe_call(root, "polygon", {
-            name = name, layer = layer, x = pg.bx, y = pg.by, w = pg.bw, h = pg.bh,
-            color = color, alpha = color.a, triangles = vecs, visible = false,
-        })
-        if status == a_call_ok and prim and a_is_polygon(prim) then
-            return prim, true
-        end
-        if status == a_call_ok and prim then a_safe_call(root, "remove", prim) end
+    local status, child = a_safe_call(root, "child", name)
+    if status ~= a_call_ok or child then return nil end
+    local rt, kind = kyohud.hud.runtime, a_plate_kind(pg)
+    if kind and rt and rt.mark_bitmap then
+        local p, mark = rt:mark_bitmap(root, {
+            name=name, layer=layer, x=pg.bx, y=pg.by, w=pg.bw, h=pg.bh,
+            color=color, alpha=color.a, visible=false,
+        }, kind, pg.skew * 2)
+        if p or mark == false then return p, mark end
     end
-    local status, rect = a_safe_call(root, "rect", {
-        name = name, layer = layer, x = pg.bx, y = pg.by, w = pg.bw, h = pg.bh,
-        color = color, alpha = color.a, visible = false,
+    -- Keep the nominal gap. Using the mask's bounding box here would
+    -- overlap two opaque rectangles at the title/status separator.
+    local made, rect = a_safe_call(root, "rect", {
+        name=name, layer=layer, x=pg.x, y=pg.y, w=pg.w, h=pg.h,
+        color=color, alpha=color.a, visible=false,
     })
-    if status == a_call_ok and rect then return rect, false end
-    return nil
+    if made == a_call_ok and rect then return rect, false end
 end
 
-local function a_apply_plate(self, key, p, is_poly, pg)
+local function a_plate_shape(pg, mark)
+    if mark then return pg.bx, pg.by, pg.bw, pg.bh end
+    return pg.x, pg.y, pg.w, pg.h
+end
+
+local function a_apply_plate(p, mark, pg)
     if not p or not a_panel_alive(p) or not pg then return false end
+    local x,y,w,h = a_plate_shape(pg, mark)
     local ox, oy, ow, oh = a_read_shape(p)
-    if ox == nil or math.abs(ox - pg.bx) > 0.001 or math.abs(oy - pg.by) > 0.001
-        or math.abs(ow - pg.bw) > 0.001 or math.abs(oh - pg.bh) > 0.001 then
-        a_safe_call(p, "set_shape", pg.bx, pg.by, pg.bw, pg.bh)
+    if ox == nil or math.abs(ox - x) > 0.001 or math.abs(oy - y) > 0.001
+        or math.abs(ow - w) > 0.001 or math.abs(oh - h) > 0.001 then
+        a_safe_call(p, "set_shape", x, y, w, h)
     end
-    if is_poly then
-        local cache = self._plate_cache
-        if not cache then cache = {}; self._plate_cache = cache end
-        local c = cache[key]
-        if not c or c.x0t ~= pg.x0t or c.x1t ~= pg.x1t or c.x1b ~= pg.x1b
-            or c.x0b ~= pg.x0b or c.bx ~= pg.bx or c.bh ~= pg.bh then
-            -- A cleared polygon with a rejected write still has a valid shape.
-            -- Do not certify it or reuse the previous mesh receipt.
-            cache[key] = nil
-            local vecs = a_plate_vectors(pg)
-            if not vecs then return false end
-            local ok, written = pcall(function()
-                if p:clear() == false then return false end
-                return p:add_triangles(vecs)
-            end)
-            if not ok or written == false then return false end
-            cache[key] = { x0t = pg.x0t, x1t = pg.x1t, x1b = pg.x1b,
-                x0b = pg.x0b, bx = pg.bx, bh = pg.bh }
-        end
-    end
-    return true
+    if not mark then return mark == false end
+    return mark.p == p and kyohud.hud.runtime:fit_mark(mark, a_plate_kind(pg), w, pg.skew * 2)
+end
+
+local function a_plate_ready(p, mark, pg)
+    if not mark then return mark == false end
+    return mark.p == p and mark.width == pg.bw and mark.slant == pg.skew * 2
+        and mark.kind == a_plate_kind(pg) and kyohud.hud.runtime:mark_valid(mark)
 end
 
 local function a_color(r, g, b, a)
@@ -928,9 +903,8 @@ end
 
 -- Read the synchronized team value only; neither spawn time nor tweak
 -- increments describe the current protection on a joining client.
-local function vip_reduction(source, corner)
-    local buffs = corner._hud_panel:child("buffs_panel")
-    if not buffs or buffs:visible() ~= true or type(source._get_law1_team) ~= "function" then return end
+local function vip_reduction(source)
+    if not source or type(source._get_law1_team) ~= "function" then return end
     local team = source:_get_law1_team()
     local amount = team and team.damage_reduction
     if is_finite_nonneg(amount) and amount > 0 and amount <= 1 then
@@ -944,8 +918,16 @@ end
 local function collect_vip(self, corner)
     if corner._assault_mode ~= "phalanx" or not self._state.endless then return end
     local color = corner._vip_assault_color
-    local ok, percent = pcall(vip_reduction, self._source, corner)
-    if not ok then percent = nil end
+    if not a_panel_alive(corner._hud_panel) then return end
+    local buffs = corner._hud_panel:child("buffs_panel")
+    if not a_panel_alive(buffs) then return end
+    local active = buffs:visible()
+    if type(active) ~= "boolean" then return end
+    local percent
+    if active then
+        local ok, value = pcall(vip_reduction, self._source)
+        if ok then percent = value end
+    end
     local vip = self._vip
     if not vip or vip.corner ~= corner or vip.source ~= self._source or vip.loc ~= managers.localization
         or vip.color ~= color then
@@ -953,19 +935,20 @@ local function collect_vip(self, corner)
         if type(managers.localization.to_upper_text) == "function" then text = native_text("hud_assault_vip") end
         vip = {corner=corner, source=self._source, loc=managers.localization, color=color,
             palette=native_palette(color), instruction=text or self:_banner_text("ky_hud_assault_vip"),
+            protected=self:_banner_text("ky_hud_assault_protected"),
             reduction=self:_banner_text("ky_hud_assault_reduction")}
-    elseif vip.percent == percent then
+    elseif vip.active == active and vip.percent == percent then
         return vip
     end
-    vip.percent = percent
-    vip.text = vip.instruction
-    if percent then vip.text = vip.text .. " /// " .. vip.reduction .. " " .. percent .. "%" end
+    vip.active, vip.percent = active, percent
+    vip.caption = active and vip.protected or nil
+    if percent then vip.caption = vip.reduction .. " " .. percent .. "%" end
     return vip
 end
 
 function A:_refresh_variants()
     local ok, corner = pcall(a_field, self._manager, "_hud_assault_corner")
-    local previous = self._vip and self._vip.text
+    local previous = self._vip and self._vip.caption
     local wave, vip
     if ok and corner then
         local valid, result = pcall(collect_wave, self, corner)
@@ -987,15 +970,15 @@ function A:_refresh_variants()
             if valid then vip = result end
         end
     end
-    local moved = (vip ~= nil) ~= (self._vip ~= nil)
     if wave ~= self._wave or vip ~= self._vip then
+        if vip and not self._vip then self._title_x = 0 end
         self._vip = vip
         self._wave = wave
         self._data_dirty = true
         self:_update_presenting()
     end
-    if moved and vip then self._title_x = 0 end
-    return moved, vip and previous ~= vip.text
+    local caption = vip and vip.caption
+    return (caption ~= nil) ~= (previous ~= nil), previous ~= caption
 end
 
 function A:_target_palette()
@@ -1129,10 +1112,6 @@ function A:_compute_layout(parent_w, parent_h)
     local geom = layout.assault_alerts(parent_w, parent_h, scale)
     if not geom or not geom.valid then return nil end
     local es = geom.es
-    if self._vip then
-        geom.root_y = math.max(geom.root_y, 38 + REF_GAP * es)
-        if geom.root_y + geom.root_h > parent_h then return nil end
-    end
     local bar_h = geom.ticker and geom.ticker.h or REF_TICKER_H * es
     local root_w = geom.root_w
     local counter_w = REF_COUNTER_W * es
@@ -1228,6 +1207,7 @@ local STATUS_FALLBACKS = {
     ky_hud_assault_active_title = "POLICE ASSAULT IN PROGRESS",
     ky_hud_assault_vip = "ELIMINATE THE VIP",
     ky_hud_assault_reduction = "POLICE DAMAGE REDUCTION:",
+    ky_hud_assault_protected = "POLICE PROTECTED",
     ky_hud_assault_idle_title = "ASSAULT ENDED",
     ky_hud_assault_endless = "ENDLESS",
     ky_hud_assault_preparation = "PREPARATION",
@@ -1351,13 +1331,11 @@ function A:_ensure_bg_rect()
     local endless = self._state.endless == true
     local pg = layout.title_plate
     if not pg then return end
-    local prim, is_poly = a_new_plate(self._root_panel, BG_RECT_NAME, 0, pg, self:_banner_palette().bg)
+    local prim, mark = a_new_plate(self._root_panel, BG_RECT_NAME, 0, pg, self:_banner_palette().bg)
     if prim then
         self._bg_rect = prim
-        self._bg_poly = is_poly == true
-        self._plate_cache = self._plate_cache or {}
-        self._plate_cache[BG_RECT_NAME] = nil
-        a_apply_plate(self, BG_RECT_NAME, prim, self._bg_poly, pg)
+        self._bg_mark = mark
+        a_apply_plate(prim, self._bg_mark, pg)
         self._cached_bg_key = endless and "endless" or "normal"
     end
 end
@@ -1369,13 +1347,11 @@ function A:_ensure_status_bg()
     a_init_colors()
     local pg = self._layout_cache.status_plate
     if not pg then return end
-    local prim, is_poly = a_new_plate(self._root_panel, STATUS_BG_NAME, 0, pg, COLOR_CELL_BG)
+    local prim, mark = a_new_plate(self._root_panel, STATUS_BG_NAME, 0, pg, COLOR_CELL_BG)
     if prim then
         self._status_bg = prim
-        self._status_bg_poly = is_poly == true
-        self._plate_cache = self._plate_cache or {}
-        self._plate_cache[STATUS_BG_NAME] = nil
-        a_apply_plate(self, STATUS_BG_NAME, prim, self._status_bg_poly, pg)
+        self._status_bg_mark = mark
+        a_apply_plate(prim, self._status_bg_mark, pg)
     end
 end
 
@@ -1579,12 +1555,10 @@ local function wave_cell(self, right)
         local init_pg = a_plate_geometry(0, g.counter_y, g.counter_w or REF_COUNTER_W,
             g.counter_h, false, true)
         if not init_pg then return end
-        local bgp, poly = a_new_plate(root, "kyohud_wave_bg", 1, init_pg, COLOR_CELL_BG)
+        local bgp, mark = a_new_plate(root, "kyohud_wave_bg", 1, init_pg, COLOR_CELL_BG)
         if bgp then
             self._wave_bg = bgp
-            self._wave_bg_poly = poly == true
-            self._plate_cache = self._plate_cache or {}
-            self._plate_cache.wave_bg = nil
+            self._wave_bg_mark = mark
         end
     end
     if not a_panel_alive(self._wave_icon) then
@@ -1601,7 +1575,7 @@ local function wave_cell(self, right)
     local x, y, h = right - (g.counter_gap or REF_COUNTER_GAP) - w, g.counter_y, g.counter_h
     local pg = a_plate_geometry(x, y, w, h, false, true)
     if not pg then return end
-    a_apply_plate(self, "wave_bg", bg, self._wave_bg_poly == true, pg)
+    a_apply_plate(bg, self._wave_bg_mark, pg)
     local pad = g.cell_pad or REF_CELL_PAD
     local isz = g.icon_size or REF_ICON_SIZE
     local igap = g.icon_gap or REF_ICON_GAP
@@ -1631,10 +1605,10 @@ function A:_position_counters()
     end
 
     if self._converted_bg and a_panel_alive(self._converted_bg) then
-        a_apply_plate(self, "converted_bg", self._converted_bg, self._converted_bg_poly == true, cp)
+        a_apply_plate(self._converted_bg, self._converted_bg_mark, cp)
     end
     if self._hostages_bg and a_panel_alive(self._hostages_bg) then
-        a_apply_plate(self, "hostages_bg", self._hostages_bg, self._hostages_bg_poly == true, hp)
+        a_apply_plate(self._hostages_bg, self._hostages_bg_mark, hp)
     end
 
     local text_y = cy
@@ -1667,13 +1641,11 @@ function A:_ensure_hostages_bg()
     a_init_colors()
     local pg = self._layout_cache.counter_hostages
     if not pg then return end
-    local prim, is_poly = a_new_plate(self._root_panel, HOSTAGES_BG_NAME, 1, pg, COLOR_CELL_BG)
+    local prim, mark = a_new_plate(self._root_panel, HOSTAGES_BG_NAME, 1, pg, COLOR_CELL_BG)
     if prim then
         self._hostages_bg = prim
-        self._hostages_bg_poly = is_poly == true
-        self._plate_cache = self._plate_cache or {}
-        self._plate_cache.hostages_bg = nil
-        a_apply_plate(self, "hostages_bg", prim, self._hostages_bg_poly, pg)
+        self._hostages_bg_mark = mark
+        a_apply_plate(prim, self._hostages_bg_mark, pg)
     end
 end
 
@@ -1684,13 +1656,11 @@ function A:_ensure_converted_bg()
     a_init_colors()
     local pg = self._layout_cache.counter_converted
     if not pg then return end
-    local prim, is_poly = a_new_plate(self._root_panel, CONVERTED_BG_NAME, 1, pg, COLOR_CELL_BG)
+    local prim, mark = a_new_plate(self._root_panel, CONVERTED_BG_NAME, 1, pg, COLOR_CELL_BG)
     if prim then
         self._converted_bg = prim
-        self._converted_bg_poly = is_poly == true
-        self._plate_cache = self._plate_cache or {}
-        self._plate_cache.converted_bg = nil
-        a_apply_plate(self, "converted_bg", prim, self._converted_bg_poly, pg)
+        self._converted_bg_mark = mark
+        a_apply_plate(prim, self._converted_bg_mark, pg)
     end
 end
 
@@ -1760,7 +1730,7 @@ function A:_sync_bg_rect()
     local palette = self:_banner_palette()
     local layout = self._layout_cache
     if self._bg_rect and a_panel_alive(self._bg_rect) and layout.title_plate then
-        a_apply_plate(self, BG_RECT_NAME, self._bg_rect, self._bg_poly == true, layout.title_plate)
+        a_apply_plate(self._bg_rect, self._bg_mark, layout.title_plate)
         local r, g, b, alpha = a_read_color(self._bg_rect)
         local exp_r, exp_g, exp_b = palette.r, palette.g, palette.b
         if r and (math.abs(r - exp_r) > 0.01 or math.abs(g - exp_g) > 0.01
@@ -1771,7 +1741,7 @@ function A:_sync_bg_rect()
         if ok_v and vis ~= true then a_safe_call(self._bg_rect, "set_visible", true) end
     end
     if self._status_bg and a_panel_alive(self._status_bg) and layout.status_plate then
-        a_apply_plate(self, STATUS_BG_NAME, self._status_bg, self._status_bg_poly == true, layout.status_plate)
+        a_apply_plate(self._status_bg, self._status_bg_mark, layout.status_plate)
         local r, g, b, alpha = a_read_color(self._status_bg)
         if r and (math.abs(r - CELL_R) > 0.01 or math.abs(g - CELL_G) > 0.01
             or math.abs(b - CELL_B) > 0.01 or math.abs(alpha - CELL_A) > 0.02) then
@@ -2348,10 +2318,10 @@ function A:_update_layout()
     self._layout_cache = new_layout
     a_safe_call(self._root_panel, "set_shape", new_layout.root_x, new_layout.root_y, new_layout.root_w, new_layout.root_h)
     if self._bg_rect and a_panel_alive(self._bg_rect) then
-        a_apply_plate(self, BG_RECT_NAME, self._bg_rect, self._bg_poly == true, new_layout.title_plate)
+        a_apply_plate(self._bg_rect, self._bg_mark, new_layout.title_plate)
     end
     if self._status_bg and a_panel_alive(self._status_bg) then
-        a_apply_plate(self, STATUS_BG_NAME, self._status_bg, self._status_bg_poly == true, new_layout.status_plate)
+        a_apply_plate(self._status_bg, self._status_bg_mark, new_layout.status_plate)
     end
     if self._ticker_panel and a_panel_alive(self._ticker_panel) then
         a_safe_call(self._ticker_panel, "set_shape", new_layout.ticker.x, new_layout.ticker.y, new_layout.ticker.w, new_layout.ticker.h)
@@ -2389,10 +2359,10 @@ function A:_repair_layout_shapes(layout)
     end
     repair(self._root_panel, layout.root_x, layout.root_y, layout.root_w, layout.root_h)
     if self._bg_rect and a_panel_alive(self._bg_rect) and layout.title_plate then
-        a_apply_plate(self, BG_RECT_NAME, self._bg_rect, self._bg_poly == true, layout.title_plate)
+        a_apply_plate(self._bg_rect, self._bg_mark, layout.title_plate)
     end
     if self._status_bg and a_panel_alive(self._status_bg) and layout.status_plate then
-        a_apply_plate(self, STATUS_BG_NAME, self._status_bg, self._status_bg_poly == true, layout.status_plate)
+        a_apply_plate(self._status_bg, self._status_bg_mark, layout.status_plate)
     end
     if self._ticker_panel and a_panel_alive(self._ticker_panel) then
         local s_x, tx = a_safe_call(self._ticker_panel, "x")
@@ -2420,15 +2390,6 @@ function A:_verify_render()
         return false
     end
     local geom = self._layout_cache
-    local meshes = self._plate_cache
-    if (self._bg_poly and not meshes[BG_RECT_NAME])
-        or (self._status_bg_poly and not meshes[STATUS_BG_NAME])
-        or (self._hostages_bg_poly and not meshes.hostages_bg)
-        or (self._converted_bg_poly and not meshes.converted_bg)
-        or (self._wave and self._wave_bg_poly and not meshes.wave_bg) then
-        self._render_verified = false
-        return false
-    end
     local title_ok, title_prim, title_x, title_y, title_w, title_h = self:_verify_title()
     if not title_ok then
         self._render_verified = false
@@ -2517,7 +2478,7 @@ function A:_verify_render()
     end
     a_init_colors()
     local palette = self:_banner_palette()
-    local function check_plate(prim, pg, exp_r, exp_g, exp_b, exp_a, layer)
+    local function check_plate(prim, mark, pg, exp_r, exp_g, exp_b, exp_a, layer)
         if not prim or not a_panel_alive(prim) then
             self._render_verified = false
             return false
@@ -2527,8 +2488,9 @@ function A:_verify_render()
             self._render_verified = false
             return false
         end
-        if math.abs(px - pg.bx) > tol or math.abs(py - pg.by) > tol
-            or math.abs(pw - pg.bw) > tol or math.abs(ph - pg.bh) > tol then
+        local x,y,w,h = a_plate_shape(pg, mark)
+        if not a_plate_ready(prim, mark, pg) or math.abs(px - x) > tol or math.abs(py - y) > tol
+            or math.abs(pw - w) > tol or math.abs(ph - h) > tol then
             self._render_verified = false
             return false
         end
@@ -2554,10 +2516,10 @@ function A:_verify_render()
         end
         return true
     end
-    if not check_plate(self._bg_rect, geom.title_plate, palette.r, palette.g, palette.b, 1, 0) then
+    if not check_plate(self._bg_rect, self._bg_mark, geom.title_plate, palette.r, palette.g, palette.b, 1, 0) then
         return false
     end
-    if not check_plate(self._status_bg, geom.status_plate, CELL_R, CELL_G, CELL_B, CELL_A, 0) then
+    if not check_plate(self._status_bg, self._status_bg_mark, geom.status_plate, CELL_R, CELL_G, CELL_B, CELL_A, 0) then
         return false
     end
     local tp_x, tp_y, tp_w, tp_h = a_read_shape(self._ticker_panel)
@@ -2854,10 +2816,10 @@ function A:_verify_render()
             return false
         end
     end
-    if not check_plate(self._hostages_bg, geom.counter_hostages, CELL_R, CELL_G, CELL_B, CELL_A, 1) then
+    if not check_plate(self._hostages_bg, self._hostages_bg_mark, geom.counter_hostages, CELL_R, CELL_G, CELL_B, CELL_A, 1) then
         return false
     end
-    if not check_plate(self._converted_bg, geom.counter_converted, CELL_R, CELL_G, CELL_B, CELL_A, 1) then
+    if not check_plate(self._converted_bg, self._converted_bg_mark, geom.counter_converted, CELL_R, CELL_G, CELL_B, CELL_A, 1) then
         return false
     end
     if not check_color_rgba(self._hostages_prim, COUNTER_R, COUNTER_G, COUNTER_B, 1) then
@@ -3253,6 +3215,75 @@ local function frame_leaves(box, held)
     return {bg, lt, lb, rt, rb}
 end
 
+-- A same-name, same-texture replacement is not evidence that the game
+-- built it. Keep the six constructor identities, not a visibility receipt.
+-- The box is unnamed. HUDManager:_create_assault_corner assigns the new
+-- corner only AFTER init returns, so key this by the actual receiver.
+A._vip_surfaces = A._vip_surfaces or setmetatable({}, {__mode="k"})
+
+-- GetFunction unwraps SuperBLT hooks. An earlier posthook could replace
+-- a leaf before our callback and still report the stock original. Qualify
+-- the actual entry point before installing ours, and the live box factory.
+local vip_init = type(HUDAssaultCorner) == "table" and HUDAssaultCorner.init
+local function stock_constructor(class, method, entry, file)
+    if not debug or type(debug.getinfo) ~= "function" or type(Hooks.GetFunction) ~= "function" then return false end
+    local fn = Hooks:GetFunction(class, method)
+    if type(fn) ~= "function" or entry ~= fn then return false end
+    local info = debug.getinfo(fn, "S")
+    local src = info and info.source
+    return type(src) == "string" and src:lower():gsub("\\", "/"):gsub("^[@=]", ""):gsub("%.lua$", "") == file
+end
+
+local function vip_art(box, icon, frame)
+    local bg = frame[1]
+    if bg:layer() ~= -1 or bg:w() ~= 38 or bg:h() ~= 38
+        or icon:x() ~= 0 or icon:y() ~= 0 or icon:w() ~= 38 or icon:h() ~= 38
+        or icon:layer() ~= 0 or icon:alpha() ~= 1
+        or not a_texture_matches(icon:texture_name(), "guis/textures/pd2/hud_buff_shield") then return false end
+    for i = 2, 5 do
+        local p = frame[i]
+        if p:layer() ~= 0 or not a_texture_matches(p:texture_name(), "guis/textures/pd2/hud_corner") then return false end
+    end
+    return box:x() == 162 and box:y() == 0 and box:w() == 38 and box:h() == 38
+end
+
+local function remember_vip(corner, hud)
+    if a_is_vr() or not stock_constructor(HUDAssaultCorner, "init", vip_init, "lib/managers/hud/hudassaultcorner")
+        or not stock_constructor(_G, "HUDBGBox_create", HUDBGBox_create, "lib/managers/hud/hudobjectives") then return end
+    local hp = corner._hud_panel
+    if not hp or hp ~= hud.panel or not a_panel_alive(hp) then return end
+    local buffs, box = hp:child("buffs_panel"), corner._vip_bg_box
+    if not belongs(buffs, hp) or not belongs(box, buffs) then return end
+    local icon, frame = box:child("vip_icon"), frame_leaves(box)
+    if not frame or not belongs(icon, box) or not vip_art(box, icon, frame) then return end
+    local bg = frame[1]
+    if bg.child or bg.texture_name or bg.text_rect or type(bg.set_color) ~= "function" then return end
+    A._vip_surfaces[corner] = {hp=hp, buffs=buffs, box=box, icon=icon, frame=frame}
+end
+
+local function on_corner_init(corner, hud)
+    A._vip_surfaces[corner] = nil
+    pcall(remember_vip, corner, hud)
+end
+
+-- The pulse only rewrites Color on bg. Never stop it or infer ownership
+-- from alpha. The buff bit lives on the parent, which we never acquire.
+local function vip_targets(self, corner, hp)
+    local v = self._vip_surfaces[corner]
+    if not v or v.foreign or v.hp ~= hp or corner._vip_bg_box ~= v.box or hp:child("buffs_panel") ~= v.buffs then return end
+    local buffs, box, icon = v.buffs, v.box, v.icon
+    if not belongs(buffs, hp) or buffs:visible() ~= true or buffs:alpha() ~= 1
+        or buffs:y() ~= 0 or buffs:w() ~= 200 or buffs:h() ~= 38
+        or not belongs(box, buffs) or box:visible() ~= true or box:alpha() ~= 1
+        or box:child("vip_icon") ~= icon or not belongs(icon, box)
+        or frame_leaves(box, v.frame) ~= v.frame or not vip_art(box, icon, v.frame) then return end
+    if icon:visible() ~= true then
+        local nv = kyohud.hud.native_visibility
+        if not self._native_acquired or not nv or not nv:_holds_hidden_visible("assault", self._native_generation, icon) then return end
+    end
+    return v
+end
+
 local function resolve_targets(self, held)
     local corner = self._manager._hud_assault_corner
     if not corner or corner._point_of_no_return == true or corner._casing == true then return end
@@ -3314,13 +3345,18 @@ local function resolve_targets(self, held)
         local ca = corner._assault
         if ca ~= nil and ca ~= false then return nil end
     end
+    local vip
+    if self._vip and self._vip.active then
+        vip = vip_targets(self, corner, hp)
+        if not vip then return end
+    end
     -- Reuse only the immutable list of identities, never a visibility proof.
     if held and held.corner == corner and held.hud_panel == hp and held.text_panel == tp
         and held.text_panel_absent == (tp == nil) and held.bg_leaves == bg_leaves
         and held.assault_icon == icon and held.hostage_icon == hi and held.hostage_bg == hb
         and held.hostage_bg_leaves == hostage_bg_leaves and held.num == num
         and held.wave_panel == wave_panel and held.wave_box == wave_box and held.wave_frame == wave_frame
-        and held.wave_icon == wave_icon and held.wave_num == wave_num then
+        and held.wave_icon == wave_icon and held.wave_num == wave_num and held.vip == vip then
         return held
     end
     return {
@@ -3334,7 +3370,7 @@ local function resolve_targets(self, held)
         hostage_bg = hb,
         hostage_bg_leaves = hostage_bg_leaves,
         wave_panel = wave_panel, wave_box = wave_box, wave_frame = wave_frame,
-        wave_icon = wave_icon, wave_num = wave_num,
+        wave_icon = wave_icon, wave_num = wave_num, vip = vip,
         num = num,
     }
 end
@@ -3348,8 +3384,6 @@ end
 
 local fallback_panels = {"point_of_no_return_panel", "buffs_panel"}
 local function read_child(panel, name) return panel:child(name) end
--- The blue shield is NOT leased. Reserve the stock top strip and only
--- coexist with the exact native rectangle in the same HUD coordinate space.
 local function vip_covered(self, corner, hp, buffs)
     local vip = self._vip
     if not vip or vip.corner ~= corner or vip.loc ~= managers.localization or not self._state.endless
@@ -3357,15 +3391,12 @@ local function vip_covered(self, corner, hp, buffs)
         or managers.groupai:state() ~= self._source or self._source:get_hunt_mode() ~= true then return false end
     local captain = hp:child("captain_panel")
     if captain and captain:visible() ~= false then return false end
-    if not buffs then return not vip.percent end
-    local box = corner._vip_bg_box
-    if not belongs(buffs, hp) or not belongs(box, buffs) or not belongs(self._parent_panel, hp)
-        or box:visible() ~= true or buffs:alpha() ~= 1 or box:alpha() ~= 1 then return false end
-    local icon = box:child("vip_icon")
-    return belongs(icon, box) and icon:visible() == true and icon:alpha() == 1
-        and a_texture_matches(icon:texture_name(), "guis/textures/pd2/hud_buff_shield")
-        and icon:y() == 0 and icon:h() == 38 and box:y() == 0 and box:h() == 38
-        and buffs:y() == 0 and buffs:h() == 38 and self._parent_panel:y()+self._root_panel:y() > 38
+    if not buffs then return not vip.active end
+    if not vip.active or not vip.caption then return false end
+    local root = self._parent_panel
+    return root == a_get_runtime_root() and belongs(root, hp) and root:visible() == true and root:alpha() == 1
+        and hp:visible() == true and hp:alpha() == 1 and hp:child("kyohud_root_panel") == root
+        and root:child(ASSAULT_ROOT_NAME) == self._root_panel
 end
 
 function A:_should_fallback_native()
@@ -3433,11 +3464,14 @@ end
 -- Used only during a partial rebuild. A surviving leaf may still have been
 -- changed by another HUD; never read the obsolete handles as current ones.
 local function still_target(targets, obj)
+    local vip = targets.vip
+    if vip and obj == vip.icon then return true end
     if obj == targets.text_panel or obj == targets.assault_icon or obj == targets.hostage_icon
         or obj == targets.num or obj == targets.wave_num or obj == targets.wave_icon then return true end
     for i = 1, 5 do
         if obj == targets.bg_leaves[i] or obj == targets.hostage_bg_leaves[i]
-            or (targets.wave_frame and obj == targets.wave_frame[i]) then return true end
+            or (targets.wave_frame and obj == targets.wave_frame[i])
+            or (vip and obj == vip.frame[i]) then return true end
     end
     return false
 end
@@ -3501,6 +3535,10 @@ function A:_acquire_verified_targets(targets)
         visible_objs[#visible_objs + 1] = targets.wave_icon
         visible_objs[#visible_objs + 1] = targets.wave_num
         for _, leaf in ipairs(targets.wave_frame) do visible_objs[#visible_objs + 1] = leaf end
+    end
+    if targets.vip then
+        visible_objs[#visible_objs + 1] = targets.vip.icon
+        for _, leaf in ipairs(targets.vip.frame) do visible_objs[#visible_objs + 1] = leaf end
     end
     for _, obj in ipairs(visible_objs) do
         nv._whitelist[obj] = nv._whitelist[obj] or {}
@@ -3642,7 +3680,7 @@ local function present_idle(self)
     w = math.max(w, inset + tw + 5*g.es)
     if w > g.root_w then return false end
     if layout.counter_hostages.w ~= w then layout.counter_hostages = idle_plate(w, h) end
-    if not a_apply_plate(idle, "hostages_bg", bg, idle._hostages_bg_poly, layout.counter_hostages) then return false end
+    if not a_apply_plate(bg, idle._hostages_bg_mark, layout.counter_hostages) then return false end
     sync_root_visibility(root, true)
     if not idle_shape(root,parent,g.root_x+g.root_w-w,g.root_y,w,h) or root:alpha() ~= 1
         or not idle_shape(bg,root,0,0,w,h) or not same_style(bg,COLOR_CELL_BG,1)
@@ -3795,10 +3833,10 @@ function A:mount(manager)
     end
     self._root_panel = root
     self._wave_bg, self._wave_icon, self._wave_text = nil, nil, nil
-    self._title_panel, self._title_a, self._title_b, self._title_divider = nil, nil, nil, nil
-    self._status_bg, self._status_bg_poly = nil, false
-    self._bg_poly, self._hostages_bg_poly, self._converted_bg_poly, self._wave_bg_poly = false, false, false, false
-    self._plate_cache = {}
+    self._title_panel, self._title_a, self._title_b, self._vip_line = nil, nil, nil, nil
+    self._vip_font = nil
+    self._status_bg, self._status_bg_mark = nil, false
+    self._bg_mark, self._hostages_bg_mark, self._converted_bg_mark, self._wave_bg_mark = false, false, false, false
     self._parent_panel = parent
     self._mounted = true
     self:_take_initial_snapshot()
@@ -3809,7 +3847,7 @@ function A:mount(manager)
 end
 
 function A:unmount()
-    self._vip_buff_dirty = nil
+    self._vip_buff_dirty, self._title_measure_owner = nil, nil
     self._wave, self._vip, self._wave_ready = nil, nil, nil
     self._wave_text, self._wave_bg, self._wave_icon = nil, nil, nil
     self:_quality_reset()
@@ -3859,13 +3897,13 @@ function A:unmount()
     self._hostages_icon = nil
     self._converted_icon = nil
     self._parent_panel = nil
-    self._title_panel, self._title_a, self._title_b, self._title_divider = nil, nil, nil, nil
+    self._title_panel, self._title_a, self._title_b, self._vip_line = nil, nil, nil, nil
+    self._vip_font = nil
     self._color_current, self._color_target, self._render_palette = nil, nil, nil
     self._color_fade_active = false
     self._color_fade_elapsed = 0
     self._status_font_size = nil
     self._hostages_measured_w, self._converted_measured_w = 0, 0
-    self._plate_cache = {}
     self._mounted = false
     self._layout_cache = nil
     self._render_verified = false
@@ -3980,27 +4018,14 @@ function A:update(manager, t, dt)
         self:_refresh_counters()
     end
     local moved, caption
-    if do_refresh or self._data_dirty or self._vip_buff_dirty then
+    -- A load may restore the law team without another HUD publication.
+    if do_refresh or self._data_dirty or self._vip_buff_dirty or self._vip then
         self._vip_buff_dirty = nil
         moved, caption = self:_refresh_variants()
     end
     if do_refresh then
         self:_update_layout()
         self:_ensure_primitives(true)
-    elseif moved then
-        -- Only the vertical clearance changes. Keep both text lanes and
-        -- the measured counters; don't publish the pre-event title first.
-        local g = self._layout_cache
-        if g then
-            local y = self._vip and math.max(REF_TOP*g.es, 38 + REF_GAP*g.es) or REF_TOP*g.es
-            local ok, height = a_read_method(self._parent_panel, "h")
-            if ok and a_is_finite(height) and y+g.root_h <= height then
-                g.root_y = y
-                fit_cell(self._root_panel, g.root_x, y, g.root_w, g.root_h)
-            else
-                self._layout_cache = nil
-            end
-        end
     end
     self:_update_banner_alternation(dt)
     local color_changed = self:_update_color_fade(dt)
@@ -4013,7 +4038,8 @@ function A:update(manager, t, dt)
         self._data_dirty = false
     else
         if color_changed then self:_sync_palette_surface() end
-        if caption then self:_sync_vip_caption() end
+        if moved then self:_sync_title()
+        elseif caption then self:_sync_vip_caption() end
     end
     local sync_ok = self:_sync_native_visibility(t)
     if not sync_ok then
@@ -4104,8 +4130,8 @@ local function banner_translation(key) return managers.localization:text(key) en
 
 function A:_banner_text(key)
     local ok, text = pcall(banner_translation, key)
-    if ok and type(text)=="string" and text~="" and text~=key
-        and not string.find(text,"LOC:",1,true) then return text end
+    if ok and type(text)=="string" and text:find("%S") and text~=key and text~=key:upper()
+        and not text:find("LOC:",1,true) and not text:find("ERROR:",1,true) then return text end
     return STATUS_FALLBACKS[key] or key
 end
 
@@ -4164,7 +4190,7 @@ function A:_resolve_banner_difficulty()
 end
 
 function A:_resolve_title_text()
-    if self._vip then return self._vip.text end
+    if self._vip then return self._vip.instruction end
     local key = "ky_hud_assault_title"
     if self:_is_lull() or self._after_assault_active then
         if self._wave then return self._wave.survived end
@@ -4186,24 +4212,61 @@ function A:_sync_banner_regions()
     return true
 end
 
--- A percentage notification does not change the state lane, counters or
--- palette. Fit one run if possible, otherwise use normal repeated tiling.
--- Both paths still go through full readback before keeping the native lease.
+-- Protection has its own fixed line. Its changing digits must never become
+-- part of the scrolling cycle or restart the instruction between two ticks.
+local function title_lane(self, g)
+    if self._vip then
+        -- Keep the same measured cycle when only the protection line toggles.
+        local height = self._vip.active and g.title.h * .54 or g.title.h
+        return height, math.max(9, math.floor(17*g.es))
+    end
+    return g.title.h, g.ticker_font
+end
+
 function A:_sync_vip_caption()
     self:_quality_mark_full()
-    local g, p, q = self._layout_cache, self._title_a, self._title_b
-    if not g or not a_panel_alive(p) or not a_panel_alive(q) then return end
-    local base = self._vip.text
-    local text = base .. " /// "
-    a_safe_call(p, "set_text", text)
-    local ok, _, _, w = a_read_text_rect(p)
-    if not ok or not a_is_finite(w) or w < g.title.w then return self:_sync_title() end
-    a_safe_call(q, "set_text", text)
-    self._title_run_base, self._title_run_text = base, text
-    self._title_w, self._title_cycle = w, w
-    self._title_x = -((-(self._title_x or 0)) % w)
-    fit_cell(p, self._title_x, 0, w, g.title.h)
-    fit_cell(q, self._title_x+w, 0, w, g.title.h)
+    local g, parent, p = self._layout_cache, self._title_panel, self._vip_line
+    local value = self._vip and self._vip.caption
+    self._vip_font = nil
+    if not g or not a_panel_alive(parent) then return end
+    if not value then
+        if a_panel_alive(p) then
+            local ok, shown = a_read_method(p, "visible")
+            if not ok or shown then a_safe_call(p, "set_visible", false) end
+        end
+        return
+    end
+    local y = title_lane(self, g)
+    local w, h = g.title.w, g.title.h - y
+    local ink = self:_banner_palette().ink
+    local size = math.max(8, math.floor(15*g.es))
+    local state, child = a_safe_call(parent, "child", "kyohud_vip_protection")
+    if state ~= a_call_ok or (child and child ~= p) then return end
+    if not a_panel_alive(p) then
+        if child then return end
+        local status, created = a_safe_call(parent, "text", {
+            name="kyohud_vip_protection", text=value, font=self:_get_font(), font_size=size,
+            x=0, y=y, w=w, h=h, color=ink, layer=1, align="center", vertical="center",
+            wrap=false, word_wrap=false,
+        })
+        if status ~= a_call_ok or not created then return end
+        self._vip_line, p = created, created
+    elseif child ~= p then return end
+    local has_parent, owner = a_read_method(p, "parent")
+    if not has_parent or owner ~= parent then return end
+    local ok, text = a_read_method(p, "text")
+    if not ok or text ~= value then a_safe_call(p, "set_text", value) end
+    restore_style(p, ink, 1)
+    fit_cell(p, 0, y, w, h)
+    local _, current = a_read_method(p, "font_size")
+    local minimum = math.max(8, math.floor(12*g.es))
+    while size >= minimum do
+        if current ~= size then a_safe_call(p, "set_font_size", size) end
+        local read, _, _, mw, mh = a_read_text_rect(p)
+        if not read or not a_is_finite(mw) or not a_is_finite(mh) or mw <= 0 or mh <= 0 then return end
+        if mw <= w and mh <= h then self._vip_font = size; return end
+        current, size = size, size - 1
+    end
 end
 
 function A:_sync_title()
@@ -4220,54 +4283,64 @@ function A:_sync_title()
         if status~=a_call_ok or not panel then return end
         self._title_panel = panel
         self._title_a, self._title_b, self._title_x = nil, nil, 0
+        self._vip_line, self._vip_font = nil, nil
     end
-    a_safe_call(self._title_panel,"set_shape",t.x,t.y,t.w,t.h)
+    fit_cell(self._title_panel, t.x, t.y, t.w, t.h)
     a_safe_call(self._title_panel,"set_visible",true)
     a_safe_call(self._title_panel,"set_alpha",1)
     a_safe_call(self._title_panel,"set_layer",1)
     local base = self:_resolve_title_text()
+    local height, size = title_lane(self, g)
+    if self._vip or self._vip_line then self:_sync_vip_caption() end
     local text = base .. " /// "
     for _,field in ipairs({"_title_a","_title_b"}) do
         local p = self[field]
         if not p or not a_panel_alive(p) then
             local status,created = a_safe_call(self._title_panel,"text",{
-                name=field,text=text,font=self:_get_font(),font_size=g.ticker_font,
-                x=0,y=0,w=t.w,h=t.h,color=ink,layer=1,
+                name=field,text=text,font=self:_get_font(),font_size=size,
+                x=0,y=0,w=t.w,h=height,color=ink,layer=1,
                 align="left",vertical="center",wrap=false,word_wrap=false,
             })
             if status~=a_call_ok or not created then return end
             self[field],p = created,created
         end
-        a_safe_call(p,"set_text",text)
-        a_safe_call(p,"set_font_size",g.ticker_font)
-        a_safe_call(p,"set_color",ink)
-        a_safe_call(p,"set_alpha",1)
-        a_safe_call(p,"set_visible",true)
-        a_safe_call(p,"set_layer",1)
+        restore_style(p, ink, 1)
+        local _, current = a_read_method(p, "font_size")
+        if current ~= size then a_safe_call(p, "set_font_size", size) end
     end
-    local ok,x,y,w,h = pcall(function() return self._title_a:text_rect() end)
-    if not ok or not a_is_finite(w) or w<=0 then return end
-    -- Fill each retained run before tiling it, even when the title is short.
-    local count = math.max(1,math.ceil(t.w/w))
-    if count > 32 then return end
-    while count <= 32 do
-        local run = string.rep(text,count)
-        a_safe_call(self._title_a,"set_text",run)
-        a_safe_call(self._title_b,"set_text",run)
-        ok,x,y,w,h = pcall(function() return self._title_a:text_rect() end)
-        if not ok or not a_is_finite(w) or w<=0 then return end
-        if w >= t.w then
-            self._title_run_base, self._title_run_text = base, run
-            break
+    local run, w
+    if self._title_run_base == base and self._title_size == size and self._title_budget == t.w
+        and self._title_measure_owner == self._title_a and not self._render_failed then
+        run, w = self._title_run_text, self._title_w
+    end
+    if not run then
+        -- Measure one cycle first, then tile without a blank at either edge.
+        a_safe_call(self._title_a, "set_text", text)
+        local ok, _, _, width = a_read_text_rect(self._title_a)
+        if not ok or not a_is_finite(width) or width <= 0 then return end
+        for count = math.max(1, math.ceil(t.w/width)), 32 do
+            run = string.rep(text, count)
+            if count > 1 then
+                a_safe_call(self._title_a, "set_text", run)
+                local measured, _, _, next_w = a_read_text_rect(self._title_a)
+                if not measured or not a_is_finite(next_w) then return end
+                width = next_w
+            end
+            if width >= t.w then w = width; break end
         end
-        count = count + 1
+        if not w then return end
+        self._title_run_base, self._title_run_text = base, run
+        self._title_size, self._title_budget = size, t.w
+        self._title_measure_owner = self._title_a
+        self._title_w, self._title_cycle = w, w
     end
-    if count > 32 then return end
-    self._title_w = w
-    self._title_cycle = w
-    self._title_x = -((-(self._title_x or 0)) % self._title_cycle)
-    a_safe_call(self._title_a,"set_shape",self._title_x,0,w,t.h)
-    a_safe_call(self._title_b,"set_shape",self._title_x+self._title_cycle,0,w,t.h)
+    self._title_x = -((-(self._title_x or 0)) % w)
+    for i=1,2 do
+        local p = i == 1 and self._title_a or self._title_b
+        local _, actual = a_read_method(p, "text")
+        if actual ~= run then a_safe_call(p, "set_text", run) end
+        fit_cell(p, self._title_x+(i-1)*w, 0, w, height)
+    end
 end
 
 function A:_update_title(dt)
@@ -4309,8 +4382,10 @@ local function verify_wave(self, g)
     local pg = a_plate_geometry(x, y, w, h, false, true)
     if not pg then return false end
     local root = self._root_panel
-    return x>=0 and pg.bx+pg.bw<=g.root_w+.5 and text:text()==self._wave.text and text:font_size()==g.counter_font
-        and title_shape(bg,root,pg.bx,pg.by,pg.bw,pg.bh,1) and wave_ink(bg,COLOR_CELL_BG)
+    local bx,by,bw,bh = a_plate_shape(pg, self._wave_bg_mark)
+    return x>=0 and bx+bw<=g.root_w+.5 and text:text()==self._wave.text and text:font_size()==g.counter_font
+        and a_plate_ready(bg, self._wave_bg_mark, pg)
+        and title_shape(bg,root,bx,by,bw,bh,1) and wave_ink(bg,COLOR_CELL_BG)
         and title_shape(text,root,x+(g.cell_pad or REF_CELL_PAD)+(g.icon_size or REF_ICON_SIZE)+(g.icon_gap or REF_ICON_GAP),y,tw,h,2) and wave_ink(text,COLOR_COUNTER_INK)
         and title_shape(icon,root,x+(g.cell_pad or REF_CELL_PAD),y+math.floor((h-size)/2),size,size,2)
         and wave_ink(icon,COLOR_TICKER_INK_ENDLESS) and a_texture_matches(icon:texture_name(),TEX_WAVE)
@@ -4335,12 +4410,24 @@ local function verify_title(self, g)
         or self._title_w < t.w or math.abs(self._title_cycle-self._title_w)>.5 then return false end
     local text = self._title_run_text
     local ink = self:_banner_palette().ink
+    local height, size = title_lane(self, g)
+    local line, value = self._vip_line, self._vip and self._vip.caption
+    if value then
+        local h = t.h - height
+        if not self._vip_font or not title_shape(line,self._title_panel,0,height,t.w,h,1)
+            or self._title_panel:child("kyohud_vip_protection") ~= line
+            or line:text() ~= value or line:font_size() ~= self._vip_font
+            or not wave_ink(line,ink) or not (math.abs(line:alpha()-1)<=.02) then return false end
+        local _, _, mw, mh = line:text_rect()
+        if not a_is_finite(mw) or not a_is_finite(mh) or mw<=0 or mh<=0
+            or mw>t.w+.5 or mh>h+.5 then return false end
+    elseif line and a_panel_alive(line) and line:visible() ~= false then return false end
     for i=1,2 do
         local p = i==1 and self._title_a or self._title_b
-        if not title_shape(p,self._title_panel,self._title_x+(i-1)*self._title_cycle,0,self._title_w,t.h,1)
-            or p:text()~=text or p:font_size()~=g.ticker_font then return false end
+        if not title_shape(p,self._title_panel,self._title_x+(i-1)*self._title_cycle,0,self._title_w,height,1)
+            or p:text()~=text or p:font_size()~=size then return false end
         local x,y,w,h = p:text_rect()
-        if not a_is_finite(w) or not a_is_finite(h) or math.abs(w-self._title_w)>1.5 or h>t.h+.5 then return false end
+        if not a_is_finite(w) or not a_is_finite(h) or h<=0 or math.abs(w-self._title_w)>1.5 or h>height+.5 then return false end
         local r,green,b,alpha = a_read_color(p)
         if not r or math.abs(r-ink.r)>.01 or math.abs(green-ink.g)>.01
             or math.abs(b-ink.b)>.01 or math.abs(alpha-1)>.02 then return false end
@@ -4354,6 +4441,38 @@ function A:_verify_title()
     local ok,verified,ticker_prim,ticker_x,ticker_y,ticker_w,ticker_h = pcall(verify_title, self, g)
     if not ok or verified ~= true then return false end
     return true, ticker_prim, ticker_x, ticker_y, ticker_w, ticker_h
+end
+
+-- Mode and protection have separate network relays. Either can arrive last,
+-- or both can finish between HUD frames. Never advance presentation clocks
+-- or replay an original from a PostHook.
+function A:_sync_vip_event(manager)
+    if manager ~= self._manager or not self._mounted then return end
+    self._vip_buff_dirty = true
+    if kyohud.settings.enable_hud_foundation ~= true or kyohud.settings.enable_assault ~= true
+        or a_is_vr() or not self._layout_cache or not a_panel_alive(self._root_panel)
+        or self._parent_panel ~= a_get_runtime_root() or not self._parent_panel then
+        self:_handle_render_failure()
+        return
+    end
+    local valid, state = a_read_method(managers.groupai, "state")
+    if not valid or not state or state ~= self._source or manager ~= managers.hud then
+        self:_handle_render_failure()
+        return
+    end
+    local moved, changed = self:_refresh_variants()
+    self._vip_buff_dirty = nil
+    if self._data_dirty then
+        self:_update_presenting()
+        self:_update_color_fade(0)
+        self:_sync_primitives()
+        self._data_dirty = false
+    elseif moved then
+        self:_sync_title()
+    elseif changed then
+        self:_sync_vip_caption()
+    end
+    self:_sync_native_visibility(self._last_verify_time)
 end
 
 if RequiredScript == REQUIRED_CONTEXT then
@@ -4436,25 +4555,28 @@ if RequiredScript == REQUIRED_CONTEXT then
     end
 
     local function cb_sync_mode(self, mode)
+        if A._mounted and self ~= A._manager then return end
+        local vip_edge = mode == "phalanx" or A._native_mode == "phalanx" or A._vip ~= nil
         A._native_mode = mode
-        local ok_state, state = pcall(function()
-            return managers.groupai:state()
-        end)
-        if not ok_state or not state then return end
-        local ok_hunt, hunt = pcall(function()
-            return state:get_hunt_mode()
-        end)
-        if ok_hunt then
+        local ok, state = a_read_method(managers.groupai, "state")
+        local sampled, hunt = a_read_method(ok and state, "get_hunt_mode")
+        if sampled then
             S.endless = hunt == true
             A._event_manager = self
             A._event_endless = hunt == true
             A._event_has_endless = true
             A._data_dirty = true
         end
+        if vip_edge then A:_sync_vip_event(self) end
     end
 
     local function cb_vip_buff(self, name)
-        if name == "vip" and self == A._manager and A._mounted then A._vip_buff_dirty = true end
+        -- The stock writer ignores the name and shows the same box. A
+        -- foreign use must not inherit a previous VIP's proof, even on load.
+        local ok, corner = pcall(a_field, self, "_hud_assault_corner")
+        local surface = ok and A._vip_surfaces[corner]
+        if surface then surface.foreign = name ~= "vip" end
+        A:_sync_vip_event(self)
     end
 
     local function cb_set_control(self, data)
@@ -4483,6 +4605,7 @@ if RequiredScript == REQUIRED_CONTEXT then
         A._data_dirty = true
     end
 
+    safe_hook(HUDAssaultCorner, "init", "KyohHUD_Assault_VIPSurface", on_corner_init)
     safe_hook(HUDManager, "sync_start_assault", "KyohHUD_Assault_SyncStart", cb_sync_start)
     safe_hook(HUDManager, "sync_end_assault", "KyohHUD_Assault_SyncEnd", cb_sync_end)
     safe_hook(HUDManager, "sync_assault_number", "KyohHUD_Assault_SyncNumber", cb_sync_number)

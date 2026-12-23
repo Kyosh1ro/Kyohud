@@ -547,13 +547,14 @@ class PeerDropTests(unittest.TestCase):
             assert(provider:get_team_source_count("crew_chief") == 2)
 
             local peer3 = {id = function() return 3 end}
-            Hooks.pre_callbacks.peer_dropped_out(manager, peer3)
+            assert(Hooks.pre_callbacks.peer_dropped_out == nil)
+            Hooks.callbacks.peer_dropped_out(manager, peer3)
 
             assert(provider:get_team_source_count("crew_chief") == 1)
             assert(provider:get_buffs().crew_chief ~= nil)
 
             local peer7 = {id = function() return 7 end}
-            Hooks.pre_callbacks.peer_dropped_out(manager, peer7)
+            Hooks.callbacks.peer_dropped_out(manager, peer7)
 
             assert(provider:get_team_source_count("crew_chief") == 0)
             assert(provider:get_buffs().crew_chief == nil)

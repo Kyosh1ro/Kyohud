@@ -4,10 +4,9 @@ R7 V3 reference at 1920x1080 scale=1 (e=1):
   Casing (recon / civilian): full-width dark plate 383x40 (#101114 @ 0.93),
     no lateral icon cell, cyan scrolling ticker (#9EDBEB) with "   ///   "
     separator, speed 43 e/s.
-  PNR: title + timer only, no inside/outside label and no icon cell.
-    Left coloured plate 383*215/357 wide in #FF756A with dark title
-    (#131416), 20e centered, fitted to the inner width; right dark plate
-    (#101114 @ 0.93) with timer in #FF756A, 24e centered.
+  PNR (R12): white action title + white time, no third label or icon.
+    Dark red plate with a narrow animated accent, 20e centered title;
+    right dark plate (#101114 @ 0.93) with a 28e timer.
 """
 import unittest
 
@@ -78,7 +77,7 @@ LUA_SHARED_HELPERS = r'''
             title = {x=10*es, y=0, w=left_w-22*es, h=h},
             timer = {x=right_x+9*es, y=0, w=right_w-16*es, h=h},
             title_font = font_size,
-            timer_font = math.max(12, math.floor(24*es)),
+            timer_font = math.max(12, math.floor(28*es)),
         }
     end
 
@@ -86,15 +85,11 @@ LUA_SHARED_HELPERS = r'''
     local DARK_G = 0x11 / 255
     local DARK_B = 0x14 / 255
     local DARK_A = 0xED / 255
-    local PNR_R = 1
-    local PNR_G = 0x75 / 255
-    local PNR_B = 0x6A / 255
+    local PNR_R, PNR_G, PNR_B = 0x86/255, 0x1C/255, 0x28/255
     local CASING_R = 0x9E / 255
     local CASING_G = 0xDB / 255
     local CASING_B = 0xEB / 255
-    local INK_R = 0x13 / 255
-    local INK_G = 0x14 / 255
-    local INK_B = 0x16 / 255
+    local INK_R, INK_G, INK_B = 1, 1, 1
 '''
 
 
@@ -233,8 +228,8 @@ class PnrR7PresentationTests(unittest.TestCase):
             assert_rect("pnr_timer", pnr_timer,
                 pnr.timer.x, pnr.timer.y, pnr.timer.w, pnr.timer.h)
             assert(math.abs(pnr_timer:font_size() - pnr.timer_font) < TOL,
-                "timer font must be 24e, got " .. tostring(pnr_timer:font_size()))
-            assert_color("pnr_timer", pnr_timer, PNR_R, PNR_G, PNR_B, 1)
+                "timer font must be 28e, got " .. tostring(pnr_timer:font_size()))
+            assert_color("pnr_timer", pnr_timer, 1, 1, 1, 1)
 
             assert_rect("pnr_title", pnr_title,
                 pnr.title.x, pnr.title.y, pnr.title.w, pnr.title.h)
@@ -294,7 +289,7 @@ class PnrR7PresentationTests(unittest.TestCase):
             local state = managers.groupai:state()
             local original = managers.localization.text
             function managers.localization:text(key, macros)
-                if key == "ky_hud_pnr_title" then
+                if key == "ky_hud_pnr_outside" then
                     return "POINT DE NON-RETOUR : EVACUEZ IMMEDIATEMENT LA ZONE DANGEREUSE"
                 end
                 return original(self, key, macros)

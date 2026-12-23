@@ -21,7 +21,8 @@ local PNR_TIME_BG_NAME = "pnr_time_bg"
 
 local MIN_FONT_SIZE = 12
 local POLL_INTERVAL = 0.5
-local REF_PNR_TIMER_FONT = 24
+local REF_PNR_TIMER_FONT = 28
+local PNR_ACCENT_NAME = "pnr_accent"
 local PNR_PLATE_RATIO = 215 / 357
 local PNR_GAP_RATIO = 5 / 357
 local PNR_TITLE_PAD_LEFT = 10
@@ -247,15 +248,36 @@ local DARK_R = 0x10 / 255
 local DARK_G = 0x11 / 255
 local DARK_B = 0x14 / 255
 local DARK_A = 0xED / 255
-local PNR_R = 1
-local PNR_G = 0x75 / 255
-local PNR_B = 0x6A / 255
+local PNR_R, PNR_G, PNR_B = 0x86 / 255, 0x1C / 255, 0x28 / 255
+local ACCENT_R, ACCENT_G, ACCENT_B = 1, 0x75 / 255, 0x6A / 255
 local CASING_R = 0x9E / 255
 local CASING_G = 0xDB / 255
 local CASING_B = 0xEB / 255
-local INK_R = 0x13 / 255
-local INK_G = 0x14 / 255
-local INK_B = 0x16 / 255
+local INK_R, INK_G, INK_B = 1, 1, 1
+
+-- Only the narrow owned strip breathes. The timer never consumes animation dt.
+local function pnr_period(state)
+    local t = state.timer
+    if not state.active or state.inside ~= false or not is_finite_nonneg(t) or t == 0 or t > 30 then return end
+    return t <= 10 and 1 or 1.5
+end
+
+local function pnr_accent(self, dt)
+    local period = pnr_period(self._state)
+    if not period then
+        self._pnr_phase = 0
+        return self._state.inside == false and is_finite_nonneg(self._state.timer) and self._state.timer > 0 and .7 or .35
+    end
+    local phase = self._pnr_phase or 0
+    if al_is_finite(dt) and dt > 0 then
+        phase = (phase + dt / period) % 1
+        self._pnr_phase = phase
+    end
+    -- Smoothstep rather than sin: Diesel and standalone Lua use different units.
+    local x = 1 - math.abs(2 * phase - 1)
+    local amplitude = period == 1 and .65 or .35
+    return 1 - amplitude + amplitude * x * x * (3 - 2 * x)
+end
 
 local function al_get_runtime_root()
     local rt = kyohud.hud.runtime
@@ -301,10 +323,12 @@ local function read_state_fields(state)
     if ok_in and type(raw_in) == "boolean" then
         s_inside = raw_in
     end
-    return s_timer, s_id, s_tweak, s_inside
+    return s_timer, s_id, s_tweak, s_inside, ok_gt and gt_timer or nil
 end
 
 function AL:_clear_event_provenance()
+    self._event_id, self._event_terminal = nil, nil
+    self._pnr_phase = 0
     self._event_manager = nil
     self._event_corner = nil
     self._event_source = nil
@@ -424,6 +448,7 @@ function AL:snapshot(manager)
     self._state.tweak_id = s_tweak
     self._state.inside = s_inside
 
+    if self._event_id ~= nil and s_id ~= self._event_id then self:_clear_event_provenance() end
     local event_valid = (self._event_manager ~= nil)
         and (mgr == nil or self._event_manager == mgr)
         and (self._event_corner == nil or corner == nil or self._event_corner == corner)
@@ -467,46 +492,41 @@ function AL:snapshot(manager)
     end
 end
 
-function AL:_is_standard_tweak(tweak_id, corner)
-    local normalized_tweak = tweak_id
-    if normalized_tweak == nil then
-        normalized_tweak = "noreturn"
-    end
-    if normalized_tweak ~= "noreturn" then return false end
-    local ok_td, td = pcall(function() return tweak_data end)
-    if ok_td and type(td) == "table" then
-        local ok_ptd, pnr_td = pcall(function() return td.point_of_no_returns end)
-        if not ok_ptd then return false end
-        if type(pnr_td) == "table" then
-            local ok_entry, entry = pcall(function() return pnr_td[normalized_tweak] end)
-            if not ok_entry or type(entry) ~= "table" then return false end
-            if entry.scale_box == true then return false end
-            local tr = entry.texture_rect
-            if tr ~= nil and (tr[1] ~= 0 or tr[2] ~= 0 or tr[3] ~= 32 or tr[4] ~= 32) then
-                return false
-            end
-        end
-    end
-    if corner then
-        local ok_nd, nd = pcall(function() return corner._noreturn_data end)
-        if not ok_nd then return false end
-        if type(nd) == "table" then
-            if nd.scale_box == true then return false end
-            local itr = nd.icon_texture_rect
-            if itr ~= nil and (itr[1] ~= 0 or itr[2] ~= 0 or itr[3] ~= 32 or itr[4] ~= 32) then
-                return false
-            end
-        end
-    end
-    return true
+local function standard_image(texture, crop)
+    return texture == "guis/textures/pd2/hud_icon_noreturnbox" and type(crop) == "table"
+        and crop[1] == 0 and crop[2] == 0 and crop[3] == 32 and crop[4] == 32
+end
+
+-- All five scenario-specific variants use the same icon but different
+-- instructions and scale_box. Leave those, and any unrecognized variant, intact.
+local function pnr_source(self, corner)
+    local data, source = self._state, self._source
+    if not source or not corner or corner ~= self._source_corner or managers.hud ~= self._manager
+        or source ~= managers.groupai:state() or data.id == nil then return false end
+    local t, id = source:get_point_of_no_return_timer()
+    if id ~= data.id or (data.tweak_id ~= nil and data.tweak_id ~= "noreturn") then return false end
+    local tweak = source._point_of_no_return_tweak_id
+    if tweak ~= nil and tweak ~= "noreturn" then return false end
+    -- Both native producers write the GroupAI fields before feeding the HUD.
+    -- A changed or missing source cannot carry a previous action across a poll.
+    if source._is_inside_point_of_no_return ~= data.inside then return false end
+    -- GroupAI may overshoot below zero, then explicitly publishes 0 to the HUD.
+    if t ~= data.timer and not (al_is_finite(t) and t < 0 and data.timer == 0
+        and self._event_has_timer and self._event_timer == 0 and self._event_source == source
+        and self._event_corner == corner and self._event_id == id and self._event_terminal == t) then return false end
+    local td, native = tweak_data.point_of_no_returns.noreturn, corner._noreturn_data
+    return type(td) == "table" and type(native) == "table"
+        and (td.scale_box == nil or td.scale_box == false) and native.scale_box == false
+        and td.text_id == "hud_assault_point_no_return_in" and native.text_id == td.text_id
+        and standard_image(td.texture, td.texture_rect)
+        and standard_image(native.icon_texture, native.icon_texture_rect)
 end
 
 function AL:_is_pnr_covered(corner)
-    if self._state.active ~= true then return false end
-    if not self:_is_standard_tweak(self._state.tweak_id, corner) then return false end
-    if self._state.inside ~= true and self._state.inside ~= false then return false end
-    if not is_finite_nonneg(self._state.timer) then return false end
-    return true
+    local state = self._state
+    if not state.active or type(state.inside) ~= "boolean" or not is_finite_nonneg(state.timer) then return false end
+    local ok, valid = pcall(pnr_source, self, corner)
+    return ok and valid == true
 end
 
 function AL:blocks_assault(manager)
@@ -600,29 +620,46 @@ function AL:_compute_layout(parent_w, parent_h)
         timer_font = timer_font,
         ticker_h = ticker_h,
         bg = { x = 0, y = 0, w = left_w, h = ticker_h },
+        accent = { x = 0, y = 0, w = math.max(1, 5 * es), h = ticker_h },
         time_bg = { x = right_x, y = 0, w = right_w, h = ticker_h },
         title = { x = PNR_TITLE_PAD_LEFT * es, y = 0, w = title_w, h = ticker_h },
         timer = { x = right_x + PNR_TIMER_PAD_LEFT * es, y = 0, w = timer_w, h = ticker_h },
     }
 end
 
-local function resolve_loc_text(key, fallback)
-    local ok_loc, loc = pcall(function() return managers.localization end)
-    if ok_loc and loc then
-        local ok_t, t = pcall(function() return loc:text(key) end)
-        if ok_t and type(t) == "string" and t ~= "" and not t:find("^LOC:") and not t:find("^ERROR:") then
-            return t
-        end
+local function pnr_title(state)
+    if is_finite_nonneg(state.timer) and state.timer > 0 then
+        if state.inside == true then return "ky_hud_pnr_inside", "STAY IN THE ZONE" end
+        if state.inside == false then return "ky_hud_pnr_outside", "ESCAPE NOW!" end
+    end
+    return "ky_hud_pnr_title", "POINT OF NO RETURN"
+end
+
+function AL:_resolve_title_text()
+    local key, fallback = pnr_title(self._state)
+    local status, text = al_safe_call(managers.localization, "text", key)
+    if status == CALL_OK and type(text) == "string" and text:find("%S") and text ~= key
+        and text ~= key:upper() and not text:find("LOC:",1,true) and not text:find("ERROR:",1,true) then
+        return text
     end
     return fallback
 end
 
-function AL:_resolve_title_text()
-    return resolve_loc_text("ky_hud_pnr_title", "POINT OF NO RETURN")
+function AL:_resolve_timer_text()
+    return format_pnr_timer(self._state.timer) or ""
 end
 
-function AL:_resolve_timer_text()
-    return format_pnr_timer(self._state.timer) or "00:00"
+function AL:_ensure_pnr_accent()
+    local root, layout = self._root_panel, self._layout_cache
+    if not layout or not al_panel_alive(root) or al_panel_alive(self._pnr_accent) then return end
+    local status, other = al_safe_call(root, "child", PNR_ACCENT_NAME)
+    if status ~= CALL_OK or other then return end
+    local a = layout.accent
+    local made, strip = al_safe_call(root, "rect", {
+        name = PNR_ACCENT_NAME, x = a.x, y = a.y, w = a.w, h = a.h,
+        color = Color(1, ACCENT_R, ACCENT_G, ACCENT_B), layer = 1, visible = true,
+    })
+    if made == CALL_OK then self._pnr_accent = strip end
 end
 
 function AL:_ensure_pnr_bg()
@@ -703,7 +740,7 @@ function AL:_ensure_timer_prim()
         text = text,
         font = font,
         font_size = layout.timer_font,
-        color = Color(1, PNR_R, PNR_G, PNR_B),
+        color = Color(1, INK_R, INK_G, INK_B),
         x = layout.timer.x, y = layout.timer.y,
         w = layout.timer.w, h = layout.timer.h,
         align = "center", vertical = "center",
@@ -720,77 +757,66 @@ end
 function AL:_ensure_primitives()
     self:_ensure_pnr_bg()
     self:_ensure_pnr_time_bg()
+    self:_ensure_pnr_accent()
     self:_ensure_timer_prim()
     self:_ensure_title_prim()
 end
 
-local function sync_text_prim(prim, new_text, cached_text)
-    if not prim or not al_panel_alive(prim) then return cached_text, false end
-    local changed = false
-    if new_text ~= cached_text then
-        al_safe_call(prim, "set_text", new_text)
-        local ok_r, r = pcall(function() return prim:text() end)
-        if ok_r and r == new_text then
-            cached_text = new_text
-            changed = true
-        end
-    else
-        local ok_a, actual = pcall(function() return prim:text() end)
-        if ok_a and type(actual) == "string" and actual ~= new_text then
-            al_safe_call(prim, "set_text", new_text)
-            changed = true
-        end
+local function pnr_text(p, value)
+    if not al_panel_alive(p) then return false end
+    local status, actual = al_safe_call(p, "text")
+    if status ~= CALL_OK then return false end
+    if actual ~= value then al_safe_call(p, "set_text", value) end
+    return true
+end
+
+local function fit_pnr_title(self, g)
+    local p, budget, source = self._title_prim, g.title.w, self:_resolve_title_text()
+    if self._pnr_title_owner == p and self._pnr_title_source == source and self._pnr_title_budget == budget
+        and self._pnr_title_font == g.font_size and self._cached_title_text and not self._render_failed then
+        return pnr_text(p, self._cached_title_text)
     end
-    local ok_v, v = pcall(function() return prim:visible() end)
-    if ok_v and v ~= true then
-        al_safe_call(prim, "set_visible", true)
+    local fitted, display = source, source
+    if not pnr_text(p, display) then return false end
+    local width = al_text_width(p)
+    while width and width > budget and #fitted > 0 do
+        -- Only exceptionally long translations need an ellipsis. Never trim time.
+        local cut = #fitted
+        while cut > 1 and fitted:byte(cut) >= 128 and fitted:byte(cut) < 192 do cut = cut - 1 end
+        fitted = fitted:sub(1, cut-1)
+        display = fitted .. "..."
+        al_safe_call(p, "set_text", display)
+        width = al_text_width(p)
     end
-    return cached_text, changed
+    if not width or width > budget or fitted == "" then return false end
+    self._cached_title_text = display
+    self._pnr_title_owner, self._pnr_title_source = p, source
+    self._pnr_title_budget, self._pnr_title_font = budget, g.font_size
+    return true
 end
 
 function AL:_sync_primitives()
     local g = self._layout_cache
-    if not g then return end
-    al_font_size(self._timer_prim, g.timer_font)
-    al_font_size(self._title_prim, g.font_size)
-    self._cached_timer_text = sync_text_prim(self._timer_prim, self:_resolve_timer_text(), self._cached_timer_text)
-    local budget = g.title and g.title.w or 0
-    if budget <= 0 then return end
-    local source = self:_resolve_title_text()
-    local _, actual_title = al_safe_call(self._title_prim,"text")
-    local actual_width = al_text_width(self._title_prim)
-    if self._pnr_title_source~=source or self._pnr_title_budget~=budget
-        or self._pnr_title_font~=g.font_size or not self._cached_title_text
-        or actual_title~=self._cached_title_text or not actual_width or actual_width>budget then
-        local fitted, display = source, source
-        al_safe_call(self._title_prim, "set_text", display)
-        local width = al_text_width(self._title_prim)
-        while width and width>budget and #fitted>0 do
-            -- Remove a complete UTF-8 codepoint, including continuation bytes.
-            local cut = #fitted
-            while cut>1 and fitted:byte(cut)>=128 and fitted:byte(cut)<192 do cut=cut-1 end
-            fitted = fitted:sub(1, cut-1)
-            display = fitted .. "..."
-            al_safe_call(self._title_prim, "set_text", display)
-            width = al_text_width(self._title_prim)
-        end
-        if not width or width>budget or fitted=="" then return end
-        self._cached_title_text = display
-        self._pnr_title_source, self._pnr_title_budget, self._pnr_title_font = source, budget, g.font_size
-    end
-    sync_text_prim(self._title_prim, self._cached_title_text, self._cached_title_text)
-    self._pnr_time_bg_region = {x=g.time_bg.x, y=g.time_bg.y, w=g.time_bg.w, h=g.time_bg.h}
-    self._pnr_timer_region = {x=g.timer.x, y=g.timer.y, w=g.timer.w, h=g.timer.h}
-    self._pnr_title_region = {x=g.title.x, y=g.title.y, w=g.title.w, h=g.title.h}
-    local t, title, bg, time_bg = self._pnr_timer_region, self._pnr_title_region, g.bg, self._pnr_time_bg_region
+    self._pnr_seconds, self._pnr_action = nil, nil
+    if not g or not al_panel_alive(self._root_panel) then return end
+    local t, title, bg, time_bg, a = g.timer, g.title, g.bg, g.time_bg, g.accent
     al_shape(self._pnr_bg, bg.x, bg.y, bg.w, bg.h)
     al_shape(self._pnr_time_bg, time_bg.x, time_bg.y, time_bg.w, time_bg.h)
+    al_shape(self._pnr_accent, a.x, a.y, a.w, a.h)
     al_shape(self._timer_prim, t.x,t.y,t.w,t.h)
     al_shape(self._title_prim, title.x,title.y,title.w,title.h)
     al_style(self._pnr_bg, PNR_R,PNR_G,PNR_B,1,0)
     al_style(self._pnr_time_bg, DARK_R,DARK_G,DARK_B,DARK_A,0)
+    al_style(self._pnr_accent, ACCENT_R,ACCENT_G,ACCENT_B,pnr_accent(self),1)
     al_style(self._title_prim, INK_R,INK_G,INK_B,1,1)
-    al_style(self._timer_prim, PNR_R,PNR_G,PNR_B,1,1)
+    al_style(self._timer_prim, INK_R,INK_G,INK_B,1,1)
+    al_font_size(self._timer_prim, g.timer_font)
+    al_font_size(self._title_prim, g.font_size)
+    local timer = self:_resolve_timer_text()
+    if not pnr_text(self._timer_prim, timer) or timer == "" or not fit_pnr_title(self, g) then return end
+    -- Keep desired content independent of the setter; stale ink must fail readback.
+    self._cached_timer_text = timer
+    self._pnr_seconds, self._pnr_action = math.floor(self._state.timer), pnr_title(self._state)
 end
 
 function AL:_update_layout()
@@ -856,6 +882,18 @@ function AL:_verify_render()
     return false
 end
 
+local function pnr_attached(self, geom)
+    local rt, parent, root = kyohud.hud.runtime, self._parent_panel, self._root_panel
+    if not parent or parent ~= al_get_runtime_root() or not al_panel_alive(root)
+        or rt._manager ~= self._manager or rt._disabled or rt._freeflight
+        or root:parent() ~= parent or parent:child(ALERTS_ROOT_NAME) ~= root then return false end
+    local alpha, w, h = parent:alpha(), parent:w(), parent:h()
+    return parent:visible() == true and al_is_finite(alpha) and math.abs(alpha-1) <= .001
+        and al_is_finite(w) and al_is_finite(h) and al_is_finite(geom.root_x) and al_is_finite(geom.root_y)
+        and geom.root_x >= -.5 and geom.root_y >= -.5 and geom.root_x + geom.root_w <= w + .5
+        and geom.root_y + geom.root_h <= h + .5
+end
+
 function AL:_verify_pnr_render()
     if not self._layout_cache then
         self._render_verified = false
@@ -871,16 +909,10 @@ function AL:_verify_pnr_render()
         self._render_verified = false
         return false
     end
-    if not self._root_panel or not al_panel_alive(self._root_panel) then
+    local ok_parent, attached = pcall(pnr_attached, self, geom)
+    if not ok_parent or not attached then
         self._render_verified = false
         return false
-    end
-    if self._parent_panel then
-        local ok_p, p = pcall(function() return self._root_panel:parent() end)
-        if not ok_p or p ~= self._parent_panel then
-            self._render_verified = false
-            return false
-        end
     end
     local tol = 0.5
     local ok_shape, ox, oy, ow, oh = pcall(read_shape, self._root_panel)
@@ -897,19 +929,21 @@ function AL:_verify_pnr_render()
         self._render_verified = false
         return false
     end
-    local ok_vis, vis = pcall(function() return self._root_panel:visible() end)
-    if not ok_vis or vis ~= true then
+    local ok_vis, vis = al_safe_call(self._root_panel, "visible")
+    local _, alpha = al_safe_call(self._root_panel, "alpha")
+    if ok_vis ~= CALL_OK or vis ~= true or not al_is_finite(alpha) or math.abs(alpha-1) > .001
+        or not is_finite_nonneg(self._state.timer) or self._pnr_seconds ~= math.floor(self._state.timer)
+        or self._pnr_action ~= pnr_title(self._state) then
         self._render_verified = false
         return false
     end
 
+    local accent = pnr_accent(self)
     if not self:_verify_decoration(self._pnr_bg, PNR_BG_NAME, geom.bg, PNR_R, PNR_G, PNR_B, 1)
-        or not al_style_matches(self._pnr_bg,PNR_R,PNR_G,PNR_B,1,0) then
-        self._render_verified = false
-        return false
-    end
-    if not self._pnr_time_bg_region
-        or not self:_verify_decoration(self._pnr_time_bg, PNR_TIME_BG_NAME, self._pnr_time_bg_region, DARK_R, DARK_G, DARK_B, DARK_A)
+        or not al_style_matches(self._pnr_bg,PNR_R,PNR_G,PNR_B,1,0)
+        or not self:_verify_decoration(self._pnr_accent, PNR_ACCENT_NAME, geom.accent, ACCENT_R, ACCENT_G, ACCENT_B, accent)
+        or not al_style_matches(self._pnr_accent,ACCENT_R,ACCENT_G,ACCENT_B,accent,1)
+        or not self:_verify_decoration(self._pnr_time_bg, PNR_TIME_BG_NAME, geom.time_bg, DARK_R, DARK_G, DARK_B, DARK_A)
         or not al_style_matches(self._pnr_time_bg,DARK_R,DARK_G,DARK_B,DARK_A,0) then
         self._render_verified = false
         return false
@@ -949,22 +983,10 @@ function AL:_verify_pnr_render()
         return true
     end
 
-    if not check_leaf(self._title_prim, PNR_TITLE_NAME, self._cached_title_text, self._pnr_title_region, geom.font_size)
-        or not al_style_matches(self._title_prim,INK_R,INK_G,INK_B,1,1) then
-        self._render_verified = false
-        return false
-    end
-    if not self._timer_prim or not al_panel_alive(self._timer_prim) then
-        self._render_verified = false
-        return false
-    end
-    local ok_tc, tc = pcall(function() return self._root_panel:child(PNR_TIMER_NAME) end)
-    if not ok_tc or tc ~= self._timer_prim then
-        self._render_verified = false
-        return false
-    end
-    if not check_leaf(self._timer_prim, PNR_TIMER_NAME, self._cached_timer_text, self._pnr_timer_region, geom.timer_font)
-        or not al_style_matches(self._timer_prim,PNR_R,PNR_G,PNR_B,1,1) then
+    if not check_leaf(self._title_prim, PNR_TITLE_NAME, self._cached_title_text, geom.title, geom.font_size)
+        or not al_style_matches(self._title_prim,INK_R,INK_G,INK_B,1,1)
+        or not check_leaf(self._timer_prim, PNR_TIMER_NAME, self._cached_timer_text, geom.timer, geom.timer_font)
+        or not al_style_matches(self._timer_prim,INK_R,INK_G,INK_B,1,1) then
         self._render_verified = false
         return false
     end
@@ -2273,6 +2295,7 @@ function AL:mount(manager)
         self._timer_prim = nil
         self._pnr_bg = nil
         self._pnr_time_bg = nil
+        self._pnr_accent, self._pnr_title_owner = nil, nil
     end
 
     local status, existing = al_safe_call(parent, "child", ALERTS_ROOT_NAME)
@@ -2353,6 +2376,9 @@ function AL:unmount()
     self._timer_prim = nil
     self._pnr_bg = nil
     self._pnr_time_bg = nil
+    self._pnr_accent, self._pnr_title_owner = nil, nil
+    self._pnr_seconds, self._pnr_action = nil, nil
+    self._snapshot_taken = false
     self._parent_panel = nil
     self._mounted = false
     self._layout_cache = nil
@@ -2419,6 +2445,7 @@ function AL:update(manager, t, dt)
         self._timer_prim = nil
         self._pnr_bg = nil
         self._pnr_time_bg = nil
+        self._pnr_accent, self._pnr_title_owner = nil, nil
         self._mounted = false
         self._layout_cache = nil
         self._render_verified = false
@@ -2524,8 +2551,17 @@ function AL:update(manager, t, dt)
                 self:_handle_casing_render_failure()
             end
         end
-    elseif not self:_verify_render() then
-        self:_handle_render_failure()
+    else
+        -- Consume dt once, after the normal pre-write check. No extra layout,
+        -- localization or text fitting when only the pulse is moving.
+        if pnr_period(self._state) and al_is_finite(dt) and dt > 0 and al_panel_alive(self._pnr_accent) then
+            local alpha = pnr_accent(self, dt)
+            local _, current = al_safe_call(self._pnr_accent, "alpha")
+            if not al_is_finite(current) or math.abs(current - alpha) > .00001 then
+                al_safe_call(self._pnr_accent, "set_alpha", alpha)
+            end
+        end
+        if not self:_verify_render() then self:_handle_render_failure() end
     end
 end
 
@@ -2658,8 +2694,12 @@ if RequiredScript == REQUIRED_CONTEXT then
     end
 
     local function cb_post_feed_pnr(self, time, is_inside)
+        if managers and managers.hud and self ~= managers.hud then return end
         local _, state = AL:_bind_event_context(self)
-        local s_timer, _, _, s_inside = read_state_fields(state)
+        local s_timer, id, _, s_inside, raw = read_state_fields(state)
+        local before, action, period = AL._state.timer, pnr_title(AL._state), pnr_period(AL._state)
+        AL._event_id = id
+        AL._event_terminal = time == 0 and al_is_finite(raw) and raw < 0 and raw or nil
         AL._event_has_timer = true
         AL._event_timer = is_finite_nonneg(time) and time or nil
         AL._event_state_timer = s_timer
@@ -2672,7 +2712,10 @@ if RequiredScript == REQUIRED_CONTEXT then
         AL._event_state_inside = s_inside
         AL._state.timer = AL._event_timer
         AL._state.inside = AL._event_inside
-        AL._data_dirty = true
+        if not is_finite_nonneg(before) or not AL._event_timer or math.floor(before) ~= math.floor(AL._event_timer)
+            or action ~= pnr_title(AL._state) or period ~= pnr_period(AL._state) then
+            AL._data_dirty = true
+        end
     end
 
     safe_prehook(

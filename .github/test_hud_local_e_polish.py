@@ -43,10 +43,10 @@ class LocalEPolishTests(unittest.TestCase):
                         local g=P._gauge
                         assert(not P._downs_label:visible(),'RED: number-only downs badge')
                         assert(math.abs(P._downs_text:font_size()-24*360/440*P._layout_cache.e)<.05,'upper typography')
-                        assert(math.abs(P._downs_bg:h()-26*360/440*P._layout_cache.e)<.05,'upper box height')
-                        local cy=P._downs_bg:y()+P._downs_bg:h()/2
+                        assert(math.abs(P._downs_bg:h()-60*P._layout_cache.e)<.05,'upper box height')
+                        local cy=P._downs_bg:y()+43*P._layout_cache.e
                         assert(math.abs(cy-157*P._layout_cache.e)<.05,'upper value line')
-                        assert(cy+P._downs_bg:h()/2<g.root:y())
+                        assert(P._downs_bg:y()+P._downs_bg:h()<g.root:y())
                         assert(math.abs(cy-(P._downs_text:y()+P._downs_text:h()/2))<.05)
                         assert(P:verify())
                     ''')
@@ -56,30 +56,16 @@ class LocalEPolishTests(unittest.TestCase):
         lua.execute(r'''
             local e=W._layout_cache.e
             local cut=RT._local_bg_cut
-            assert(cut and cut._kind=='polygon','RED: genuine shared rounded mesh')
-            local tri=cut._triangles
-            assert(#tri>3 and #tri%3==0,'RED: tri count >3 divisible by 3')
-            local full_bgw=RT._local_bg_panel:w()
-            local full_bgh=cut:h()
-            assert(math.abs(cut:w()-full_bgw)<.05,'RED: cut w = full bgw')
-            for i,v in ipairs(tri) do
-                assert(v.x==v.x and v.y==v.y,'RED: vertex '..i..' not finite')
-                assert(v.x>=-0.05 and v.x<=full_bgw+0.05,'RED: vertex '..i..' x outside bg')
-                assert(v.y>=-0.05 and v.y<=full_bgh+0.05,'RED: vertex '..i..' y outside bg')
-            end
             local gear,rim=assert(RT._local_bg_gear),assert(RT._local_bg_rim)
             local function straight_sides(left,right)
-                for _,p in ipairs({left,right}) do
-                    local edge=p==left and 0 or p:w()
-                    local top,bottom=false,false
-                    for _,v in ipairs(p._triangles) do
-                        if math.abs(v.x-edge)<.05 then
-                            top=top or math.abs(v.y)<.05
-                            bottom=bottom or math.abs(v.y-p:h())<.05
-                        end
-                    end
-                    assert(top and bottom,'straight exterior with square corners')
+                local full=RT._local_bg_panel:w()
+                for _,p in ipairs({left,right,RT._local_bg_rim}) do
+                    assert(p._kind=='rect' and not p._triangles)
+                    assert(p:x()>=0 and p:x()+p:w()<=full+.05 and p:w()>0)
+                    assert(p:y()>=0 and math.abs(p:h()-76*W._layout_cache.e)<.05)
                 end
+                assert(left:x()==0 and math.abs(right:x()+right:w()-full)<.05)
+                assert(math.abs(right:x()-left:w()-7*W._layout_cache.e)<.05)
             end
             straight_sides(cut,gear)
             local vector=Vector3
@@ -105,12 +91,7 @@ class LocalEPolishTests(unittest.TestCase):
             RT:refresh_settings(managers.hud);RT:update(managers.hud,2.2,.1)
             assert(RT:_verify_local_backdrop() and E:verify() and RT._local_bg_cut~=cut and not alive(cut))
             local replacement=RT._local_bg_cut
-            local rw=replacement:w()
-            local rh=replacement:h()
-            for i,v in ipairs(replacement._triangles) do
-                assert(v.x==v.x and v.y==v.y,'RED: replacement vertex '..i..' not finite')
-                assert(v.x>=-0.05 and v.x<=rw+0.05 and v.y>=-0.05 and v.y<=rh+0.05,'RED: replacement vertex '..i..' outside bounds')
-            end
+            assert(replacement:visible() and replacement:w()>0 and replacement:h()>0)
             assert(not alive(gear) and not alive(rim))
             straight_sides(replacement,RT._local_bg_gear)
             kyohud.settings.enable_equipment=false;RT:refresh_settings(managers.hud)
@@ -122,9 +103,9 @@ class LocalEPolishTests(unittest.TestCase):
         lua.execute(r'''
             local bg=RT._local_bg_body
             assert(bg,'RED: common equipment background exists')
-            assert(math.abs(bg:alpha()-.86)<.005,'RED: common bg alpha .86')
+            assert(math.abs(bg:alpha()-.91)<.005,'RED: common bg alpha .91')
             local c=bg:color()
-            assert(math.abs(c.r-8/255)<.005 and math.abs(c.g-9/255)<.005 and math.abs(c.b-11/255)<.005,'RED: common bg tint dark')
+            assert(math.abs(c.r-18/255)<.005 and math.abs(c.g-26/255)<.005 and math.abs(c.b-34/255)<.005,'RED: common bg tint dark')
             assert(RT:_verify_local_backdrop())
             bg:set_alpha(0)
             assert(not RT:_verify_local_backdrop(),'common bg alpha corruption refused')

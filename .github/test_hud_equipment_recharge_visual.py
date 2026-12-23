@@ -3,8 +3,8 @@
 The tile row must expose an owned `_recharge_reveal` panel (layer 1) whose
 width is the full row width, whose height is `row_height * progress`, and whose
 y is `row_height * (1 - progress)`. Its silhouette children are genuinely
-clipped to that local box: the background and left cut keep their widths but use
-`row_height * progress`, while the right cut uses `cut_width * progress`; all
+clipped to that local box: both sides keep their widths and use the same height
+`row_height * progress`. The texture crop, not the box, trims the edge. All
 three use the KILLFEED_SCORE_COLOR orange (1, 0.63, 0.12) at alpha 0.4 and stay
 anchored relative to the retained reveal. The thin `_track`/`_fill` strip is
 hidden in the tile path only. The seconds text must be centered through the
@@ -126,11 +126,11 @@ class EquipmentRechargeRevealVisualTests(unittest.TestCase):
                         shapes.background[3], fill_h},
                     reveal_left = {0, 0, shapes.left[3], fill_h},
                     reveal_cut = {shapes.cut[1], 0,
-                        shapes.cut[3] * progress, fill_h},
+                        shapes.cut[3], fill_h},
                 }
                 local children = kids(reveal)
                 assert(#children == 3,
-                    tag .. ': reveal must own exactly three clipped silhouette meshes')
+                    tag .. ': reveal must own exactly three clipped silhouette pieces')
                 local seen = {}
                 for _, child in ipairs(children) do
                     local name = child:name()
@@ -207,7 +207,7 @@ class EquipmentRechargeRevealVisualTests(unittest.TestCase):
             assert(names.reveal_background and names.reveal_cut,
                 'no-both reveal must clone background and right cut only')
             assert(row._reveal_left == nil,
-                'no-both reveal must not create a left triangle without a left cut')
+                'no-both reveal must not create a left edge without a left cut')
             row:destroy()
 
             _game_clock:set_time(1000)
@@ -226,7 +226,7 @@ class EquipmentRechargeRevealVisualTests(unittest.TestCase):
             assert(runtime_count == 3,
                 'normal runtime both=true cell must keep three silhouette copies')
             assert(runtime_row._reveal_left ~= nil,
-                'normal runtime both=true cell must keep its left triangle')
+                'normal runtime both=true cell must keep its left edge')
         ''')
 
 

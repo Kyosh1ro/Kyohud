@@ -701,6 +701,7 @@ function O:_add_to_completion_history(entry)
 end
 
 function O:_clear_completion_history()
+    self._reminder = nil
     self._completion_history = {}
 end
 
@@ -1187,6 +1188,9 @@ function O:animate(t, dt)
         if not self:_verify_render() then
             yield_unreadable(self)
         end
+    elseif self._reminder and self._native_acquired then
+        local ok, valid = pcall(self._animate_reminder, self)
+        if not ok or not valid then yield_unreadable(self) end
     end
 end
 
@@ -1839,22 +1843,10 @@ function O:_clear_slot_prims()
         self._slot_visible_cache[i .. "_amount"] = nil
         self._slot_completion[i] = nil
     end
-    if self._coordinated_slide_extra then
-        local extra = self._coordinated_slide_extra
-        if extra.text and mount_panel_alive(extra.text) then
-            local parent = extra.text:parent()
-            if parent and mount_panel_alive(parent) then
-                mount_safe_call(parent, "remove", extra.text)
-            end
-        end
-        if extra.amount and mount_panel_alive(extra.amount) then
-            local parent = extra.amount:parent()
-            if parent and mount_panel_alive(parent) then
-                mount_safe_call(parent, "remove", extra.amount)
-            end
-        end
-        self._coordinated_slide_extra = nil
-    end
+    -- Both callers have already lost or removed the owning root. Do not
+    -- dereference descendants, even when a stale handle still reports alive.
+    self._coordinated_slide_extra, self._coordinated_slide_slots = nil, nil
+    self._content_panel, self._content_root = nil, nil
 end
 
 function O:_ensure_content_panel()
@@ -1877,12 +1869,56 @@ function O:_ensure_content_panel()
     return true
 end
 
+-- HUDObjectives still owns both coroutines. Read their actual outputs, not
+-- the central notice setting, a translated string or a second countdown.
+local reminder_ink = {[0] = HUD_BG_COLOR}
+local function read_reminder(r)
+    local src = r.source
+    local root, box = src._hud_panel, src._bg_box
+    if not mount_panel_alive(root) or not mount_panel_alive(box) then return end
+    local panel = root:child("objectives_panel")
+    if not mount_panel_alive(panel) or panel:parent() ~= root or box:parent() ~= panel then return end
+    local icon, bg = panel:child("icon_objectivebox"), box:child("bg")
+    if not mount_panel_alive(icon) or not mount_panel_alive(bg)
+        or icon:parent() ~= panel or bg:parent() ~= box then return end
+    if r.icon and (r.icon ~= icon or r.bg ~= bg) then return end
+    r.icon, r.bg = icon, bg
+    local y = icon:y()
+    local ok, level = o_read_color_rgba(bg:color())
+    if not ok or not mount_is_finite(y) or y < 0 or y > 24 or level < 0 or level > 1 then return end
+    return y, level
+end
+
+local function sample_reminder(self)
+    local r = self._reminder
+    if not r then return end
+    if r.done or not managers or self._manager ~= managers.hud or r.manager ~= managers.objectives
+        or self._manager._hud_objectives ~= r.source or r.source._active_objective_id ~= r.id
+        or not self._by_id[r.id] then
+        self._reminder = nil
+        return
+    end
+    local ok, y, level = pcall(read_reminder, r)
+    r.invalid = not ok or y == nil
+    if r.invalid then return end
+    -- Keep white text readable at the peak of the stock white flash.
+    local step = math.floor(level * 16 + .5)
+    if not reminder_ink[step] then
+        reminder_ink[step] = Color((16+step*3)/255, (17+step*4)/255, (20+step*5)/255)
+    end
+    r.offset, r.color = y * .5, reminder_ink[step]
+    -- While the old item exits, only the incoming, extra occurrence may pulse.
+    r.index = self:_any_completion_active() and MAX_SLOTS + 1 or 1
+end
+
 local function o_decoration_shape(g, slot, key, index)
     local ok, x, y, w, h = pcall(function()
         local text_y = slot.text:y()
         if not mount_is_finite(text_y) then return nil end
         if key == "marker" then
-            return MARKER_X_REF*g.e, text_y+(g.content_h-MARKER_SIZE_REF*g.e)/2,
+            local r = O._reminder
+            local dy = r and r.index == index and r.offset or 0
+            return MARKER_X_REF*g.e, text_y+(g.content_h-MARKER_SIZE_REF*g.e)/2+dy*g.e,
                 MARKER_SIZE_REF*g.e, MARKER_SIZE_REF*g.e
         end
         local measured, width = o_measure_text_rect(slot.text)
@@ -1906,9 +1942,10 @@ local function o_decoration_shape(g, slot, key, index)
     return nil
 end
 
-local function o_decoration_color(key)
+local function o_decoration_color(key, index)
     if key == "marker" then return HUD_MARKER_COLOR end
-    return HUD_BG_COLOR
+    local r = O._reminder
+    return r and r.index == index and r.color or HUD_BG_COLOR
 end
 
 local function o_decoration_alpha(base_alpha, key)
@@ -1916,7 +1953,36 @@ local function o_decoration_alpha(base_alpha, key)
     return base_alpha
 end
 
+-- Only the marker Y and background tint change between normal renders.
+-- Keep the existing full certification on every sync and completion frame.
+function O:_animate_reminder()
+    sample_reminder(self)
+    if self._reminder and self._reminder.invalid then return false end
+    local row, root = self._slot_prims[1], self._root_panel
+    if not row or not root:visible() or not mount_panel_alive(row.text)
+        or not row.text:visible() or row.text:text() == "" then return false end
+    local m, bg = row.marker, row.bg
+    if not mount_panel_alive(m) or not mount_panel_alive(bg)
+        or root:child("objective_1_marker") ~= m or root:child("objective_1_bg") ~= bg
+        or m:parent() ~= root or bg:parent() ~= root or not m:visible() or not bg:visible() then return false end
+    local x,y,w,h = o_decoration_shape(self._layout_cache,row,"marker",1)
+    if not x then return false end
+    if not o_shape_matches(m:x(),m:y(),m:w(),m:h(),x,y,w,h,.1) then
+        m:set_shape(x,y,w,h)
+        if not o_shape_matches(m:x(),m:y(),m:w(),m:h(),x,y,w,h,.1) then return false end
+    end
+    local ink = o_decoration_color("bg",1)
+    if not o_color_matches_ref(bg:color(),ink) then
+        bg:set_color(ink)
+        bg:set_alpha(BG_ALPHA_BASE)
+        if not o_color_matches_ref(bg:color(),ink) then return false end
+    end
+    return math.abs(bg:alpha()-BG_ALPHA_BASE) < .01 and math.abs(m:alpha()-1) < .01
+        and o_color_matches_ref(m:color(),HUD_MARKER_COLOR)
+end
+
 function O:_sync_decorations()
+    if self._reminder then sample_reminder(self) end
     local g = self._layout_cache
     if not g or not self:_ensure_content_panel() then return end
     for i = 1, MAX_SLOTS+1 do
@@ -1947,7 +2013,7 @@ function O:_sync_decorations()
                 for _, key in ipairs({"bg", "marker"}) do
                     local x,y,w,h = o_decoration_shape(g,slot,key,i)
                     if x == nil then return end
-                    local color = o_decoration_color(key)
+                    local color = o_decoration_color(key, i)
                     local a = o_decoration_alpha(alpha, key)
                     if not mount_panel_alive(slot[key]) then
                         local status, p = mount_safe_call(self._root_panel,"rect",{
@@ -2000,12 +2066,13 @@ local function verify_slot_decoration(self, g, slot, i)
         if x == nil then return false end
         if not o_shape_matches(p:x(),p:y(),p:w(),p:h(),x,y,w,h,0.5) then return false end
         if math.abs(p:alpha() - o_decoration_alpha(a, key)) > 0.01 then return false end
-        if not o_color_matches_ref(p:color(),o_decoration_color(key)) then return false end
+        if not o_color_matches_ref(p:color(),o_decoration_color(key, i)) then return false end
     end
     return true
 end
 
 function O:_verify_decorations()
+    if self._reminder and self._reminder.invalid then return false end
     local g = self._layout_cache
     if not g or not mount_panel_alive(self._content_panel) then return false end
     local content_x = ROW_PREFIX_REF * g.e
@@ -3343,6 +3410,7 @@ function O:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
+    self._reminder = nil
     self:unmount()
 end
 
@@ -3508,11 +3576,22 @@ if RequiredScript == HUD_CONTEXT then
 end
 
 if RequiredScript == HUD_OBJ_CONTEXT then
+    safe_hook(HUDObjectives, "remind_objective", "KyohUD_HUDObj_Remind", function(self, id)
+        if id and id == self._active_objective_id and managers and managers.hud
+            and managers.hud._hud_objectives == self and managers.objectives then
+            O._reminder = {id = id, source = self, manager = managers.objectives}
+        end
+    end)
+    safe_hook(HUDObjectives, "_animate_icon_objectivebox", "KyohUD_HUDObj_ReminderEnd", function(self, icon)
+        local r = O._reminder
+        if r and r.source == self and (not r.icon or r.icon == icon) then r.done = true end
+    end)
     if type(HUDObjectives) == "table" and type(HUDObjectives.activate_objective) == "function" then
         local function on_hud_obj_activate_pre(self, data)
             if not (managers and managers.hud and managers.hud._hud_objectives == self) then return end
             if O._manager ~= managers.hud then return end
             O._yielded_completion_panel, O._yielded_completion_source = nil, nil
+            O._reminder = nil
             O:_release_native()
         end
 

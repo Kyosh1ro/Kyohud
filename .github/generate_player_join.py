@@ -9,6 +9,7 @@ WIDTH, HEIGHT = 64, 128
 SPAN, H, SLOPE, HALF_GAP, RADIUS = 48, 98, 26 / 98, 3.5, 5
 LENGTH = hypot(1, SLOPE)
 RIM = (200, 218, 230)
+NIGHT, OPACITY = (18, 26, 34), .91
 
 
 def coverage(distance):
@@ -20,7 +21,7 @@ def pixel(x, y):
     # x is relative to the centre of the strip. Positive distance is inside.
     axis = (H / 2 - y) * SLOPE
     side = 1 if x < axis else -1
-    colour, opacity = ((18, 26, 34), .91) if side == 1 else ((6, 10, 14), .88)
+    colour, opacity = NIGHT, OPACITY
     distance = (side * (axis - x) - HALF_GAP) / LENGTH
     cy = RADIUS if y < H / 2 else H - RADIUS
     cx = (H / 2 - cy) * SLOPE - side * (HALF_GAP + RADIUS * LENGTH)
@@ -42,9 +43,9 @@ def pixel(x, y):
     return bytes((*reversed(rgb), round(255 * alpha)))
 
 
-def header():
+def header(width=WIDTH, height=HEIGHT):
     # DDSD_CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT; one BGRA8 level.
-    return pack('<4s31I', b'DDS ', 124, 0x100f, HEIGHT, WIDTH, WIDTH * 4, 0, 1,
+    return pack('<4s31I', b'DDS ', 124, 0x100f, height, width, width * 4, 0, 1,
                 *([0] * 11), 32, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000,
                 0x1000, 0, 0, 0, 0)
 
@@ -59,7 +60,7 @@ def make_cells_dds():
     # One frame shared by both 48 x 32 nominal cells. Cover a third of the
     # second texel at each side to match the horizontal stroke after scaling.
     border = bytes((107, 97, 89, 255))
-    inside = bytes((11, 9, 8, 219))
+    inside = bytes((*reversed(NIGHT), round(255 * OPACITY)))
     edge = bytes(round((a + 2 * b) / 3) for a, b in zip(border, inside))
     line = border + edge + inside * (WIDTH - 4) + edge + border
     # Pad the frame and extend the outer rows of the 42 x 80 equipment tile

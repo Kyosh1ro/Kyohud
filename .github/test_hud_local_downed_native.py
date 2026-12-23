@@ -112,6 +112,16 @@ def replay(*, mod, originals=None, inject=None):
             expected = '75%' if phase == 'ready' else '0%'
             if actual != expected:
                 raise AssertionError(f'{phase}: rendered player health {actual!r}, expected {expected}')
+        if mod and phase in ('downed','elapsed','half_after_hud','resumed','full','confirmed','exited'):
+            # Compare to the live damage clock. qualify_control checks absolute times;
+            # a deliberately broken original must still fail at the first divergence.
+            seconds=trace[phase].get('remaining') if phase not in ('confirmed','exited') else None
+            text, ink=lua.execute("""
+                local p=kyohud.hud.player; local label=p._condition_text
+                return label:text(), p._root:visible() and p._root:alpha()>0 and label:visible() and label:alpha()==1
+            """)
+            if not ink or (seconds and text != f'DOWN {seconds}s') or (not seconds and 'DOWN' in text):
+                raise AssertionError(f'{phase}: incorrect local phase ink {text!r}, visible={ink}')
         if mod and phase == 'downed':
             lua.execute('assert(s.calls.KH_ResetWeaponStreaks_on_downed==1 and not kyohud._weapon_streaks.test_sentinel)')
         if mod and phase == 'half_before_hud':

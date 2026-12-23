@@ -1,9 +1,7 @@
 -- The native drop-in data sync has no dedicated health replay. Keep the
 -- bootstrap in the HUD; the native set_health RPC also fires player_damaged.
-if RequiredScript ~= "lib/network/base/networkpeer" then return end
-if type(NetworkPeer) ~= "table" or type(NetworkPeer.spawn_unit) ~= "function"
-    or not LuaNetworking or type(LuaNetworking.AddReceiveHook) ~= "function"
-    or not Hooks or type(Hooks.GetReturn) ~= "function" then return end
+if RequiredScript ~= "lib/network/base/networkpeer"
+    and RequiredScript ~= "lib/network/handlers/unitnetworkhandler" then return end
 
 kyohud = kyohud or {}
 Kyosh1roHUD = kyohud
@@ -11,7 +9,6 @@ kyohud.hud = kyohud.hud or {}
 kyohud.hud._installed_hooks = kyohud.hud._installed_hooks or {}
 local hook_id = "KyohHUD_DropInHealth"
 local installed = kyohud.hud._installed_hooks
-if installed[hook_id] then return end
 
 local message_id = "KyoHUD_DropInHealth_v1"
 local mod_name = "KyoHUD - Killfeed & Combat Score"
@@ -29,6 +26,59 @@ end
 local function session_now()
     return managers and managers.network and managers.network:session()
 end
+
+-- HUDManager receives only a slot. Keep the unit for the duration of the
+-- actual RPC so late messages cannot be attributed to its next occupant.
+-- An accepted event with no panel_id never reaches that relay (the stock
+-- mugshot path can also do nothing). Retain only the last sample per channel.
+if RequiredScript == "lib/network/handlers/unitnetworkhandler" then
+    if not Hooks or not Hooks.PreHook or not Hooks.PostHook or type(UnitNetworkHandler) ~= "table" then return end
+    local hud = kyohud.hud
+    local function early(self, unit, value, maximum, sender, key)
+        if not alive(unit) or not self._verify_gamestate(self._gamestate_filter.any_ingame) then return end
+        local peer, session = self._verify_sender(sender), session_now()
+        local criminals, manager = managers.criminals, managers.hud
+        if not session or not peer or not criminals or not manager or peer == session:local_peer()
+            or peer:unit() ~= unit or session:peer(peer:id()) ~= peer then return end
+        local id = peer:id()
+        local data = criminals:character_data_by_peer_id(id)
+        if (data and data.panel_id) or not finite(value) or value < 0 then return end
+        if key ~= "downs" then
+            if value > 100 or not finite(maximum) or maximum <= 0 or not finite(100 * maximum) then return end
+            value = {current = value * maximum, total = 100 * maximum}
+        end
+        local samples = hud._early_vitals
+        if not samples then samples = {}; hud._early_vitals = samples end
+        local pending = samples[id]
+        if not pending or pending.unit ~= unit or pending.peer ~= peer or pending.session ~= session
+            or pending.manager ~= manager or pending.criminals ~= criminals then
+            pending = {unit = unit, peer = peer, session = session, manager = manager, criminals = criminals}
+            samples[id] = pending
+        end
+        pending[key] = value
+    end
+    local function install(method, key)
+        local id = "KyohHUD_VitalRPC_" .. key
+        if installed[id] or type(UnitNetworkHandler[method]) ~= "function" then return end
+        Hooks:PreHook(UnitNetworkHandler, method, id .. "_Pre", function(self, unit)
+            hud._vital_unit, hud._vital_relay = unit, nil
+        end)
+        Hooks:PostHook(UnitNetworkHandler, method, id, function(self, unit, value, maximum, sender)
+            local forwarded = hud._vital_relay
+            hud._vital_unit, hud._vital_relay = nil, nil
+            if not forwarded and enabled() then pcall(early, self, unit, value, maximum, sender, key) end
+        end)
+        installed[id] = true
+    end
+    install("set_health", "health")
+    install("set_armor", "armor")
+    install("set_revives", "downs")
+    return
+end
+
+if installed[hook_id] or type(NetworkPeer) ~= "table" or type(NetworkPeer.spawn_unit) ~= "function"
+    or not LuaNetworking or type(LuaNetworking.AddReceiveHook) ~= "function"
+    or not Hooks or type(Hooks.GetReturn) ~= "function" then return end
 
 local function publish(peer, spawned)
     local session = session_now()

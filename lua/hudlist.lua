@@ -147,6 +147,7 @@ function Provider:get_player_actions()
 end
 
 function Provider:reset()
+    self._maniac_retry, self._maniac_session = nil, nil
     self._grinder_owner, self._armor_break_owner = nil, nil
     self._buffs = {}
     self._arrival_order = {}
@@ -478,6 +479,7 @@ local function update_armor_protection(provider, damage)
 end
 
 function Provider:update(t, app_t, player_t)
+    if self._maniac_retry then self:_retry_maniac() end
     if self._armor_break_owner then update_armor_protection(self, self._armor_break_owner) end
     -- Explicit single-time calls simulate all clocks. Live HUD updates supply
     -- no overrides: nil means not sampled yet, false means unavailable this tick.
@@ -812,18 +814,32 @@ local function update_messiah(manager)
     Provider:event("buff", "set_stack_count", id, { stack_count = charges })
 end
 
-local function update_maniac(manager)
-    local session = managers and managers.network and managers.network:session()
-    local ok, local_peer_id = pcall(function() return session:local_peer():id() end)
-    local_peer_id = ok and finite_number(local_peer_id) or nil
-    if not local_peer_id then return end
+local function maniac_sample(manager, expected)
+    local network = managers and managers.network
+    local session = network and network:session()
+    if expected and session and session ~= expected then return false end
+    local me = session and session:local_peer()
+    local id = me and finite_number(me:id())
+    if not id then return end
+    local amount, owner = manager:get_best_cocaine_damage_absorption(id)
+    return session, id, finite_number(amount), finite_number(owner)
+end
 
-    local best_ok, absorption, best_peer = pcall(function()
-        return manager:get_best_cocaine_damage_absorption(local_peer_id)
-    end)
-    absorption = best_ok and finite_number(absorption) or nil
-    best_peer = best_ok and finite_number(best_peer) or nil
-    if not absorption then return end
+local function update_maniac(manager, retry)
+    Provider._maniac_retry = nil
+    local ok, session, local_peer_id, absorption, best_peer = pcall(maniac_sample, manager, retry and retry.session)
+    if ok and session == false then return end
+    if not ok or not absorption or (absorption > 0 and not best_peer) then
+        Provider:_deactivate("buff", "maniac")
+        local stacks = manager._global and manager._global.synced_cocaine_stacks
+        if type(stacks) == "table" and next(stacks) and managers and managers.player == manager then
+            retry = retry or {manager = manager, stacks = stacks, session = Provider._maniac_session}
+            retry.due = (game_time() or 0) + 0.5
+            Provider._maniac_retry = retry
+        end
+        return
+    end
+    Provider._maniac_session = session
 
     if absorption > 0 then
         local max_ok, maximum = pcall(function()
@@ -851,6 +867,19 @@ local function update_maniac(manager)
     if t and expire_t > t then
         Provider:event("buff", "activate", "maniac_debuff", { t = t, expire_t = expire_t })
     end
+end
+
+-- Only an interrupted read needs another sample. Do not poll stable stacks
+-- or import a previous session's records when the manager is recycled.
+function Provider:_retry_maniac()
+    local retry = self._maniac_retry
+    local manager = managers and managers.player
+    if manager ~= retry.manager or not manager._global or manager._global.synced_cocaine_stacks ~= retry.stacks then
+        self._maniac_retry = nil
+        return
+    end
+    local now = game_time()
+    if now and now >= retry.due then update_maniac(manager, retry) end
 end
 
 local function sicario_duration(manager)
@@ -1416,10 +1445,13 @@ if RequiredScript == "lib/managers/playermanager"
     Hooks:PostHook(PlayerManager, "add_synced_team_upgrade",
         "KyoHUD_HUDList_AddSyncedTeamUpgrade", publish_team)
 
-    Hooks:PreHook(PlayerManager, "peer_dropped_out",
+    -- BaseNetworkSession destroys the peer after this returns. Only here
+    -- have both synced_team_upgrades and synced_cocaine_stacks been erased.
+    Hooks:PostHook(PlayerManager, "peer_dropped_out",
         "KyoHUD_HUDList_PeerDroppedOut", function(manager, peer)
             local ok, peer_id = pcall(function() return peer:id() end)
             if ok then Provider:remove_team_sources_for_peer(peer_id) end
+            if Provider._buffs.maniac or Provider._maniac_retry then update_maniac(manager) end
         end)
 
     Hooks:PostHook(PlayerManager, "count_up_player_minions",
@@ -1449,7 +1481,7 @@ if RequiredScript == "lib/managers/playermanager"
         end)
 
     Hooks:PostHook(PlayerManager, "set_synced_cocaine_stacks",
-        "KyoHUD_HUDList_UpdateManiac", update_maniac)
+        "KyoHUD_HUDList_UpdateManiac", function(manager) update_maniac(manager) end)
 
     Hooks:PostHook(PlayerManager, "_dodge_shot_gain",
         "KyoHUD_HUDList_UpdateSicario", update_sicario)

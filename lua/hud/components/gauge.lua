@@ -35,7 +35,7 @@ local INK_CUSTOM = Color(0.85, 0.3, 0.9)
 local INK_DODGE = Color(0.35, 0.62, 1.0)
 local INK_COPR = Color(0.95, 0.90, 0.45)
 local INK_OUTER_TRACK = Color(0, 0, 0)
-local INK_NUMERIC_BG = Color(1, .03, .035, .043)
+local INK_NUMERIC_BG = Color(18/255, 26/255, 34/255)
 local INK_NUMERIC_FRAME = Color(1, 0.35, 0.38, 0.42)
 local OUTLINE_EDGES = {"top", "bottom", "left", "right"}
 
@@ -195,23 +195,13 @@ local function strips(root, prefix, count)
     return parts
 end
 
-local make_quad
-
-function M.new(parent, name, value_surface, split, fallback, flat)
-    local building_quad, skin, caps = false
-    local function new_quad_polygon(root, key, layer)
-        if skin then
-            if key:match("_mkpoly%d+$") then return skin:bitmap(root,key,"divider",layer) end
-            local body = root:rect({name=key, layer=layer, visible=false})
-            caps[body] = {skin:bitmap(root,key.."_l","cap_l",layer), skin:bitmap(root,key.."_r","cap_r",layer), root}
-            return body
-        end
-        if flat then return nil end
-        building_quad = true
-        local p = make_quad(root, key, layer)
-        if not p or not p.clear or not p.add_triangles then error("unsupported gauge polygon") end
-        building_quad = false
-        return p
+function M.new(parent, name, value_surface, split, fallback)
+    local skin, caps
+    local function new_rail(root, key, layer)
+        if not skin then return nil end
+        local body = root:rect({name=key, layer=layer, visible=false})
+        caps[body] = {skin:bitmap(root,key.."_l","cap_l",layer), skin:bitmap(root,key.."_r","cap_r",layer), root}
+        return body
     end
     if not parent or not name then return nil end
 
@@ -253,11 +243,11 @@ function M.new(parent, name, value_surface, split, fallback, flat)
                 self._armor_cut = {skin:bitmap(self.root, name.."_cut", "notch", 5)}
             else
                 self._cross = strips(self.root, name .. "_cross", 2)
-                self._shield = strips(self.root, name .. "_shield", 9)
-                self._armor_cut = strips(self.root, name .. "_cut", 3)
+                self._shield = strips(self.root, name .. "_shield", 2)
+                self._armor_cut = strips(self.root, name .. "_cut", 1)
             end
-            self._armor_track_poly = new_quad_polygon(self.root, name .. "_atrack", 1)
-            self._armor_fill_poly = new_quad_polygon(self.root, name .. "_afillpoly", 1)
+            self._armor_track_poly = new_rail(self.root, name .. "_atrack", 1)
+            self._armor_fill_poly = new_rail(self.root, name .. "_afillpoly", 1)
         end
 
         self._health_bg = self.root:rect({ name = name .. "_hbg", layer = 2 })
@@ -274,9 +264,9 @@ function M.new(parent, name, value_surface, split, fallback, flat)
                 fill = skin and skin:bitmap(self.health_fill, name.."_segment_fill"..i, "rail", 1)
                     or self.health_fill:rect({name = name .. "_segment_fill" .. i, layer = 1}),
             }
-            if split then
-                self.health_segments[i].background_poly = new_quad_polygon(self.health_fill, name .. "_segment_bg_poly" .. i, 0)
-                self.health_segments[i].fill_poly = new_quad_polygon(self.health_fill, name .. "_segment_fill_poly" .. i, 1)
+            if skin then
+                self.health_segments[i].background_poly = new_rail(self.health_fill, name .. "_segment_bg_poly" .. i, 0)
+                self.health_segments[i].fill_poly = new_rail(self.health_fill, name .. "_segment_fill_poly" .. i, 1)
             end
         end
 
@@ -328,17 +318,17 @@ function M.new(parent, name, value_surface, split, fallback, flat)
         end
 
         self.markers = {}
-        if split then
+        if skin then
             self._marker_polys = {}
-            self._health_track_poly = new_quad_polygon(self.root, name .. "_htrack", 2)
+            self._health_track_poly = new_rail(self.root, name .. "_htrack", 2)
         end
         for i = 1, 3 do
             local mr = self.health_fill:rect({ name = name .. "_mk" .. i, layer = 2 })
             mr:set_visible(true)
             pcall(function() mr:set_color(INK_DARK) end)
             self.markers[i] = mr
-            if split then
-                self._marker_polys[i] = new_quad_polygon(self.health_fill, name .. "_mkpoly" .. i, 2)
+            if skin then
+                self._marker_polys[i] = skin:bitmap(self.health_fill, name .. "_mkpoly" .. i, "divider", 2)
             end
         end
 
@@ -424,8 +414,7 @@ function M.new(parent, name, value_surface, split, fallback, flat)
         if self.root and parent then
             safe_remove_owned(parent, self.root)
         end
-        if building_quad then return M.new(parent, name, value_surface, split, fallback, true) end
-        if skin and not skin:valid() then return M.new(parent, name, value_surface, split, true, flat) end
+        if skin and not skin:valid() then return M.new(parent, name, value_surface, split, true) end
         return nil
     end
 
@@ -468,52 +457,6 @@ end
 
 local function read_rgb(c) return c.r, c.g, c.b end
 
-local function set_vec(v, x, y, z)
-    if mvector3 and type(mvector3.set_static) == "function" then
-        mvector3.set_static(v, x, y, z)
-    else
-        v.x, v.y, v.z = x, y, z
-    end
-end
-
-function make_quad(root, name, layer)
-    local v = {}
-    for i = 1, 3 do v[i] = Vector3(0, 0, 0) end
-    return root:polygon({name = name, layer = layer, x = 0, y = 0, w = 0, h = 0,
-        triangles = v})
-end
-
-local function apply_quad(self, p, prior, x0t, x1t, x0b, x1b, y0, y1,
-    bx, by, bw, bh, visible, color, alpha, layer)
-    if not prior or prior.x ~= bx or prior.y ~= by or prior.w ~= bw or prior.h ~= bh then
-        p:set_shape(bx, by, bw, bh)
-    end
-    if not prior or prior.visible ~= visible then p:set_visible(visible) end
-    local recolor = color and (not prior or prior.color ~= color)
-    if recolor then p:set_color(color) end
-    if recolor or not prior or prior.alpha ~= alpha then p:set_alpha(alpha) end
-    if layer and (not prior or prior.layer ~= layer) then p:set_layer(layer) end
-    if not prior or prior.p ~= p or prior.mx0t ~= x0t or prior.mx1t ~= x1t
-        or prior.mx0b ~= x0b or prior.mx1b ~= x1b or prior.my1 ~= y1 then
-        local store = self._quad_vectors
-        if not store then store = {}; self._quad_vectors = store end
-        local vecs = store[p]
-        if not vecs then
-            vecs = {}
-            for i = 1, 6 do vecs[i] = Vector3(0, 0, 0) end
-            store[p] = vecs
-        end
-        local lx0t, lx1t = x0t - bx, x1t - bx
-        local lx0b, lx1b = x0b - bx, x1b - bx
-        local ly0, ly1 = 0, y1 - y0
-        set_vec(vecs[1], lx0t, ly0, 0); set_vec(vecs[2], lx1t, ly0, 0); set_vec(vecs[3], lx1b, ly1, 0)
-        set_vec(vecs[4], lx0t, ly0, 0); set_vec(vecs[5], lx1b, ly1, 0); set_vec(vecs[6], lx0b, ly1, 0)
-        p:clear()
-        p:add_triangles(vecs)
-    end
-end
-
-
 local function place_value_cell(place, surface, bg, frame, x, w, e, visible, u)
     if u then
         -- Blend the retained atlas or procedural underlay into the dark footer.
@@ -530,7 +473,7 @@ local function place_value_cell(place, surface, bg, frame, x, w, e, visible, u)
         place(bg, x, 0, w, h, INK_ARMOR, nil, nil, 4, nil, visible)
         return
     end
-    place(bg, x, 0, w, h, INK_NUMERIC_BG, nil, nil, 4, .86, visible)
+    place(bg, x, 0, w, h, INK_NUMERIC_BG, nil, nil, 4, .91, visible)
     place(frame[1], x, 0, w, e, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
     place(frame[2], x + w - e, 0, e, h, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
     place(frame[3], x, h - e, w, e, INK_NUMERIC_FRAME, nil, nil, 5, nil, visible)
@@ -683,51 +626,20 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             INK_ABSORB, nil, nil, layer, alpha, visible)
         return stroke
     end
+    -- Each pair of DDS caps shares one centerline across both rails.
+    -- Widths smaller than a cap still cover exactly the requested amount.
     local function place_quad(p, x, y, w, h, color, layer, alpha, visible, parent_y)
-        local py = parent_y or 0
-        local cy = self._bar_center_y or 0
-        local s0 = SLANT * (cy - (py + y))
-        local s1 = SLANT * (cy - (py + y + h))
-        local x0t, x1t = x + s0, x + w + s0
-        local x0b, x1b = x + s1, x + w + s1
-        if self._skin then
-            local ends = self._caps[p]
-            local center = x + (s0+s1)*.5
-            if ends then
-                -- The cap midpoint is the true resource boundary, not its outer pixel.
-                local cw = math.min(w, h*.35)
-                local on = visible and cw > 0
-                place(ends[1], center-cw*.5, y, cw, h, color, nil, nil, layer, alpha, on)
-                place(p, center+cw*.5, y, w-cw, h, color, nil, nil, layer, alpha, on and w>cw)
-                place(ends[2], center+w-cw*.5, y, cw, h, color, nil, nil, layer, alpha, on)
-            else
-                place(p, center+w*.5-h*.25, y, h*.5, h, color, nil, nil, layer, alpha, visible)
-            end
-            return
+        local center = x + SLANT * (self._bar_center_y - parent_y - y - h*.5)
+        local ends = self._caps[p]
+        if ends then
+            local cw = math.min(w, h*.35)
+            local on = visible and cw > 0
+            place(ends[1], center-cw*.5, y, cw, h, color, nil, nil, layer, alpha, on)
+            place(p, center+cw*.5, y, w-cw, h, color, nil, nil, layer, alpha, on and w>cw)
+            place(ends[2], center+w-cw*.5, y, cw, h, color, nil, nil, layer, alpha, on)
+        else
+            place(p, center+w*.5-h*.25, y, h*.5, h, color, nil, nil, layer, alpha, visible)
         end
-        local bxq = math.min(x0t, x0b)
-        local bwq = math.max(x1t, x1b) - bxq
-        expected_index = expected_index + 1
-        local d = expected[expected_index] or {}
-        if d.p ~= p then reindex = true end
-        local prior = delta and d.p == p and d
-        if alpha == nil then alpha = color and color.a or 1 end
-        if visible == nil then visible = true end
-        if not p or not alive(p) then
-            self._primitive_lost, self._render_ok = true, false
-        elseif not (prior and d.x == bxq and d.y == y and d.w == bwq and d.h == h
-            and d.visible == visible and d.color == color and d.alpha == alpha
-            and d.layer == layer and d.mx0t == x0t and d.mx1t == x1t
-            and d.mx0b == x0b and d.mx1b == x1b and d.my1 == y + h) then
-            if not pcall(apply_quad, self, p, prior, x0t, x1t, x0b, x1b,
-                y, y + h, bxq, y, bwq, h, visible, color, alpha, layer) then
-                self._render_ok = false
-            end
-        end
-        d.p, d.x, d.y, d.w, d.h = p, bxq, y, bwq, h
-        d.color, d.alpha, d.visible, d.layer = color, alpha, visible, layer
-        d.mx0t, d.mx1t, d.mx0b, d.mx1b, d.my1 = x0t, x1t, x0b, x1b, y + h
-        expected[expected_index] = d
     end
     local u = self._unit
     local font_scale = u or e
@@ -746,8 +658,11 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         hw, aw = math.max(hw, 48*u), math.max(aw, 48*u)
         local block_h = BAR_BLOCK_H * u
         local shear = SLANT * block_h / 2
-        local right_req = converted and (14*u + shear) or (aw + 41*u + shear)
-        bx = math.max(98*u, hw + 40*u + shear, right_req)
+        -- Each group is centered in its own side zone. Leave 8u clear
+        -- after the closest projected edge, not the rail midpoint.
+        local clearance = 2 * (8*u + shear)
+        local right_req = converted and 0 or aw + 33*u + clearance
+        bx = math.max(hw + 32*u + clearance, right_req)
         bw = self._w - bx - (converted and 14*u or bx)
         by = (self._h - block_h) / 2
         ah = ARMOR_H * u
@@ -868,7 +783,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             show_armor and bw * ar > 0.001, 0)
     else
         place(self._armor_bg, bx, by, bw, ah, armor_color, nil, nil, nil, nil, show_armor)
-        place(self.armor_fill, bx, by, bw * ar, ah, INK_ARMOR, nil, nil, nil, nil, show_armor)
+        place(self.armor_fill, bx, by, bw * ar, ah, INK_ARMOR, nil, nil, nil, nil, show_armor and (not u or ar > 0))
     end
     place(self._delayed_armor, armor_debt_x, by, armor_debt_w, ah,
         INK_DEBT, nil, nil, 2, nil, show_armor_debt)
@@ -992,11 +907,11 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         place(self._custom_health[i], x, 0, sw * custom_fill, 4 * e,
             INK_CUSTOM, nil, nil, 3, nil, custom_fill > 0)
         if i < 4 then
-            -- Equal integer widths and a shared raster phase avoid alternating
-            -- thin/thick dividers at fractional proportional segment boundaries.
-            -- Overlay the gap and its edges without changing the resource ratios.
-            local thickness = math.ceil(3 * e)
-            local marker_x = math.floor(x + sw + gap/2 - thickness / 2 + 0.5)
+            -- Center on the true gap. Rounding one side of the midpoint
+            -- displaces the 50% line relative to the armor notch above it.
+            local thickness = u and 2.522*u or math.ceil(3*e)
+            local marker_x = x + sw + (gap-thickness)*.5
+            if not u then marker_x = math.floor(marker_x+.5) end
             if u and self._armor_track_poly then
                 place(self.markers[i], marker_x, 0, thickness, ih, INK_OUTER_TRACK, nil, nil, 2, nil, false)
                 place_quad(self._marker_polys[i], marker_x, 0, thickness, ih, INK_OUTER_TRACK, 2, nil, true, hy)
@@ -1091,27 +1006,16 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         if self._skin then
             place(cross[1], icon_x, cy - 10*u, 20*u, 20*u, hp_ink, nil, nil, 5)
             place(shield[1], shield_x, cy - 11*u, 21*u, 22*u, INK_ARMOR, nil, nil, 5, nil, show_armor)
-            place(self._armor_cut[1], cut_center - ah/2, by, ah, ah, INK_DARK, nil, nil, 5, nil, show_armor)
+            local axis = cut_center + SLANT * (cy - by - ah*.5)
+            place(self._armor_cut[1], axis - ah/2, by, ah, ah, INK_OUTER_TRACK, nil, nil, 5, nil, show_armor)
         else
             place(cross[1], icon_x + 2*u, cy - 3*u, 16*u, 6*u, hp_ink, nil, nil, 5)
             place(cross[2], icon_x + 7*u, cy - 8*u, 6*u, 16*u, hp_ink, nil, nil, 5)
-            -- Taper the white shield and step the central notch without a texture.
-            local sx = shield_x + 2.5*u
-            local sy = cy - 9*u
-            place(shield[1], sx, sy, 16*u, 10*u, INK_ARMOR, nil, nil, 5, nil, show_armor)
-            for i = 1, 4 do
-                local margin = (2*i-1)*u
-                place(shield[i+1], sx+margin, sy + 8*u + 2*i*u, 16*u-2*margin, 2*u,
-                    INK_ARMOR, nil, nil, 5, nil, show_armor)
-            end
-            place(shield[6], sx+2*u, sy+2*u, 12*u, 7*u, INK_DARK, nil, nil, 6, nil, show_armor)
-            for i = 1, 3 do
-                local margin = (2*i+1)*u
-                place(shield[6+i], sx+margin, sy + 7*u + 2*i*u, 16*u-2*margin, 2*u,
-                    INK_DARK, nil, nil, 6, nil, show_armor)
-                place(self._armor_cut[i], cut_center-1.5*u+(2-i)*SLANT*ah/3, by+(i-1)*ah/3, 3*u, ah/3,
-                    INK_DARK, nil, nil, 5, nil, show_armor)
-            end
+            -- Rectangular shield with a dark inset, never a staircase.
+            place(shield[1], shield_x+2.5*u, cy-9*u, 16*u, 18*u, INK_ARMOR, nil, nil, 5, nil, show_armor)
+            place(shield[2], shield_x+5.5*u, cy-6*u, 10*u, 12*u, INK_DARK, nil, nil, 6, nil, show_armor)
+            place(self._armor_cut[1], cut_center-1.261*u, by, 2.522*u, ah,
+                INK_OUTER_TRACK, nil, nil, 5, nil, show_armor)
         end
     end
     place(self.health_text, htx, ty, hw, line_h, u and INK_ARMOR or hp_ink, ht, hfs, 6)
@@ -1275,6 +1179,28 @@ function G:verify()
     self._primitive_lost = false
     local ok, result = pcall(verify_expected, self)
     return ok and result == true
+end
+
+-- HUDTeammate's Leech notches follow the current radial animation, not
+-- necessarily the (unrounded) number printed beside the health gauge.
+-- The runtime has already qualified the entire ordinal population.
+function G:apply_copr_visibility(n, first)
+    local index = self._perk_expected_index
+    local markers = self._copr_markers
+    if not self._render_ok or not index or self._perk_expected_source ~= self._expected
+        or not markers or #markers < n or not first or first < 1 or first > n + 1 then return false end
+    for i = 1, n do
+        local p = markers[i]
+        local d = self._expected[index[p]]
+        if not d or d.p ~= p or not alive(p) or p:parent() ~= self.health_fill then return false end
+        local want = i >= first
+        if d.visible ~= want then
+            if p:set_visible(want) == false then return false end
+            d.visible = want
+        end
+        if p:visible() ~= want then return false end
+    end
+    return true
 end
 
 local function expected_has_valid_primitive(expected, index, p)
@@ -1483,10 +1409,10 @@ local function verify_perk_expected(self, kind, expected, index)
             end
         end
         if self._unit then
-            for i = 1, self._skin and 1 or 9 do
+            for i = 1, self._skin and 1 or 2 do
                 if not verify_perk_primitive(self, expected, index, self._shield[i], self.root)
-                    or (i <= 3 and not verify_perk_primitive(self, expected, index, self._armor_cut[i], self.root))
-                    or (i <= 2 and not verify_perk_primitive(self, expected, index, self._cross[i], self.root)) then return false end
+                    or (i == 1 and not verify_perk_primitive(self, expected, index, self._armor_cut[i], self.root))
+                    or not verify_perk_primitive(self, expected, index, self._cross[i], self.root) then return false end
             end
         end
         -- Verify the hidden armor cell too: it must stay hidden at zero capacity.
@@ -1556,7 +1482,6 @@ function G:destroy()
     self._armor_fill_poly = nil
     self._health_track_poly = nil
     self._marker_polys = nil
-    self._quad_vectors = nil
     self.health_fill = nil
     self._skin = nil
     self._armor_cut, self._shield, self._cross = nil, nil, nil

@@ -106,6 +106,14 @@ function _make_panel(name)
         b._visible = opts.visible ~= false
         b._layer = opts.layer or 0
         b._texture = opts.texture
+        if opts.texture == target and target ~= nil then
+            if fault=='factory' then error('refused') end
+            if fault=='refuse' or (fault=='partial' and _r7.bitmap_calls==2) then return nil end
+            if fault=='binding' then b._texture='foreign' end
+            function b:parent() return self._parent end
+            function b:texture_width() return fault=='dimensions' and 42 or 512 end
+            function b:texture_height() if fault=='getter' then error('height') end;return 256 end
+        end
         if type(opts.texture_rect) == "table" then
             local tr = opts.texture_rect
             b._texture_rect = { tr[1], tr[2], tr[3], tr[4] }
@@ -142,6 +150,7 @@ function _make_panel(name)
         end
         function b:set_texture_rect(x, y, w, h)
             _G._r7.set_texture_rect_calls = _G._r7.set_texture_rect_calls + 1
+            if _G._r7.add_fail then return false end
             self._texture_rect = { x, y, w, h }
         end
         self._children[b._name] = b
@@ -221,15 +230,17 @@ DB = {
 
 
 def _r7_lua(icon=False, icon_string_name=False, long_text=False, bags_count=None,
-            polygon=False):
+            textured=False, fault=''):
     lua, ok = _lua()
     if not ok:
         return lua, False
     lua.execute(R7_FIXTURE)
-    if not polygon:
-        lua.execute("Vector3 = nil")
+    lua.execute("Vector3 = nil")
     if icon:
         lua.execute(ICON_SETUP)
+    if textured:
+        from test_hud_r12_marks import install
+        install(lua, fault)
     if icon_string_name:
         lua.globals()._r7.texture_name_string = True
     if long_text:
@@ -504,7 +515,7 @@ class MissionR7PresentationTests(unittest.TestCase):
             }
             local before_font = label:font_size()
             local before_text = label:text()
-            kyohud.settings.hud_scale = 1.25
+            kyohud.settings.hud_scale = 1.055
             kyohud.hud.runtime:refresh_settings(managers.hud)
             local after_title = M._title_prim:text()
             local after_label = M._bags_label_prim:text()
@@ -595,6 +606,8 @@ class MissionR7BagIconTests(unittest.TestCase):
             Vector3, Idstring = factory(Vector3), factory(Idstring)
             kyohud.settings.enable_objectives = true
         """)
+        from test_hud_r12_marks import install
+        install(lua)
         lua.execute(INSTALL_DISPATCH)
         lua.execute(MOUNT_CERTIFY)
         self.assertTrue(lua.eval("kyohud.hud.mission._bg_oblique"))
@@ -763,68 +776,42 @@ class MissionR7BagIconTests(unittest.TestCase):
         self.assertIs(g.others_same, True)
 
 
-class MissionR7PolygonBackgroundTests(unittest.TestCase):
-    def _polygon_mesh_checks(self, lua):
-        lua.execute(r'''
-            local M = kyohud.hud.mission
-            local g = M._layout_cache
-            local poly = M._backgrounds
-            _poly = {
-                oblique = M._bg_oblique,
-                verified = M:_verify_backgrounds(),
-                bg_timer = poly.timer,
-                bg_title = poly.title,
-                bg_bags = poly.bags,
-                kinds = {
-                    poly.timer._kind, poly.title._kind, poly.bags._kind,
-                },
-                shapes = {
-                    { poly.timer:x(), poly.timer:y(), poly.timer:w(), poly.timer:h() },
-                    { poly.title:x(), poly.title:y(), poly.title:w(), poly.title:h() },
-                    { poly.bags:x(), poly.bags:y(), poly.bags:w(), poly.bags:h() },
-                },
-                counts = {
-                    #poly.timer._triangles, #poly.title._triangles, #poly.bags._triangles,
-                },
-                g = g,
-            }
-        ''')
-        p = lua.globals()._poly
-        self.assertIs(p.oblique, True)
-        self.assertIs(p.verified, True)
-        self.assertEqual([p.kinds[i] for i in range(1, 4)], ["polygon", "polygon", "polygon"])
-        for i in range(1, 4):
-            self.assertAlmostEqual(float(p.shapes[i][1]), 0.0)
-            self.assertAlmostEqual(float(p.shapes[i][2]), 0.0)
-            self.assertEqual(int(p.counts[i]), 6)
-        g = p.g
-        rw, rh = float(g.root_w), float(g.root_h)
-        d = rh * 0.13
-        tw = float(g.timer_bg["w"])
-        tx, twid = float(g.title_bg["x"]), float(g.title_bg["w"])
-        bx, bw = float(g.bags_bg["x"]), float(g.bags_bg["w"])
-        for i in range(1, 4):
-            self.assertAlmostEqual(float(p.shapes[i][3]), rw)
-            self.assertAlmostEqual(float(p.shapes[i][4]), rh)
-        timer = p.bg_timer._triangles
-        self.assertAlmostEqual(float(timer[1].x), 0.0)
-        self.assertAlmostEqual(float(timer[2].x), tw + d)
-        self.assertAlmostEqual(float(timer[3].x), tw - d)
-        title = p.bg_title._triangles
-        self.assertAlmostEqual(float(title[1].x), tx + d)
-        self.assertAlmostEqual(float(title[2].x), tx + twid + d)
-        self.assertAlmostEqual(float(title[3].x), tx + twid - d)
-        bags = p.bg_bags._triangles
-        self.assertAlmostEqual(float(bags[1].x), bx + d)
-        self.assertAlmostEqual(float(bags[2].x), bx + bw)
-        self.assertAlmostEqual(float(bags[3].x), bx + bw)
-        self.assertAlmostEqual(float(bags[1].y), 0.0)
-        self.assertAlmostEqual(float(bags[3].y), rh)
+class MissionR7MarkBackgroundTests(unittest.TestCase):
+    def _mask_checks(self, lua):
+        lua.execute(r"""
+            local M=kyohud.hud.mission
+            local g=M._layout_cache
+            assert(_r7.polygon_calls==0 and M._bg_oblique and M:_verify_backgrounds())
+            assert(registrations==1 and queries==2)
+            local d=.13*g.root_h
+            local edges={timer='right',title='band',bags='left'}
+            local last
+            for _,key in ipairs({'timer','title','bags'}) do
+                local p=M._backgrounds[key]
+                local base=g[key..'_bg']
+                local l=key=='timer' and 0 or d
+                local r=key=='bags' and 0 or d
+                assert(p._kind=='bitmap' and p:texture_name()==target)
+                assert(p:parent()==M._root_panel and p._layer==-1)
+                assert(math.abs(p:x()-(base.x-l))<.001 and p:y()==0)
+                assert(math.abs(p:w()-(base.w+l+r))<.001 and p:h()==g.root_h)
+                local a,b,c,e=RT:mark_crop(edges[key],p:w(),2*d)
+                local x,y,w,h=p:texture_rect()
+                assert(a and math.abs(x-a)<.001 and y==b and math.abs(w-c)<.001 and math.abs(h-e)<.001)
+                if last then
+                    for _,t in ipairs({0,.25,.5,.75,1}) do
+                        local delta=(p:x()+(1-t)*2*d) - (last:x()+last:w()-t*2*d)
+                        assert(math.abs(delta-g.gap)<.001)
+                    end
+                end
+                last=p
+            end
+        """)
 
-    def test_polygon_backgrounds_mesh_shape_and_stable_feed_cost(self):
-        lua, ok = _r7_lua(polygon=True)
+    def test_mask_backgrounds_shape_and_stable_feed_cost(self):
+        lua, ok = _r7_lua(textured=True)
         self.assertTrue(ok)
-        self._polygon_mesh_checks(lua)
+        self._mask_checks(lua)
         lua.execute(r'''
             local M = kyohud.hud.mission
             local ids = {
@@ -855,6 +842,7 @@ class MissionR7PolygonBackgroundTests(unittest.TestCase):
             _G._stable.polygon_calls = _G._r7.polygon_calls
             _G._stable.rect_calls = _G._r7.rect_calls
             _G._stable.bitmap_calls = _G._r7.bitmap_calls
+            assert(_G._r7.set_texture_rect_calls==0)
             _G._stable.color_calls = bg_color_calls
             _G._stable.same_bg = rawequal(M._backgrounds.timer, ids.timer)
                 and rawequal(M._backgrounds.title, ids.title)
@@ -876,15 +864,15 @@ class MissionR7PolygonBackgroundTests(unittest.TestCase):
             self.assertEqual(int(getattr(g, key)), 0,
                              f"stable feeds must not perform {key}")
 
-    def test_layout_change_reuses_polygons_and_repairs_drift(self):
-        lua, ok = _r7_lua(polygon=True)
+    def test_layout_change_reuses_masks_and_repairs_drift(self):
+        lua, ok = _r7_lua(textured=True)
         self.assertTrue(ok)
-        self._polygon_mesh_checks(lua)
+        self._mask_checks(lua)
         lua.execute(r'''
             local M = kyohud.hud.mission
             local ids = { M._backgrounds.timer, M._backgrounds.title, M._backgrounds.bags }
             _G._r7_reset()
-            kyohud.settings.hud_scale = 1.1
+            kyohud.settings.hud_scale = 1.05
             kyohud.hud.runtime:refresh_settings(managers.hud)
             local g = M._layout_cache
             _reuse = {
@@ -923,15 +911,16 @@ class MissionR7PolygonBackgroundTests(unittest.TestCase):
             _reuse.same_end = rawequal(M._backgrounds.title, p)
         ''')
         g = lua.globals()._reuse
-        self.assertEqual(int(g.cleared), 3)
-        self.assertEqual(int(g.added), 3)
+        self.assertEqual(int(g.cleared), 0)
+        self.assertEqual(int(g.added), 0)
         self.assertEqual(int(g.polygons), 0)
         self.assertEqual(int(g.rects), 0)
         self.assertIs(g.verified, True)
         self.assertIs(g.same, True)
         for i in range(1, 4):
-            self.assertAlmostEqual(float(g.shapes[i][1]), float(g.root_w))
+            self.assertLess(float(g.shapes[i][1]), float(g.root_w))
             self.assertAlmostEqual(float(g.shapes[i][2]), float(g.root_h))
+        self._mask_checks(lua)
         self.assertIs(g.shape_fail, False)
         self.assertIs(g.shape_repair, True)
         self.assertIs(g.color_fail, False)
@@ -942,17 +931,20 @@ class MissionR7PolygonBackgroundTests(unittest.TestCase):
         self.assertIs(g.visible_repair, True)
         self.assertIs(g.same_end, True)
 
-    def test_polygon_apply_failure_falls_back_to_rects_and_reports(self):
-        lua, ok = _r7_lua(polygon=True)
+    def test_crop_apply_failure_falls_back_to_rects_and_reports(self):
+        lua, ok = _r7_lua(textured=True)
         self.assertTrue(ok)
-        self._polygon_mesh_checks(lua)
+        self._mask_checks(lua)
         lua.execute(r'''
             local M = kyohud.hud.mission
             local root = M._root_panel
             local old = { M._backgrounds.timer, M._backgrounds.title, M._backgrounds.bags }
             _G._r7_reset()
             _G._r7.add_fail = true
-            kyohud.settings.hud_scale = 1.2
+            M._layout_cache.title_bg.w = M._layout_cache.title_bg.w+17
+            M:_sync_backgrounds()
+            assert(_r7.set_texture_rect_calls>0,'failed recrop not reached')
+            kyohud.settings.hud_scale = 1.05
             kyohud.hud.runtime:refresh_settings(managers.hud)
             _G._fb_apply = {
                 oblique = M._bg_oblique,
@@ -995,65 +987,60 @@ class MissionR7PolygonBackgroundTests(unittest.TestCase):
         self.assertEqual(int(g.polygon_retry), 0)
         self.assertIs(g.verified_after, True)
 
-    def test_polygon_creation_failures_fall_back_cleanly(self):
-        cases = (
-            ("vector3_missing", "Vector3 = nil", True),
-            ("no_polygon_method", "_G._r7.no_polygon_method = true", True),
-            ("polygon_throws", "_G._r7.polygon_throw = true", True),
-            ("polygon_nil", "_G._r7.polygon_nil = true", True),
-            ("polygon_no_api", "_G._r7.polygon_no_api = true", True),
-            ("polygon_partial", "_G._r7.polygon_fail_after = 1", False),
-            ("polygon_add_fail", "_G._r7.add_fail = true", True),
-            ("polygon_clear_fail", "_G._r7.clear_fail = true", True),
-        )
-        for name, setup, _ in cases:
+    def test_mask_creation_failures_fall_back_cleanly(self):
+        for name in ('missing','db','entry','factory','refuse','partial','dimensions','binding','getter'):
             with self.subTest(case=name):
-                lua, ok = _lua()
+                lua, ok = _r7_lua(textured=True, fault=name)
                 self.assertTrue(ok)
-                lua.execute(R7_FIXTURE)
-                lua.execute(INSTALL_DISPATCH)
-                # Apply the failure setup BEFORE mount, before parents exist.
-                lua.execute(setup)
-                lua.execute(MOUNT_CERTIFY)
-                lua.execute(r'''
-                    local M = kyohud.hud.mission
-                    local root = M._root_panel
-                    _G._fb = {
-                        oblique = M._bg_oblique,
-                        verified = M:_verify_render(),
-                        kinds = {
-                            M._backgrounds.timer._kind,
-                            M._backgrounds.title._kind,
-                            M._backgrounds.bags._kind,
-                        },
-                        timers = root:child("mission_timer_bg") == M._backgrounds.timer,
-                        titles = root:child("mission_title_bg") == M._backgrounds.title,
-                        bags = root:child("mission_bags_bg") == M._backgrounds.bags,
-                    }
-                    local poly_alive = 0
-                    for _, child in pairs(root._children) do
-                        if child._kind == "polygon" then poly_alive = poly_alive + 1 end
+                lua.execute(r"""
+                    local M=kyohud.hud.mission
+                    assert(M:_verify_render() and not M._bg_oblique and _r7.polygon_calls==0)
+                    for _,key in ipairs({'timer','title','bags'}) do
+                        local p=M._backgrounds[key]
+                        assert(p and p._kind=='rect' and M._root_panel:child('mission_'..key..'_bg')==p)
                     end
-                    _G._fb.poly_alive = poly_alive
-                ''')
-                g = lua.globals()._fb
-                self.assertIs(g.verified, True)
-                self.assertIs(g.oblique, False)
-                self.assertEqual([g.kinds[i] for i in range(1, 4)], ["rect", "rect", "rect"])
-                self.assertIs(g.timers, True)
-                self.assertIs(g.titles, True)
-                self.assertIs(g.bags, True)
-                self.assertEqual(int(g.poly_alive), 0)
+                    for _,p in pairs(M._root_panel._children) do
+                        assert(p._texture~=target and p._kind~='polygon')
+                    end
+                    local count=_r7.bitmap_calls
+                    _dispatch_feed(126); _dispatch_feed(127)
+                    assert(M:_verify_render() and _r7.bitmap_calls==count)
+                """)
 
-    def test_corrupt_polygon_api_falls_back_to_rects_on_sync(self):
-        lua, ok = _r7_lua(polygon=True)
+    def test_partial_removal_retries_and_foreign_name_is_never_adopted(self):
+        lua, ok = _r7_lua(textured=True)
         self.assertTrue(ok)
-        self._polygon_mesh_checks(lua)
+        self._mask_checks(lua)
+        lua.execute(r"""
+            local M=kyohud.hud.mission
+            local root=M._root_panel
+            local old=M._backgrounds.title
+            local remove=root.remove
+            root.remove=function(self,p) if p~=old then return remove(self,p) end end
+            old._texture='wrong'
+            _dispatch_feed(125)
+            assert(not M:_verify_backgrounds() and root:child('mission_title_bg')==old)
+            root.remove=remove
+            _dispatch_feed(126)
+            assert(M:_verify_render() and not alive(old) and not M._bg_oblique)
+            local p=M._backgrounds.bags
+            root:remove(p)
+            local foreign=root:rect({name='mission_bags_bg',x=0,y=0,w=5,h=5})
+            _dispatch_feed(127)
+            assert(not M:_verify_backgrounds() and root:child('mission_bags_bg')==foreign and foreign:w()==5)
+            root:remove(foreign);_dispatch_feed(128)
+            assert(M:_verify_render() and M._backgrounds.bags~=foreign)
+        """)
+
+    def test_corrupt_texture_falls_back_to_rects_on_sync(self):
+        lua, ok = _r7_lua(textured=True)
+        self.assertTrue(ok)
+        self._mask_checks(lua)
         lua.execute(r'''
             local M = kyohud.hud.mission
             local root = M._root_panel
             local p = M._backgrounds.timer
-            p.clear = nil
+            p._texture = "stale"
             _G._api = { verify_bad = M:_verify_backgrounds() }
             _G._dispatch_feed(125)
             _G._api.verify_after = M:_verify_render()

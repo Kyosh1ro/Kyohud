@@ -1,4 +1,5 @@
 """Drop-in client: a visible host card only replaces channels it can render."""
+import itertools
 import unittest
 
 from test_hud_crew_native_colors import ACTORS, NATIVE_WRITERS, SCHEDULER, SEAM
@@ -130,8 +131,8 @@ assert(card.root:visible() and C:_verify_render() and C._native_coverage[2].peer
     'visible host card before any qualified vitals')
 assert(card._health_fill:w() == 0 and card._downs_text:text() == '--')
 assert(hp:color().r == 1 and ap:color().r == 1 and rev_text:text() == '3x')
-assert(bg:alpha() == .7 and hp:alpha() == 1 and ap:alpha() == 1 and rev_bg:alpha() == .8,
-    'native fallback is actually exposed')
+assert(card._armor_fill:w() == 0 and not C._native_coverage[2].health and not C._native_coverage[2].armor)
+assert(native_ring_hidden() and native_badge_hidden(), 'first certified wait must replace stale stock art')
 assert(interaction:visible() == false and interaction:alpha() == .6)
 '''
 
@@ -150,6 +151,59 @@ def dropin_runtime():
 
 
 class CrewDropInH5Tests(unittest.TestCase):
+    def test_first_publications_are_visible_at_each_handoff_in_all_six_orders(self):
+        messages = {'health': '65,.4', 'armor': '80,.3', 'revives': '4,true'}
+        for order in itertools.permutations(messages):
+            with self.subTest(order=order):
+                lua = dropin_runtime()
+                lua.execute(r'''
+                    local function exposed(p)
+                        local a = 1
+                        while p do
+                            if not p:visible() then return false end
+                            a = a * p:alpha()
+                            p = p:parent()
+                        end
+                        return a > 0
+                    end
+                    function check(h, ar, d)
+                        assert(card == C._cards[2] and C:_verify_render() and exposed(card.root))
+                        assert(exposed(card._hp_bg) and exposed(card._ar_bg) and exposed(card._downs_text))
+                        assert(card._downs_text:text() == d and card._downs_text:w() > 0, 'downs at handoff')
+                        assert(math.abs(card._health_fill:w()/card._hp_bg:w() - (h or 0)) < .001, 'HP at handoff')
+                        assert(math.abs(card._armor_fill:w()/card._ar_bg:w() - (ar or 0)) < .001, 'armor at handoff')
+                        assert(not h or exposed(card._health_fill))
+                        assert(not ar or exposed(card._armor_fill))
+                        assert(h or (exposed(card._health_text) and card._health_text:text() == '--'))
+                        for _,leaf in ipairs({hp,ap,bg,rev_text,rev_arrow,rev_bg}) do
+                            assert(not exposed(leaf) and leaf:alpha() == 0, 'exposed stock artwork')
+                        end
+                        assert(not interaction:visible() and interaction:alpha() == .6 and _parent_writes == 0)
+                    end
+                    check(nil,nil,'--')
+                ''')
+                seen = set()
+                for key, t in zip(order, (1.57, 1.63, 1.69)):
+                    lua.execute(f'UnitNetworkHandler:set_{key}(host_unit,{messages[key]},host)')
+                    seen.add(key)
+                    args = (.65 if 'health' in seen else None, .8 if 'armor' in seen else None,
+                            '3' if 'revives' in seen else '--')
+                    for step in ('', f'frame({t - .05}); assert(not C._update_ran_now)', f'frame({t})'):
+                        lua.execute(step)
+                        lua.globals().check(*args)
+                lua.execute(r'''
+                    UnitNetworkHandler:set_health(host_unit,90,.4,host)
+                    check(.9,.8,'3')
+                    for _,dt in ipairs({.01,.05,.12,.23}) do
+                        _KY_step_animations(dt); assert(not _KY_ANIM_ERROR); check(.9,.8,'3')
+                    end
+                    UnitNetworkHandler:set_health(host_unit,0,.4,host)
+                    check(0,.8,'3'); assert(not card._health_text:visible())
+                    UnitNetworkHandler:set_armor(host_unit,0,.3,host); check(0,0,'3')
+                    UnitNetworkHandler:set_revives(host_unit,3,false,host); check(0,0,'2')
+                    status(); status(); check(1,.8,'3')
+                ''')
+
     def test_first_host_status_arrives_after_unit_binding_but_before_roster_poll(self):
         lua = dropin_runtime()
         lua.execute(r'''
@@ -183,7 +237,7 @@ class CrewDropInH5Tests(unittest.TestCase):
             local s = A:get_actor(2)
             assert(s and s.health and s.health.ratio == 0, 'real zero from new unit lost')
             assert(not s.armor and not s.revives and not s.downs and card._downs_text:text() == '--')
-            assert(hp:alpha() == 0 and ap:alpha() ~= 0 and rev_bg:alpha() ~= 0)
+            assert(native_ring_hidden() and native_badge_hidden() and not card._health_text:visible())
         ''')
 
     def test_vanilla_host_first_publications_cover_only_the_drawn_channels(self):
@@ -191,15 +245,15 @@ class CrewDropInH5Tests(unittest.TestCase):
             -- Vanilla host: no SuperBLT health packet. Each native RPC is independent.
             UnitNetworkHandler:set_armor(host_unit, 80, .3, host)
             frame(1.52)
-            assert(not C._update_ran_now and ap:alpha() == 1, 'live data alone is not presentation')
+            assert(not C._update_ran_now and native_ring_hidden() and native_badge_hidden())
             frame(1.57)
             assert(C._native_coverage[2].armor and not C._native_coverage[2].health)
-            assert(ap:alpha() == 0 and bg:alpha() == .7 and hp:alpha() == 1 and rev_bg:alpha() == .8)
+            assert(native_ring_hidden() and native_badge_hidden())
             UnitNetworkHandler:set_health(host_unit, 65, .4, host)
             frame(1.63)
             assert(C:_verify_render() and C._cards[2] == card)
             assert(math.abs(card._health_fill:w()/card._hp_bg:w() - .65) < .001)
-            assert(native_ring_hidden() and card._downs_text:text() == '--' and rev_bg:alpha() == .8)
+            assert(native_ring_hidden() and card._downs_text:text() == '--' and native_badge_hidden())
             _KY_step_animations(.06)
             assert(_KY_ANIM_ERROR == nil and hp:color().r > .65 and native_ring_hidden(),
                 'first health tween resumes after acquisition without re-exposing the ring')

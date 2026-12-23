@@ -162,7 +162,11 @@ function Panel:set_shape(x, y, w, h)
     self._x = x; self._y = y; self._w = w; self._h = h
 end
 function Panel:set_position(x, y) self._x = x; self._y = y end
-function Panel:set_text(t) self._text = tostring(t) end
+function Panel:set_text(t) self._text = tostring(t); self._ranges = nil end
+function Panel:set_range_color(first, last, color)
+    self._ranges = self._ranges or {}
+    for i=first+1,last do self._ranges[i]=color end
+end
 function Panel:set_image(texture,x,y,w,h)
     self._texture=texture
     if x~=nil then self._texture_rect={x,y,w,h} end

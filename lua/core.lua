@@ -992,6 +992,7 @@ function KH:handle_buff_event(event, source_id, data, source_type, defer_targets
         if event == "activate" then
             -- Full snapshots can drop fields (e.g. no count after a reactivation).
             source.value, source.stack_count, source.interval, source.value_kind = nil, nil, nil, nil
+            source.progress = nil
         end
         if type(data) == "table" then
             for key, value in pairs(data) do
@@ -1777,16 +1778,37 @@ local function remove_child(parent, name, child, unindexed)
     return true
 end
 
--- Width includes the slant. Match the triangles used by the combat canvas.
-function KH.DrawCombatFacet(panel, x, y, w, h, slant, color, alpha, layer)
-    if slant == 0 then
-        panel:rect({x=x, y=y, w=w, h=h, color=color, alpha=alpha, layer=layer})
-        return
+-- Paint on the owned canvas, not through the retained-view adapter: a
+-- refused optional bitmap must not enter the list of required live leaves.
+function KH.DrawCombatMark(panel, kind, x, y, w, h, slant, color, alpha, layer, owner)
+    local rt = KH.hud and KH.hud.runtime
+    if rt and rt.mark_bitmap and (slant > 0 or kind ~= "band") then
+        local root = panel
+        if panel == KH._heist_score_view then root, owner = panel.panel, panel end
+        local p, mark = rt:mark_bitmap(root, {x=x, y=y, w=w, h=h,
+            color=color, alpha=alpha, layer=layer}, kind, slant)
+        if p then
+            if owner then
+                local list = owner.marks or {}
+                owner.marks = list
+                list[#list+1] = mark
+            end
+            if root ~= panel then panel[#panel+1] = p end
+            return p
+        end
+        if mark == false then return end
     end
-    local a, b = Vector3(slant, 0, 0), Vector3(w, 0, 0)
-    local c, d = Vector3(w - slant, h, 0), Vector3(0, h, 0)
-    panel:polygon({x=x, y=y, w=w, h=h, triangles={a,b,c,a,c,d},
-        color=color, alpha=alpha, layer=layer})
+    -- Keep the seam centred without overdrawing two translucent plates.
+    if kind == "band" then
+        x, w = x + slant * .5, w - slant
+    elseif kind == "hole_l" or kind == "hole_r" then
+        x, y, w, h = x+w/6, y+h/12, 2*w/3, 5*h/6
+    end
+    return panel:rect({x=x, y=y, w=w, h=h, color=color, alpha=alpha, layer=layer})
+end
+
+function KH.DrawCombatFacet(panel, x, y, w, h, slant, color, alpha, layer, owner)
+    return KH.DrawCombatMark(panel, "band", x, y, w, h, slant, color, alpha, layer, owner)
 end
 
 -- Short-lived construction adapter for retained cells and the total score.
@@ -1813,7 +1835,7 @@ function KH:CreateCombatView(name)
 end
 
 function View:intact()
-    if not alive(self.panel) then return false end
+    if not alive(self.panel) or (self.marks and not KH.hud.runtime:marks_valid(self.marks)) then return false end
     for i = 1, #self do
         if not alive(self[i]) then return false end
     end
@@ -1837,6 +1859,7 @@ end
 
 function View:reset()
     if self.panel:clear() == false then error("HUD clear refused") end
+    self.marks = nil
     for i = #self, 1, -1 do self[i] = nil end
 end
 
@@ -2114,6 +2137,16 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
     end
     if not dynamic then
         KH.DrawBuffCellFrame(panel, frame_x, frame_y, frame_w, frame_h, buff_alpha * 0.72, 98, buff.frame_color)
+    end
+    -- Maniac's best shared absorption is a capacity ratio, not time left.
+    -- Keep it on the lower inside edge, clear of the icon and the timer.
+    if buff.capacity_ratio then
+        local w = buff_size
+        local h = math.max(1, math.min(3, layout.frame_pad_y))
+        local x, y = pos.x - w * 0.5, frame_y + frame_h - h
+        panel:rect({name="maniac_track", x=x, y=y, w=w, h=h, layer=102, color=Color.black, alpha=buff_alpha})
+        panel:rect({name="maniac_fill", x=x, y=y, w=w * buff.capacity_ratio, h=h, layer=103,
+            color=HUD_ACCENT_COLOR, alpha=buff_alpha})
     end
     if view then view.first = #view + 1 end
     local params = {
@@ -2497,6 +2530,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
     if view and view.layout == layout.revision and view.alpha == alpha and view.font == font
             and view.buff == buff and view.dynamic == dynamic and view.label == label and view.placement == placement
             and (not buff or (view.value == buff.value_text and view.split == buff.value_text_split
+                and view.capacity_ratio == buff.capacity_ratio
                 and view.stack == buff.stack_text and view.color == buff.color and view.frame == buff.frame_color
                 and view.texture == icon.texture and view.rotation == icon.rotation and view.crop == rect
                 and (not rect or (view.u == rect[1] and view.v == rect[2] and view.w == rect[3] and view.h == rect[4]))
@@ -2520,6 +2554,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
                 view.timer_text, view.timer_color, view.timer_alpha = timer_text, timer_color, timer_alpha
                 if buff then
                     view.value, view.split, view.stack = buff.value_text, buff.value_text_split, buff.stack_text
+                    view.capacity_ratio = buff.capacity_ratio
                     view.color, view.frame = buff.color, buff.frame_color
                     view.texture, view.rotation, view.crop = icon.texture, icon.rotation, rect
                     if rect then view.u, view.v, view.w, view.h = rect[1], rect[2], rect[3], rect[4] end

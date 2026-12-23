@@ -78,8 +78,8 @@ tweak_data.point_of_no_returns = tweak_data.point_of_no_returns or {
 do
     local prev_text = managers.localization and managers.localization.text
     local pnr_loc_map = {
-        ky_hud_pnr_inside = "INSIDE",
-        ky_hud_pnr_outside = "OUTSIDE",
+        ky_hud_pnr_inside = "STAY IN THE ZONE",
+        ky_hud_pnr_outside = "ESCAPE NOW!",
         ky_hud_pnr_title = "POINT OF NO RETURN",
         hud_assault_point_no_return_in = "POINT OF NO RETURN IN",
         hud_assault_point_no_return = "POINT OF NO RETURN",
@@ -616,8 +616,8 @@ class AlertsStandardPnrReplacementTests(unittest.TestCase):
                 "RED: pnr_timer text for 65.1s must be '01:05', got " .. tostring(pnr_timer:text()))
             assert(AL._root_panel:child("pnr_status") == nil,
                 "R7: feed must not create status text")
-            assert(pnr_title:text() == title_text,
-                "R7: feed must not replace the PNR title")
+            assert(title_text == "ESCAPE NOW!" and pnr_title:text() == "STAY IN THE ZONE",
+                "the same countdown must reflect the inside transition on the same title")
             assert(AL:_verify_render() == true,
                 "RED: AL:_verify_render() must remain true after feed(65.1, true)")
 

@@ -32,8 +32,8 @@ init()
 """
 
 
-def play():
-    vm = runtime()
+def play(marked=False):
+    vm = classic.combat() if marked else runtime()
     vm.execute(GEOMETRY)
     return vm
 
@@ -53,7 +53,7 @@ class RetainedGeometryTests(unittest.TestCase):
         """)
 
     def test_combat_style_switch_repaints_medal_and_banner_without_restarting(self):
-        play().execute(r"""
+        play(True).execute(r"""
             kh.settings.combat_style=1; announcements()
             kh._special_kill_banner.multikill_style=false
             local card=kh._medal_card; card.icon.rotation=135
@@ -65,13 +65,13 @@ class RetainedGeometryTests(unittest.TestCase):
             assert(not alive(banner) and new_banner.color==Color.white)
             assert(#leaves('text',new_banner.parent)==1 and #leaves('gradient',new_banner.parent)==0)
             local arrows=0
-            for _,p in ipairs(leaves('polygon',new_banner.parent)) do
-                if #p.triangles==3 then arrows=arrows+1 end
+            for _,p in ipairs(marks(new_banner.parent)) do
+                if p.rect[2]==114 or p.rect[2]==170 then arrows=arrows+1 end
             end
             assert(arrows==6)
             local view=kh._feed_medal_view; local title=view.title
             assert(not alive(old) and title.label=='AWARD' and title.color==Color.white)
-            local plates=leaves('polygon',view.panel); local icon=assert(bitmap('mark'))
+            local plates=marks(view.panel); local icon=assert(bitmap('mark'))
             assert(#plates==2 and #leaves('text',view.panel)==1)
             assert(icon.rotation==135 and icon.rect[3]==20 and icon.x+icon.width<=title.x)
             assert(title.x+title.width<=view.x+view.w and plates[1].color==kh.HUD_ACCENT_COLOR)
@@ -84,14 +84,14 @@ class RetainedGeometryTests(unittest.TestCase):
         """)
 
     def test_facets_multikill_progress_and_special_priority(self):
-        play().execute(r"""
+        play(True).execute(r"""
             kh.settings.combat_style=2
             for i=1,3 do kh:add_kill('Guard',5,true) end
             local combo=kh._kill_combo
             local function filled()
                 local view=kh._feed_banner_view
                 local count=0
-                for _,p in ipairs(leaves('polygon',view.panel)) do
+                for _,p in ipairs(marks(view.panel)) do
                     if p.width==6*(5/6) and p.height==12*(5/6) and p.alpha>.7 and p.color~=Color.black then
                         count=count+1
                         assert(p.x+p.width<=view.title.x or p.x>=view.title.x+view.title.width)
@@ -108,7 +108,7 @@ class RetainedGeometryTests(unittest.TestCase):
             assert(label('Priority') and not label('PRIORITY') and filled()==10 and violations==0)
         """)
     def test_multikill_facets_keep_three_slots_inside_each_bevel(self):
-        play().execute(r"""
+        play(True).execute(r"""
             kh.settings.combat_style=2
             for i=1,6 do
                 kh:add_kill('Guard',5,true)
@@ -116,7 +116,7 @@ class RetainedGeometryTests(unittest.TestCase):
                     tick(clock+.2)
                     local view=assert(kh._feed_banner_view)
                     local left,right,lit=0,0,0
-                    for _,p in ipairs(leaves('polygon',view.panel)) do
+                    for _,p in ipairs(marks(view.panel)) do
                         if p.height==12*(5/6) or p.height==14*(5/6) then
                             -- Include unlit outlines and the glow around filled slots.
                             assert(p.x>=view.x+12 and p.x+p.width<=view.x+view.w-12,'edge clearance')
@@ -135,7 +135,7 @@ class RetainedGeometryTests(unittest.TestCase):
         """)
 
     def test_medal_facets_fit_long_titles_and_keep_weapon_chevrons(self):
-        play().execute(r"""
+        play(True).execute(r"""
             kh.settings.combat_style=2
             local mt=getmetatable(native)
             function mt:text_rect() return 0,0,#self.label*self.font_size*.7,self.font_size end
@@ -150,8 +150,8 @@ class RetainedGeometryTests(unittest.TestCase):
             tick(100.3); local view=kh._feed_medal_view
             assert(not bitmap('shield') and view.title.label=='STREAK')
             local arrows=0
-            for _,p in ipairs(leaves('polygon',view.panel)) do
-                if #p.triangles==3 then
+            for _,p in ipairs(marks(view.panel)) do
+                if p.rect[2]==114 or p.rect[2]==170 then
                     arrows=arrows+1
                     assert(p.x+p.width<=view.title.x or p.x>=view.title.x+view.title.width)
                 end
@@ -202,7 +202,7 @@ class SmallSurfaceTests(unittest.TestCase):
     def test_facets_row_switch_preserves_order_and_continuous_total(self):
         for limit in range(1, 6):
             with self.subTest(limit=limit):
-                vm = play()
+                vm = play(True)
                 vm.globals().limit = limit
                 vm.execute(r"""
                     kh.settings.killfeed_size=limit; kh.settings.combat_style=1
@@ -212,7 +212,7 @@ class SmallSurfaceTests(unittest.TestCase):
                     kh.settings.combat_style=2; tick(100.3)
                     local row=kh._killfeed_row
                     assert(not alive(old.panel) and row.count==limit and row.score_text=='+21')
-                    local sum=leaves('polygon',row.score)
+                    local sum=marks(row.score)
                     assert(#sum==1 and sum[1].color==kh.KILLFEED_SCORE_COLOR)
                     assert(label('+21').color~=sum[1].color and #leaves('gradient',row.panel)==0)
                     local edge=row.score.x+row.score.width
@@ -220,7 +220,7 @@ class SmallSurfaceTests(unittest.TestCase):
                         local card=row[slot]; local i=6-limit+slot
                         assert(card.kill==kh._kills[slot] and card.label=='Guard'..i)
                         assert(card.panel.x>=edge and label('+'..i).parent==card.panel)
-                        local plates=leaves('polygon',card.panel)
+                        local plates=marks(card.panel)
                         assert(#plates==2 and plates[2].color==kh.HUD_ACCENT_COLOR)
                         assert(label(card.label).x>=plates[2].width)
                         edge=card.panel.x+card.panel.width
@@ -232,7 +232,7 @@ class SmallSurfaceTests(unittest.TestCase):
                 """)
 
     def test_facets_action_sentry_and_penalty_on_transient_canvas(self):
-        play().execute(r"""
+        play(True).execute(r"""
             kh.settings.combat_style=2; kh.settings.killfeed_size=5
             reject=function(name) return name=='kyohud_cards' end
             kh:AddActionEntry('pager_answered','Radio',5,{texture='radio',rotation=25})
@@ -241,17 +241,17 @@ class SmallSurfaceTests(unittest.TestCase):
             assert(not kh._killfeed_row and bitmap('radio').rotation==25)
             assert(label('+5').color==kh.STEALTH_KILLFEED_COLOR and label('+6').color==Color.white)
             assert(label('-1000').color==kh.RENDER_CACHES.killfeed_negative_score_color)
-            local sum=assert(label('-989')); local plate=leaves('polygon',kh._panel)[1]
+            local sum=assert(label('-989')); local plate=marks(kh._panel)[1]
             assert(plate.color==kh.KILLFEED_SCORE_PENALTY_COLOR and sum.color~=plate.color)
             reject=nil; tick(100.3)
-            assert(kh._killfeed_row.count==3 and #leaves('polygon',kh._panel)==0)
+            assert(kh._killfeed_row.count==3 and #marks(kh._panel)==0)
             assert(label('-989').parent==kh._killfeed_row.score and violations==0)
         """)
 
     def test_long_cards_keep_their_score_and_fit_during_entry(self):
         for style in (1, 2):
             with self.subTest(style=style):
-                vm = play()
+                vm = play(True)
                 vm.globals().style = style
                 vm.execute(r"""
                     kh.settings.combat_style=style
@@ -261,10 +261,10 @@ class SmallSurfaceTests(unittest.TestCase):
                     if style==2 then
                         for slot=1,5 do
                             local card=kh._killfeed_row[slot].panel
-                            local faces=leaves('polygon',card)
+                            local faces=marks(card)
                             assert(#faces==2, 'wide clipped card lost its bevel')
                             local name,score=unpack(leaves('text',card))
-                            assert(name.x>=faces[2].width and score.x+score.width<=card.width-faces[1].triangles[1][1])
+                            assert(name.x>=faces[2].width and score.x+score.width<=card.width-math.min(6, faces[2].width-2))
                         end
                     end
                     local names,scores=0,0

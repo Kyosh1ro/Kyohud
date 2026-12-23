@@ -251,13 +251,61 @@ local function handoff(v)
     stock[channel.width](manager, current, total)
 end
 
+-- HUDInteraction:_animate_interaction_complete runs for .6 s. The hide
+-- comes after PlayerStandard clears the action but *before* object acceptance.
+-- Echo just the completed blue track, never a success marker or an extra RPC.
+local END_LINE, FADE = "kyohud_hold_end", .6
+local function end_alpha(a)
+    local line, parent = M.line, M.line_parent
+    if not alive(parent) or not attached(parent, END_LINE, line) then return false end
+    if a <= 0 then
+        line:set_visible(false)
+        if line:visible() then parent:remove(line); M.line = nil end
+        return true
+    end
+    if H.runtime._root_panel ~= parent or not visible(parent) or not enabled() then return false end
+    line:set_alpha(a)
+    if not line:visible() then line:set_visible(true) end
+    return line:visible() and math.abs(line:alpha()-a) < .005
+end
+local function stop_end()
+    M.remaining = nil
+    pcall(end_alpha, 0)
+end
+local function finish(v)
+    local parent = v.parent
+    if not enabled() or H.runtime._manager ~= v.manager or v.manager[v.channel.field] ~= v.native
+        or v.state._unit ~= managers.player:player_unit() or not alive(v.state._unit)
+        or not alive(parent) or parent ~= H.runtime._root_panel or not attached(parent, NAME, v.root)
+        or not visible(v.root) or not attached(v.root, "track", v.track) then return end
+    local line = M.line
+    if parent ~= M.line_parent or not alive(line) then
+        if parent:child(END_LINE) then return end
+        line = parent:rect({name=END_LINE, layer=2, color=Color(1, FILL_R, FILL_G, FILL_B), visible=false})
+        M.line, M.line_parent = line, parent
+    end
+    if not attached(parent, END_LINE, line) then return end
+    local x, y, w = v.x + TRACK_X, v.y + TRACK_Y, v.track:w()
+    if not (w > 0) then return end
+    line:set_shape(x, y, w, TRACK_H)
+    if shape(line, x, y, w, TRACK_H) and end_alpha(1) then M.remaining = FADE end
+end
+function M:animate_end(dt)
+    if not finite(dt) or dt < 0 or dt >= self.remaining then stop_end(); return end
+    if dt == 0 then return end
+    self.remaining = self.remaining - dt
+    local ok, shown = pcall(end_alpha, self.remaining/FADE)
+    if not ok or not shown then stop_end() end
+end
+
 function M:refresh_settings(manager)
+    if self.remaining and not enabled() then stop_end() end
     if self.active and self.active.manager == manager and not enabled() then handoff(self.active) end
 end
 
 function M:destroy()
     -- The foundation owns the tree during teardown. Never revive a circle here.
-    self.active, self.view = nil, nil
+    self.active, self.view, self.remaining, self.line, self.line_parent = nil, nil, nil, nil, nil
 end
 
 -- HUDInteraction:set_bar_valid unconditionally sets the circle image before
@@ -289,6 +337,7 @@ end
 -- These manager methods only relay presentation. A PostHook on SHOW
 -- would be too late: stock would already have constructed the circle.
 local function show(channel, manager, current, total, ...)
+    if M.remaining and manager == H.runtime._manager then stop_end() end
     if M.active then
         if M.active.manager ~= manager or M.active.channel ~= channel then
             return stock[channel.show](manager, current, total, ...)
@@ -338,9 +387,13 @@ end
 local function hide(channel, manager, ...)
     local v = M.active
     if v and v.manager == manager and v.channel == channel then
+        local native = manager[channel.field]
+        if native and not native._interact_circle and (...) == true then
+            local ok = pcall(finish, v)
+            if not ok or not M.remaining then stop_end() end
+        end
         retire(v)
-        -- Completion precedes can_interact; no success animation here.
-        if not manager[channel.field] or not manager[channel.field]._interact_circle then return end
+        if not native or not native._interact_circle then return end
     end
     return stock[channel.hide](manager, ...)
 end

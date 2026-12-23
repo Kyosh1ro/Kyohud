@@ -717,12 +717,9 @@ class CrewCardStateAboveTests(unittest.TestCase):
         self.assertIsNotNone(gk._hp_r_before, "health fill color captured before")
         self.assertAlmostEqual(float(gk._hp_r_after), float(gk._hp_r_before), places=2,
             msg="peer health color unchanged during downed state")
-        self.assertLessEqual(float(gk._bd_r), 0.1,
-            "root/backdrop remains dark R<=.1")
-        self.assertLessEqual(float(gk._bd_g), 0.1,
-            "root/backdrop remains dark G<=.1")
-        self.assertLessEqual(float(gk._bd_b), 0.1,
-            "root/backdrop remains dark B<=.1")
+        self.assertAlmostEqual(float(gk._bd_r), 18/255, places=3)
+        self.assertAlmostEqual(float(gk._bd_g), 26/255, places=3)
+        self.assertAlmostEqual(float(gk._bd_b), 34/255, places=3)
         self.assertAlmostEqual(float(gk._bd_alpha_after), float(g._bd_alpha_before), places=2,
             msg="backdrop alpha unchanged")
 

@@ -22,37 +22,6 @@ local combo_label = KH.combo_label
 -- Render-only constants grouped in C table
 -- ═══════════════════════════════════════════════════
 
--- Helper functions (faithfully moved from core.lua)
-local function chevron_triangles(w, h, direction)
-    if direction > 0 then
-        return {
-            Vector3(0, 0, 0),
-            Vector3(0, h, 0),
-            Vector3(w, h * 0.5, 0),
-        }
-    end
-    return {
-        Vector3(w, 0, 0),
-        Vector3(w, h, 0),
-        Vector3(0, h * 0.5, 0),
-    }
-end
-
-local function inset_chevron_triangles(w, h, direction, inset)
-    if direction > 0 then
-        return {
-            Vector3(inset, inset, 0),
-            Vector3(inset, h - inset, 0),
-            Vector3(w - inset, h * 0.5, 0),
-        }
-    end
-    return {
-        Vector3(w - inset, inset, 0),
-        Vector3(w - inset, h - inset, 0),
-        Vector3(inset, h * 0.5, 0),
-    }
-end
-
 local C = {
     KILL_SCROLL_TIME = 0.2,
     KILLFEED_FRAME_CLEARANCE = 1.5,
@@ -71,12 +40,14 @@ local C = {
     BANNER_CHEVRON_TEXT_GAP = 5,
     -- Multikill chevron rendering
     MULTIKILL_CHEVRON_GLOW_DX = 1,
-    MULTIKILL_CHEVRON_HOLE_INSET = 1,
     MULTIKILL_CHEVRON_OUTLINE_ALPHA = 0.26,
     MULTIKILL_CHEVRON_HOLE_ALPHA = 0.7,
     MULTIKILL_CHEVRON_GLOW_ALPHA = 0.18,
     -- Tables for chevron shapes and text glow
-    MULTIKILL_CHEVRON_SHAPES = {},
+    MULTIKILL_CHEVRON_SHAPES = {
+        [-1] = {fill="arrow_l", hole="hole_l"},
+        [1] = {fill="arrow_r", hole="hole_r"},
+    },
     TEXT_GLOW_OFFSETS = {
         { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 },
     },
@@ -93,22 +64,6 @@ C.MULTIKILL_CHEVRON_GLOW_H = C.MULTIKILL_CHEVRON_H + 2
 
 local function snap(value)
     return math.floor(value + .5)
-end
-
--- Scale the actual triangle vertices as well as Diesel's polygon boxes.
--- Only rebuild the two directions when the local combat scale changes.
-local function scale_chevrons(k)
-    if C.scale == k then return end
-    C.scale = k
-    local w, h = C.MULTIKILL_CHEVRON_W * k, C.MULTIKILL_CHEVRON_H * k
-    local glow_w, glow_h = C.MULTIKILL_CHEVRON_GLOW_W * k, C.MULTIKILL_CHEVRON_GLOW_H * k
-    for direction = -1, 1, 2 do
-        C.MULTIKILL_CHEVRON_SHAPES[direction] = {
-            fill = chevron_triangles(w, h, direction),
-            glow = chevron_triangles(glow_w, glow_h, direction),
-            hole = inset_chevron_triangles(w, h, direction, C.MULTIKILL_CHEVRON_HOLE_INSET * k),
-        }
-    end
 end
 
 -- ═══════════════════════════════════════════════════
@@ -191,7 +146,7 @@ local function multikill_chevron_fill(count)
 end
 
 -- Draw multikill chevrons (moved from core.lua lines 924-987)
-local function draw_multikill_chevrons(panel, x, y, direction, color, alpha, layer, filled)
+local function draw_multikill_chevrons(panel, x, y, direction, color, alpha, layer, filled, owner)
     local shapes = C.MULTIKILL_CHEVRON_SHAPES[direction > 0 and 1 or -1]
     local start_x = math.floor(x + 0.5)
     local center_y = math.floor(y + 0.5)
@@ -204,58 +159,26 @@ local function draw_multikill_chevrons(panel, x, y, direction, color, alpha, lay
         local arrow_x = start_x + (slot - 1) * (C.MULTIKILL_CHEVRON_W * C.scale + C.MULTIKILL_CHEVRON_GAP * C.scale)
         local rank = direction > 0 and (slots - slot + 1) or slot
 
+        local w,h = C.MULTIKILL_CHEVRON_W * C.scale, C.MULTIKILL_CHEVRON_H * C.scale
         if rank <= filled then
             local prominence = 1 - (rank - 1) / (slots - 1)
             local slot_alpha = alpha * (0.72 + 0.28 * prominence)
-
-            panel:polygon({
-                x = arrow_x - C.MULTIKILL_CHEVRON_GLOW_DX * C.scale,
-                y = glow_top,
-                w = C.MULTIKILL_CHEVRON_GLOW_W * C.scale,
-                h = C.MULTIKILL_CHEVRON_GLOW_H * C.scale,
-                triangles = shapes.glow,
-                color = color,
-                alpha = slot_alpha * C.MULTIKILL_CHEVRON_GLOW_ALPHA,
-                layer = layer,
-            })
-            panel:polygon({
-                x = arrow_x,
-                y = top,
-                w = C.MULTIKILL_CHEVRON_W * C.scale,
-                h = C.MULTIKILL_CHEVRON_H * C.scale,
-                triangles = shapes.fill,
-                color = color,
-                alpha = slot_alpha,
-                layer = layer + 1,
-            })
+            KH.DrawCombatMark(panel, shapes.fill, arrow_x - C.MULTIKILL_CHEVRON_GLOW_DX * C.scale,
+                glow_top, C.MULTIKILL_CHEVRON_GLOW_W * C.scale, C.MULTIKILL_CHEVRON_GLOW_H * C.scale,
+                0, color, slot_alpha * C.MULTIKILL_CHEVRON_GLOW_ALPHA, layer, owner)
+            KH.DrawCombatMark(panel, shapes.fill, arrow_x, top, w, h, 0, color, slot_alpha, layer+1, owner)
         else
-            panel:polygon({
-                x = arrow_x,
-                y = top,
-                w = C.MULTIKILL_CHEVRON_W * C.scale,
-                h = C.MULTIKILL_CHEVRON_H * C.scale,
-                triangles = shapes.fill,
-                color = color,
-                alpha = alpha * C.MULTIKILL_CHEVRON_OUTLINE_ALPHA,
-                layer = layer,
-            })
-            panel:polygon({
-                x = arrow_x,
-                y = top,
-                w = C.MULTIKILL_CHEVRON_W * C.scale,
-                h = C.MULTIKILL_CHEVRON_H * C.scale,
-                triangles = shapes.hole,
-                color = Color.black,
-                alpha = alpha * C.MULTIKILL_CHEVRON_HOLE_ALPHA,
-                layer = layer + 1,
-            })
+            KH.DrawCombatMark(panel, shapes.fill, arrow_x, top, w, h, 0, color,
+                alpha * C.MULTIKILL_CHEVRON_OUTLINE_ALPHA, layer, owner)
+            KH.DrawCombatMark(panel, shapes.hole, arrow_x, top, w, h, 0, Color.black,
+                alpha * C.MULTIKILL_CHEVRON_HOLE_ALPHA, layer+1, owner)
         end
     end
 end
 
 -- Draw chevrons (moved from core.lua lines 991-1042)
 -- Restored parent semantics: count is constant, cache indexed by size_key then dir_key
-local function draw_chevrons(panel, x, y, direction, color, alpha, layer, style)
+local function draw_chevrons(panel, x, y, direction, color, alpha, layer, style, owner)
     local count = C.SPECIAL_CHEVRON_SLOTS
     local arrow_w = style and style.arrow_w or C.SPECIAL_CHEVRON_W
     local arrow_h = style and style.arrow_h or C.SPECIAL_CHEVRON_H
@@ -268,22 +191,10 @@ local function draw_chevrons(panel, x, y, direction, color, alpha, layer, style)
         bucket = {}
         RENDER_CACHES.chevrons[size_key] = bucket
     end
-    local triangles = bucket[dir_key]
-    if not triangles then
-        if direction > 0 then
-            triangles = {
-                Vector3(0, 0, 0),
-                Vector3(0, arrow_h, 0),
-                Vector3(arrow_w, arrow_h * 0.5, 0),
-            }
-        else
-            triangles = {
-                Vector3(arrow_w, 0, 0),
-                Vector3(arrow_w, arrow_h, 0),
-                Vector3(0, arrow_h * 0.5, 0),
-            }
-        end
-        bucket[dir_key] = triangles
+    local mask = bucket[dir_key]
+    if not mask then
+        mask = C.MULTIKILL_CHEVRON_SHAPES[dir_key].fill
+        bucket[dir_key] = mask
     end
 
     for i = 0, count - 1 do
@@ -296,16 +207,8 @@ local function draw_chevrons(panel, x, y, direction, color, alpha, layer, style)
             prominence = (count - 1 - i) / (count - 1)
         end
 
-        panel:polygon({
-            x = arrow_x,
-            y = y - arrow_h * 0.5,
-            w = arrow_w,
-            h = arrow_h,
-            triangles = triangles,
-            color = color,
-            alpha = alpha * (0.55 + 0.45 * prominence),
-            layer = layer,
-        })
+        KH.DrawCombatMark(panel, mask, arrow_x, y - arrow_h * 0.5, arrow_w, arrow_h,
+            0, color, alpha * (0.55 + 0.45 * prominence), layer, owner)
     end
 end
 
@@ -554,6 +457,7 @@ local function mount_row(hud, row, kills, first, widths, offsets, x, height, sco
 end
 
 local function row_matches(row, kills, first, count, score, w, h, size, font)
+    if row.marks and not KH.hud.runtime:marks_valid(row.marks) then return false end
     if row.count ~= count or row.score_value ~= score or row.w ~= w or row.h ~= h
             or row.size ~= size or row.font ~= font or not alive(row.panel)
             or row.style ~= KH.settings.combat_style
@@ -1315,7 +1219,8 @@ local function announcement_target(self, key, canvas, card, label, font, color,
             and view.w == w and view.h == h and view.style == style
             and view.kind == card.kind and view.count == card.count
             and view.multi == card.multikill_style and view.icon_color == card.icon_color
-            and same_icon(view, icon) and alive(view.panel) and root:child(key) == view.panel then
+            and same_icon(view, icon) and alive(view.panel) and root:child(key) == view.panel
+            and (not view.marks or KH.hud.runtime:marks_valid(view.marks)) then
         if view.x ~= x or view.y ~= y then
             if not apply_setter(view.panel.set_position, view.panel, x - view.origin_x, y - view.origin_y) then
                 if not drop_announcement(self, key) then return end
@@ -1406,11 +1311,11 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
 
     if facets then
         -- Keep the bevels inside the banner during the intro scale.
-        local slant = panel.polygon and Vector3 and math.min(6, bw * 0.06) or 0
+        local slant = math.min(6, bw * 0.06)
         local edge = math.min(2, bw * 0.1)
-        KH.DrawCombatFacet(panel, bx, by, bw, bh, slant, combat_ink, banner_alpha * 0.94, 103)
-        KH.DrawCombatFacet(panel, bx, by, edge + slant, bh, slant, color, banner_alpha, 104)
-        KH.DrawCombatFacet(panel, bx + bw - edge - slant, by, edge + slant, bh, slant, color, banner_alpha, 104)
+        KH.DrawCombatFacet(panel, bx, by, bw, bh, slant, combat_ink, banner_alpha * 0.94, 103, self._feed_banner_view)
+        KH.DrawCombatFacet(panel, bx, by, edge + slant, bh, slant, color, banner_alpha, 104, self._feed_banner_view)
+        KH.DrawCombatFacet(panel, bx + bw - edge - slant, by, edge + slant, bh, slant, color, banner_alpha, 104, self._feed_banner_view)
     else
         KH.DrawTacticalFrame(panel, bx, by, bw, bh, color, banner_alpha, 103, KH.BANNER_FRAME_STYLE)
     end
@@ -1435,16 +1340,16 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
     if bw < arrow_reserved * 2 + 24 then
         arrow_reserved = 6
     elseif not multikill_style then
-        draw_chevrons(panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106)
-        draw_chevrons(panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106)
+        draw_chevrons(panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, nil, self._feed_banner_view)
+        draw_chevrons(panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, nil, self._feed_banner_view)
     else
         local filled = special_banner_active and C.MULTIKILL_CHEVRON_SLOTS
             or multikill_chevron_fill(combo.count)
         draw_multikill_chevrons(
-            panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, filled
+            panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, filled, self._feed_banner_view
         )
         draw_multikill_chevrons(
-            panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, filled
+            panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, filled, self._feed_banner_view
         )
     end
 
@@ -1494,14 +1399,14 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
     local wing
     if facets then
         -- Both faces share an edge and stay within the existing placement reservation.
-        local slant = panel.polygon and Vector3 and math.min(8, mw * 0.06) or 0
+        local slant = math.min(8, mw * 0.06)
         local advance = math.min(mw * 0.25, 4)
         if icon and icon.texture and mw >= 80 then
             wing = math.min(mh * 1.32, mw * 0.36)
             advance = wing - slant
         end
-        KH.DrawCombatFacet(panel, mx, my, advance + slant, mh, slant, medal_color, medal_alpha, 101)
-        KH.DrawCombatFacet(panel, mx + advance, my, mw - advance, mh, slant, combat_ink, medal_alpha * 0.94, 101)
+        KH.DrawCombatFacet(panel, mx, my, advance + slant, mh, slant, medal_color, medal_alpha, 101, self._feed_medal_view)
+        KH.DrawCombatFacet(panel, mx + advance, my, mw - advance, mh, slant, combat_ink, medal_alpha * 0.94, 101, self._feed_medal_view)
     else
         KH.DrawMedalFrame(panel, mx, my, mw, mh, medal_color, medal_alpha, 101)
     end
@@ -1518,7 +1423,7 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
             medal_color,
             medal_alpha,
             104,
-            KH.MEDAL_CHEVRON_STYLE
+            KH.MEDAL_CHEVRON_STYLE, self._feed_medal_view
         )
         draw_chevrons(
             panel,
@@ -1528,7 +1433,7 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
             medal_color,
             medal_alpha,
             104,
-            KH.MEDAL_CHEVRON_STYLE
+            KH.MEDAL_CHEVRON_STYLE, self._feed_medal_view
         )
     end
 
@@ -1645,7 +1550,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         local unit = h / 1080
         local notice_scale = clamp(unit, .60, 1) * (size - 1) / 31
         local type_scale = math.max(17 / 23, notice_scale)
-        scale_chevrons(snap(7 * type_scale) / C.MULTIKILL_CHEVRON_W)
+        C.scale = snap(7 * type_scale) / C.MULTIKILL_CHEVRON_W
         local item_h = clamp(size * 0.72 + 6, 28, 42) * k
         local facets = s.combat_style == 2
         local item_gap = (facets and clamp(size * 0.11, 3, 5) or clamp(size * 0.3, 8, 14)) * k
@@ -1946,9 +1851,9 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 panel, card_row_x, score_alpha = row.score, 0, 1
             end
             if facets then
-                local slant = panel.polygon and Vector3 and math.min(6, score_w * 0.2) or 0
+                local slant = math.min(6, score_w * 0.2)
                 KH.DrawCombatFacet(panel, card_row_x, feed_y, score_w, item_h, slant,
-                    score_color, score_alpha, 101)
+                    score_color, score_alpha, 101, row)
             else
                 draw_killfeed_card_frame(panel, card_row_x, feed_y, score_w, item_h,
                     score_color, score_alpha, 101)
@@ -2023,11 +1928,11 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 end
                 local inset = math.min(padding * 0.5, item_w * 0.4)
                 local accent = math.min(2, inset)
-                local slant = panel.polygon and Vector3 and math.min(6, inset - accent) or 0
+                local slant = math.min(6, inset - accent)
                 KH.DrawCombatFacet(panel, item_x, feed_y, item_w, item_h, slant,
-                    combat_ink, item_alpha * 0.94, 101)
+                    combat_ink, item_alpha * 0.94, 101, row)
                 KH.DrawCombatFacet(panel, item_x, feed_y, slant + accent, item_h, slant,
-                    item_color, item_alpha, 101)
+                    item_color, item_alpha, 101, row)
             else
                 draw_killfeed_card_frame(panel, item_x, feed_y, item_w, item_h,
                     item_color, item_alpha, 101)

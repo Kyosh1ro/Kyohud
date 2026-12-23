@@ -26,7 +26,8 @@ class ReadabilityTests(unittest.TestCase):
             end
             assert(handled)
             RT:update(m,2,.1)
-            assert(P:verify() and P._condition_text:text()=='Électrocuté','local condition')
+            assert(P:verify() and P._condition_text:text()=='TASED','short localized condition')
+            assert(P._downs_icon:visible() and P._downs_icon:texture_name()=='atlas')
             assert(icon:alpha()==0 and sibling:alpha()==1 and e._panel:alpha()==1,'duplicate')
             icon:set_image('foreign',8,4,32,32);RT:update(m,2.1,.1)
             assert(icon:alpha()==.72,'restore')

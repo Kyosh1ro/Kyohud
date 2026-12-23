@@ -1323,6 +1323,10 @@ end
 
 local function crew_color_check_chain(source, panel, branch, name, leaf)
     local entry = source.entry
+    if branch == "identity" then
+        return name == "name" and entry._panel == panel and alive(panel) and alive(leaf)
+            and panel:child(name) == leaf and leaf:parent() == panel
+    end
     if source.clock then
         return entry._panel == panel and alive(panel) and alive(leaf)
             and panel:child(name) == leaf and leaf:parent() == panel and leaf:visible()
@@ -1505,12 +1509,40 @@ local function install_crew_clock(class, installed)
     class._animate_timer_flash = wrapped
 end
 
+-- set_cheater writes Color on the existing name leaf (including alpha).
+-- PostHook alone cannot distinguish that write from a third-party conflict.
+local function install_peer_signal(class, installed)
+    local native = class.set_cheater
+    if type(native) ~= "function" or installed.set_cheater then return end
+    local function wrapped(entry, marked, ...)
+        local source = marked == true and crew_color_source(entry)
+        local panel = source and source.entry_panel
+        local name = panel and alive(panel) and read(panel, "child", "name")
+        if not name or not H.actors:crew_peer_marked(source.pos, source.token) then
+            return native(entry, marked, ...)
+        end
+        local state, root = crew_color_group(source)
+        if not state then return native(entry, marked, ...) end
+        local card = H.crew._cards[source.pos]
+        local ok, shown = pcall(card.sync_peer_mark, card, true)
+        if not ok or not shown then
+            read(root, "set_visible", false)
+            source.rt:_h5_release_group(source.key)
+            return native(entry, marked, ...)
+        end
+        return crew_call_color_writer(source, panel, "identity", "name", name, native, entry, marked, ...)
+    end
+    installed.set_cheater = wrapped
+    class.set_cheater = wrapped
+end
+
 local function install_crew_color(class)
     local installed = S._installed and S._installed[class]
     if not installed then return end
     install_crew_radial_color(class, installed, "set_health")
     install_crew_radial_color(class, installed, "set_armor")
     install_crew_revives_color(class, installed)
+    install_peer_signal(class, installed)
     install_crew_clock(class, installed)
     local ammo = class.set_ammo_amount_by_type
     if type(ammo) ~= "function" or installed.crew_ammo then return end

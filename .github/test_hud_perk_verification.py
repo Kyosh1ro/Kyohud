@@ -141,7 +141,7 @@ check_channel("dodge", "dodge_indicator", G._dodge_indicator)
 
 -- Base armor/HP geometry is part of every targeted channel.
 local base = {
-    {label = "armor_fill", primitive = G._armor_fill_poly},
+    {label = "armor_fill", primitive = G.armor_fill},
     {label = "health_fill", primitive = G.health_fill},
 }
 for _, entry in ipairs(base) do

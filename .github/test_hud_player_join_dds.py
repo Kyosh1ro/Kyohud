@@ -83,6 +83,7 @@ def mounted_join(fault='', cell_fault=''):
             end
             return original_open(path,mode)
         end
+        slice_writes=0
         local mt = getmetatable(panel_double).__index
         local bitmap = mt.bitmap
         mt.bitmap = function(self,cfg)
@@ -90,11 +91,19 @@ def mounted_join(fault='', cell_fault=''):
                 if cfg.name=='cell_background' then
                     tiles=tiles+1
                     if cell_fault=='tile' then error('missing tile') end
+                elseif cfg.name:find('cut') or cfg.name=='reveal_left' then
+                    if cell_fault=='cap' then error('no edge bitmap') end
                 else
                     cell_creations=cell_creations+1
                     if cell_fault=='second' and cell_creations==2 then error('no second cell') end
                 end
                 local b=bitmap(self,cfg)
+                function b:set_texture_rect(x,y,w,h)
+                    assert(x>=0 and y>=0 and x+w<=64 and y+h<=128 and w>0 and h>0)
+                    if cell_fault=='crop' then error('crop rejected') end
+                    slice_writes=slice_writes+1
+                    self._texture_rect={x,y,w,h}
+                end
                 b.texture_width=function() return 64 end
                 b.texture_height=function() return cell_fault=='size' and 32 or 128 end
                 if fault=='idstring' then b.texture_name=function() return {key=function() return 458 end} end end
@@ -170,7 +179,7 @@ class ValueTextureTests(unittest.TestCase):
                 if y in (0, 31) or x in (0, 63):
                     self.assertEqual(data[i:i+4], bytes((107, 97, 89, 255)))
                 elif 2 <= x <= 61:
-                    self.assertEqual(data[i:i+4], bytes((11, 9, 8, 219)))
+                    self.assertEqual(data[i:i+4], bytes((34, 26, 18, 232)))
         self.assertEqual(data[128+32*256:128+33*256], data[128:128+256])
         for y in range(80):
             start = 128 + ((40 + y) * 64 + 11) * 4
@@ -222,6 +231,100 @@ class ValueTextureTests(unittest.TestCase):
 
 
 class EquipmentTextureTests(unittest.TestCase):
+    def test_refused_or_observably_stale_crop_cannot_certify_or_mix_styles(self):
+        for refusal in ('false', 'noop', 'drift'):
+            with self.subTest(refusal=refusal):
+                lua = mounted_join('idstring')
+                lua.globals().refusal = refusal
+                lua.execute(r"""
+                    local row=E._rows[4]
+                    local icon=row._icon_descriptor
+                    row:render('test','2',.15,true,icon)
+                    local p=row._reveal_cut
+                    assert(p._kind=='bitmap' and row:verify())
+                    if refusal=='false' then
+                        p.set_texture_rect=function() return false end
+                        p.texture_rect=false
+                    else
+                        p.texture_rect=function(self) return unpack(self._texture_rect) end
+                        p.set_texture_rect=function() end
+                    end
+                    if refusal=='drift' then
+                        p._texture_rect[2]=0
+                        assert(not row:verify(),'drifted slice certified')
+                    else
+                        assert(not row:animate_recharge('2',.75),'failed crop certified')
+                    end
+                    row:render('test','2',.75,true,icon)
+                    assert(row:verify() and not alive(p))
+                    assert(row._cell_left_cut._kind=='rect' and row._reveal_left._kind=='rect')
+                    assert(row._value:text()=='2' and row._recharge_reveal:h()==row._root:h()*.75)
+                """)
+
+    def test_tinted_tile_and_vertical_slice_share_the_identical_mask(self):
+        for fault in ('', 'missing', 'cap', 'crop'):
+            with self.subTest(fault=fault):
+                mounted_join('idstring',fault).execute(r"""
+                    local function check(row,text,p,layer)
+                        assert(row:verify() and row._value:text()==text and row._value:visible())
+                        assert(row._root:visible() and row._value:layer()>layer)
+                        local rv=row._recharge_reveal
+                        assert(rv:visible() and rv:alpha()==1 and rv:layer()==layer)
+                        assert(math.abs(rv:y()-row._root:h()*(1-p))<.001)
+                        assert(math.abs(rv:h()-row._root:h()*p)<.001)
+                        local l,b,r=row._reveal_left,row._reveal_bg,row._reveal_cut
+                        assert(l and b and r and l:x()==0 and l:w()==b:x() and r:x()==b:x()+b:w())
+                        assert(r:x()+r:w()==rv:w() and l:w()==8 and r:w()==8)
+                        local skin=cell_fault=='' or (cell_fault=='crop' and p==0)
+                        for _,q in ipairs({l,b,r}) do
+                            assert(q:y()==0 and q:h()==rv:h() and not q._triangles)
+                            assert(q:visible()==(p>0) and q:alpha()==.4 and q:color().g==.63)
+                            if q~=b and skin then
+                                assert(q._kind=='bitmap' and q:texture_width()==64)
+                                if p>0 then
+                                    local x,y,w,h=unpack(q._texture_rect)
+                                    assert(x==(q==l and 11 or 45) and w==8)
+                                    assert(math.abs(h-80*p)<1e-5 and math.abs(y+h-120)<1e-5)
+                                end
+                            else assert(q._kind=='rect') end
+                        end
+                        if row._cell_left_cut then
+                            for _,side in ipairs({row._cell_left_cut,row._cell_cut}) do
+                                assert(side._kind==l._kind and side:visible() and side:w()==8)
+                                if skin then
+                                    local x,y,w,h=unpack(side._texture_rect)
+                                    assert(x==(side==row._cell_left_cut and 11 or 45))
+                                    assert(y==40 and w==8 and h==80)
+                                end
+                            end
+                        else assert(skin and row._cell_bg._kind=='bitmap') end
+                    end
+                    for _,i in ipairs({2,4}) do
+                        local row=E._rows[i]
+                        local text=row._value:text()
+                        assert(text==(i==2 and '3|2' or '2'))
+                        local icon=row._icon_descriptor
+                        local previous, old_count
+                        for _,p in ipairs({0,.001,.1,.5,.5,.99,1}) do
+                            row:render('test',text,p,true,icon)
+                            check(row,text,p,1)
+                            if previous and cell_fault=='' then assert(previous==row._reveal_cut) end
+                            previous=row._reveal_cut
+                            if p==.5 and old_count then assert(old_count==slice_writes) end
+                            if p==.5 then old_count=slice_writes end
+                        end
+                        if cell_fault=='' then
+                            previous.texture_height=function() return 0 end
+                            assert(not row:verify())
+                            row:render('test',text,.3,true,icon)
+                            assert(row:verify() and not alive(previous) and row._reveal_cut._kind=='rect')
+                            assert(row._cell_left_cut._kind=='rect' and row._cell_cut._kind=='rect')
+                        end
+                        row:render('test',text,nil,true,icon)
+                        assert(row:verify() and not row._recharge_reveal:visible())
+                    end
+                """)
+
     def test_standard_tiles_share_one_atlas_and_wide_cells_keep_exact_cuts(self):
         lua = mounted_join('idstring')
         lua.execute(r'''
@@ -239,6 +342,7 @@ class EquipmentTextureTests(unittest.TestCase):
             local wide=rows[2]
             assert(wide._value:text()=='3|2' and wide._cell_left_cut:w()==8 and wide._cell_cut:w()==8)
             assert(wide._root:w()>42 and wide:verify())
+            assert(wide._cell_left_cut._kind=='bitmap' and wide._cell_cut._kind=='bitmap')
             tile:set_alpha(.4)
             assert(not E:verify())
             RT:update(managers.hud,2,.1)
@@ -364,7 +468,7 @@ class JoinTextureTests(unittest.TestCase):
             RT:update(managers.hud, 7.2, .09)
             assert(RT:_verify_local_backdrop() and RT._local_bg_panel == bg and not alive(join))
             local mesh = assert(RT._local_bg_rim)
-            assert(mesh._triangles and mesh:visible())
+            assert(mesh._kind=='rect' and mesh:visible() and mesh:w()>0)
             RT:update(managers.hud, 7.3, .1)
             assert(RT._local_bg_rim == mesh and creations == 1 and reads == 0)
         ''')
@@ -385,7 +489,7 @@ class JoinTextureTests(unittest.TestCase):
             RT._local_bg_rim.texture_name=function() return {key=function() return 888 end} end
             assert(not RT:_verify_local_backdrop(), 'must check the live texture key')
             RT:update(managers.hud,3,.1)
-            assert(RT:_verify_local_backdrop() and RT._local_bg_rim._triangles)
+            assert(RT:_verify_local_backdrop() and RT._local_bg_rim._kind=='rect')
         ''')
 
     def test_corrupt_files_never_reach_the_loader(self):
@@ -395,7 +499,7 @@ class JoinTextureTests(unittest.TestCase):
                 lua.execute(r'''
                     assert(closed and registrations==0 and creations==0 and not ignored,
                            'invalid DDS reached SuperBLT')
-                    assert(RT:_verify_local_backdrop() and RT._local_bg_rim._triangles)
+                    assert(RT:_verify_local_backdrop() and RT._local_bg_rim._kind=='rect')
                 ''')
 
     def test_dds_header_colours_opening_and_filtered_edges(self):
@@ -410,7 +514,7 @@ class JoinTextureTests(unittest.TestCase):
         for y in range(128):
             row = data[128 + y * 256:128 + (y + 1) * 256]
             self.assertEqual(row[:4], bytes((34, 26, 18, 232)))
-            self.assertEqual(row[-4:], bytes((14, 10, 6, 224)))
+            self.assertEqual(row[-4:], bytes((34, 26, 18, 232)))
             alpha = row[3::4]
             clear = [i for i, a in enumerate(alpha) if not a]
             self.assertGreaterEqual(len(clear), 7)
@@ -434,7 +538,7 @@ class JoinTextureTests(unittest.TestCase):
                 assert(RT:_verify_local_backdrop() and bg:visible() and W:verify() and E:verify())
                 local g=RT:_local_backdrop_geometry()
                 assert(join:texture_name()==expected_texture and join:alpha()==1 and join:color().r==1)
-                assert(not left._triangles and not right._triangles and not RT._local_bg_verts_cache)
+                assert(not left._triangles and not right._triangles and not RT._local_straight_join)
                 assert(math.abs(join:w()-48*g.e)<.01 and math.abs(join:x()+join:w()/2-g.axis)<.01)
                 assert(left:x()==0 and math.abs(left:w()-join:x())<.01)
                 assert(math.abs(right:x()-join:x()-join:w())<.01 and math.abs(right:x()+right:w()-bg:w())<.01)
@@ -467,21 +571,21 @@ class JoinTextureTests(unittest.TestCase):
             join.texture_name=function() return 'lost' end
             assert(not RT:_verify_local_backdrop())
             RT:update(managers.hud,5,.1)
-            assert(RT:_verify_local_backdrop() and RT._local_bg_cut._triangles and not alive(join))
+            assert(RT:_verify_local_backdrop() and RT._local_bg_cut._kind=='rect' and not alive(join))
             assert(RT._local_bg_panel==bg and not alive(left) and not alive(right))
         ''')
 
-    def test_missing_or_unusable_texture_keeps_the_open_polygon_join(self):
+    def test_missing_or_unusable_texture_keeps_the_open_straight_join(self):
         for fault in ('missing','register','db','factory','dimensions','texture'):
             with self.subTest(fault=fault):
                 lua = mounted_join(fault)
                 lua.execute(r'''
-                    assert(RT:_verify_local_backdrop() and RT._local_bg_gear._triangles)
+                    assert(RT:_verify_local_backdrop() and RT._local_bg_gear._kind=='rect')
                     assert(registrations==(fault=='missing' and 0 or 1))
                     local attempted=fault=='factory' or fault=='dimensions' or fault=='texture'
                     assert(creations==(attempted and 1 or 0))
                     local lookups, count, registered_count = queries, creations, registrations
                     for i=1,10 do RT:update(managers.hud,1+i*.1,.1) end
                     assert(queries==lookups and registrations==registered_count and creations==count)
-                    assert(RT:_verify_local_backdrop() and RT._local_bg_rim._triangles)
+                    assert(RT:_verify_local_backdrop() and RT._local_bg_rim._kind=='rect')
                 ''')

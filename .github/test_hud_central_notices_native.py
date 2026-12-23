@@ -179,5 +179,113 @@ class CentralNoticeTests(unittest.TestCase):
         self.expect(t, 'stopped', hint=False, clip=0, presses=0, remote=0, present=False, sent='remote')
 
 
+class ObjectiveReminderTests(unittest.TestCase):
+    def reminder(self, size, title, body):
+        import test_hud_challenge_popups_native as challenges
+        from test_hud_notifications import install
+        chunks = fixture.game_chunks(challenges.METHODS, challenges.FULL)
+        lua = challenges.boot(True, chunks, size, 1)
+        for path, src in chunks:
+            if path in ('lib/managers/hud/hudpresenter', 'lib/managers/hud/hudhint'):
+                lua.execute(src, name='@' + path)
+        install(lua)
+        fixture.notice_spaces(lua)
+        lua.execute('ObjectivesManager={}')
+        for path, src in fixture.game_chunks({
+                'lib/managers/objectivesmanager': 'ObjectivesManager:_remind_objetive',
+                'lib/managers/hudmanagerpd2': 'HUDManager:remind_objective'}, ()):
+            lua.execute(src, name='@' + path)
+        lua.globals().title_input = title
+        lua.globals().body_input = body
+        lua.execute(r"""
+            local p=s.player.panel:panel({name='objectives_panel',w=500,h=100})
+            icon=p:rect({name='icon_objectivebox',w=24,h=24})
+            local box=p:panel({name='box',w=300,h=38})
+            plate=box:rect({name='bg',color=Color.black})
+            hud._hud_objectives=setmetatable({_hud_panel=s.player.panel,_bg_box=box,
+                _active_objective_id='gate'},{__index=HUDObjectives})
+            om=setmetatable({_remind_objectives={gate={}},_objectives={gate={text=body_input}},
+                REMINDER_INTERVAL=37},{__index=ObjectivesManager})
+            local text=managers.localization.text
+            function managers.localization:text(k,...)
+                if k=='hud_objective_reminder' or k=='custom_title' then return title_input end
+                return text(self,k,...)
+            end
+            setting=true;playing=false
+            managers.platform={presence=function() return playing and 'Playing' or 'Idle' end}
+            managers.user={get_setting=function(_,k) assert(k=='objective_reminder');return setting end}
+            local present,remind=hud.present_mid_text,hud.remind_objective
+            calls,relays=0,0
+            function hud:present_mid_text(params)
+                calls=calls+1
+                if calls==1 then assert(params.text==body_input and params.time==4 and params.title==title_input) end
+                return present(self,params)
+            end
+            function hud:remind_objective(id)
+                assert(id=='gate');relays=relays+1;return remind(self,id)
+            end
+            om:_remind_objetive('gate');assert(calls==0 and relays==0 and not om._remind_objectives.gate.next_t)
+            playing=true;setting=false;om:_remind_objetive('gate');a.step()
+            assert(calls==0 and relays==1 and not target_panel:child(edge_name) and not root:child('kyohud_announce'))
+            assert(icon:y()>0 and plate:color().r>0 and hud._hud_objectives._active_objective_id=='gate')
+            setting=true;local now=Application:time();om:_remind_objetive('gate','custom_title')
+            near(om._remind_objectives.gate.next_t,now+37)
+            assert(calls==1 and relays==2 and n.msg_owner._presenting)
+            assert(n.body:text()==utf8.to_upper(body_input) and n.title:text()==utf8.to_upper(title_input))
+            assert(#n.sound==0 and #n.voice==0 and #n.sent==0)
+        """)
+        return lua
+
+    def test_native_setting_routes_text_and_fifo_during_close(self):
+        for size in ((1280,720), (1920,1080), (2560,1080), (3440,1440)):
+            for title, body in (('À suivre', 'Protégez les serveurs et retournez aux archives pour extraire les documents confidentiels'),
+                                ('', 'Return to the vault, unlock the control room and recover all the security records before escaping')):
+                with self.subTest(size=size, title=title):
+                    lua = self.reminder(size, title, body)
+                    lua.execute(r"""
+                        local msg,edges=continuous()
+                        a.step(.03,.03);near(msg:alpha(),.25);assert(continuous()==msg)
+                        a.step(.09,.09);near(msg:alpha(),1)
+                        for i=1,34 do a.step(.125,.125);assert(continuous()==msg) end
+                        assert(msg:alpha()>0 and msg:alpha()<1)
+                        local old=msg:alpha()
+                        hud:present_mid_text({time=.75,text='Suivant',event='queued'})
+                        assert(calls==2 and #n.msg_owner._present_queue==1 and #n.sound==0)
+                        assert(continuous()==msg);a.step(.03,.03);assert(msg:alpha()<old and msg:alpha()>0)
+                        assert(continuous()==msg);a.step(.15,.15)
+                        local next_msg,next_edges=continuous()
+                        assert(not alive(msg) and not alive(edges) and next_msg~=msg and next_edges~=edges)
+                        assert(n.body:text()=='SUIVANT' and not next_msg:child('title') and #n.sound==1 and n.sound[1]=='queued')
+                        a.steps(12);assert(not n.msg_owner._presenting and calls==2 and relays==2)
+                        assert(not root:child('kyohud_announce') and not target_panel:child(edge_name))
+                        assert(not n.present:visible() and #n.sound==1 and #n.voice==0 and #n.sent==0)
+                    """)
+
+    def test_same_message_through_real_workspace_resize_and_root_rebuild(self):
+        lua = self.reminder((1920,1080), 'Intervention', 'Fermez les accès au coffre')
+        lua.execute(r"""
+            a.step(.03,.03);local previous,old_edges=continuous();near(previous:alpha(),.25)
+            local gui=managers.gui_data
+            local function change(w,h)
+                gui._static_resolution={x=w,y=h};gui._static_aspect_ratio=w/h
+                gui._safe_rect_pixels={x=math.round(w*.032),y=math.round(h*.032),
+                    width=math.round(w*.936),height=math.round(h*.936)}
+                gui:_setup_workspace_data();gui:layout_corner_saferect_1280_workspace(safe);gui:layout_fullscreen_workspace(full)
+                s.player.panel:set_size(safe:panel():w(),safe:panel():h())
+                target_panel:set_size(full:panel():w(),full:panel():h());hud:resolution_changed()
+                near(rt._root_panel:h(),safe:panel():h());near(rt._root_panel:w(),safe:panel():w())
+                local msg,edges=continuous();near(msg:alpha(),.25)
+                assert(n.msg_owner._presenting and calls==1 and relays==2 and not n.present:visible())
+                if edges~=old_edges then assert(not alive(old_edges)) end
+                previous,old_edges=msg,edges
+            end
+            change(2560,1080);change(1600,1200);change(1920,1080)
+            rt:rebuild(hud);assert(previous~=continuous() and not alive(old_edges))
+            a.step(.03,.03);near(continuous():alpha(),.5)
+            a.steps(36);assert(not n.msg_owner._presenting and calls==1 and relays==2 and #n.sound==0)
+            assert(not rt._root_panel:child('kyohud_announce') and not target_panel:child(edge_name))
+        """)
+
+
 if __name__ == '__main__':
     unittest.main()

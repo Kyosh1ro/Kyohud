@@ -226,11 +226,12 @@ class MissionPickupRowTests(unittest.TestCase):
             local b=P._carry_badge.root; assert(badge_text(R._root_panel)=='Perceuse thermique' and b:y()+b:h()<ypos(key))
             local first_y=ypos(key); local bag_y=b:y(); _game_clock:set_time(1020); pm:_native_set_replenish_timer(nil); frame(3)
             assert(ypos(key)>first_y and b:y()>bag_y and ypos(key)+key:h()<bg:y() and b:y()+b:h()<ypos(key))
-            for i=2,7 do add_item('equip'..i,1) end; frame(3.06)
+            local next_row=math.floor(P._layout_cache.w/32)+1
+            for i=2,next_row do add_item('equip'..i,1) end; frame(3.06)
             assert(item('equip2'):x()<key:x() and ypos(item('equip2'))==ypos(key))
-            local last=item('equip7'); assert(ypos(last)+last:h()<=ypos(key) and b:y()+b:h()<ypos(last))
+            local last=item('equip'..next_row); assert(ypos(last)+last:h()<=ypos(key) and b:y()+b:h()<ypos(last))
             mgr:remove_teammate_special_equipment(4,'equip3'); frame(3.12)
-            assert(item('equip7')==last and ypos(last)==ypos(key) and math.abs(base-bg:y()-bg:h())<.5)
+            assert(item('equip'..next_row)==last and ypos(last)==ypos(key) and math.abs(base-bg:y()-bg:h())<.5)
             mgr:clear_player_special_equipments(); frame(3.18); assert(not item('bank_manager_key') and b:y()+b:h()<bg:y())
         ''')
 
@@ -340,8 +341,17 @@ class MissionPickupRowTests(unittest.TestCase):
         ''')
         self.assertEqual(n, 0)
 
-    def test_foreign_writer_or_preexisting_native_item_stays_with_its_owner(self):
-        for extra in ("slot._custom_player_panel=slot._panel", "add_item('preexisting',1)",
+    def test_preexisting_item_from_before_hook_installation_stays_native(self):
+        lua = runtime(before_hooks=STOCK + "add_item('preexisting',1)")
+        lua.execute("""
+            local first=assert(slot._panel:child('preexisting'))
+            add_item('key',1); frame(1.06)
+            assert(not row() and slot._panel:child('key') and slot._panel:child('preexisting')==first)
+            assert(first:visible() and first:alpha()==1 and #slot._special_equipment==2)
+        """)
+
+    def test_foreign_writer_stays_with_its_owner(self):
+        for extra in ("slot._custom_player_panel=slot._panel",
                       "HUDTeammate.layout_special_equipments=assert(loadstring('return function() end','@mods/other/hud.lua'))()"):
             with self.subTest(extra=extra):
                 lua = runtime(before_hooks=STOCK + extra)
