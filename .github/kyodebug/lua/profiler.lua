@@ -1,4 +1,4 @@
--- The diagnostic mod is the opt-in. No file flags, native UI changes or global timers.
+-- Standalone development mod. Nothing below is loaded by the shipped HUD.
 if RequiredScript ~= "lib/managers/hudmanagerpd2" or not HUDManager or not Hooks then return end
 local KD = rawget(_G, "KyoDebug") or { _kyodebug = true }
 if type(KD) ~= "table" or KD._kyodebug ~= true or KD.profiler then return end
@@ -11,6 +11,30 @@ local PERIOD, COMBAT_INTERVAL, MAX_COMBAT = 120, 60, 2
 local used = {}
 local anchor, last_count, combat_windows
 local blocked, next_check
+
+-- Read once in KyoDebug's own loader context. No file = ordinary automatic
+-- profiler. A malformed selection never silently starts the automatic windows.
+local options = { arrival="enable_crew", vitals="enable_player", ability="enable_equipment",
+    bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives" }
+local function selection()
+    if type(ModPath) ~= "string" or not io or type(io.open) ~= "function" then return end
+    local f = io.open(ModPath .. "r12_capture.txt", "rb")
+    if not f then return end
+    local ok, value = pcall(f.read, f, 64)
+    pcall(f.close, f)
+    if not ok or not value or #value >= 64 then return false end
+    local id = value:match("^%s*([a-z]+)%s*$")
+    return options[id] and id or false
+end
+local selected, focus = pcall(selection)
+if not selected or focus == false then return end
+local focus_done, vital_health, vital_armor
+local function active(kh)
+    local s, h = kh.settings, kh.hud
+    if not s or not h or not h.runtime._mounted or s.enable_hud_foundation ~= true then return false end
+    if focus == "bag" then return s.enable_crew == true or s.enable_player == true end
+    return s[options[focus]] == true
+end
 
 local function finite(x)
     return type(x) == "number" and x > -math.huge and x < math.huge
@@ -160,7 +184,8 @@ end
 
 local function attach(c, object, key, original, name, split)
     local p = bucket(c, name)
-    p.object, p.key, p.original = object, key, original
+    -- Native visibility inherits its methods: restore the original *slot*, including nil.
+    p.object, p.key, p.original = object, key, rawget(object, key)
     local short = split and bucket(c, name .. "_short")
     local feed
     if name == "killfeed" and not c.rt then
@@ -174,6 +199,16 @@ local function attach(c, object, key, original, name, split)
             local stop = read_number(c.clock)
             local ms = start and stop and stop >= start and (stop - start) * 1000
             record(short and object._update_ran_now == false and short or p, ms)
+            if focus then
+                local result = ...
+                if (name == "native_read" and result == nil) or (result == false and (
+                    name == "native_write" or name == "native_acquire" or name == "native_release"
+                    or name == "assault_light" or name == "assault_full" or name == "pnr_check"
+                    or name == "crew_check" or name == "objective_check" or name == "backdrop_check")) then
+                    c.refusals = c.refusals + 1
+                    c.first_refusal = c.first_refusal or name
+                end
+            end
             if feed then
                 record(feed[feed_kind(object)], ms)
                 local row = object._killfeed_row
@@ -260,10 +295,121 @@ local function watch_stats(c, kh)
     return "detail"
 end
 
+-- Only method slots looked up at call time. Do NOT wrap the identity-checked
+-- player/equipment verifiers or the H5 acquisition primitive: doing so forces
+-- another branch and would invalidate the comparison. Never edit Diesel objects.
+local function watch_focus(c, hud)
+    local function phase(module, key, label, split)
+        local object = hud[module]
+        local fn = method(object, key)
+        if owned(fn, "hud/" .. module) then attach(c, object, key, fn, label, split) end
+    end
+    c.stats, c.refusals = "focused", 0
+    phase("native_visibility", "_read_value", "native_read")
+    phase("native_visibility", "_write_value", "native_write")
+    phase("native_visibility", "acquire", "native_acquire")
+    phase("native_visibility", "release", "native_release")
+    phase("runtime", "_apply_native_priority", "priority")
+    phase("runtime", "_coordinate_h5_native_duplicates", "coordination")
+    if focus == "arrival" or focus == "bag" or focus == "vitals" or focus == "ability" then
+        phase("runtime", "_sync_local_backdrop", "backdrop")
+        phase("runtime", "_verify_local_backdrop", "backdrop_check")
+        phase("player", "update", "player", true)
+        phase("player", "_capture_and_render", "player_capture")
+        phase("player", "_create_primitives", "player_create")
+        phase("player", "render", "player_render")
+        phase("actors", "refresh", "local_source")
+        phase("actors", "refresh_crew", "crew_source")
+        phase("actors", "write_crew_native_coverage", "crew_targets")
+        phase("crew", "update", "crew", true)
+        phase("crew", "_create_cards", "crew_create")
+        phase("crew", "_present_cards", "crew_present")
+        phase("crew", "_verify_render", "crew_check")
+        phase("crew", "on_vital", "crew_vital")
+    end
+    if focus == "vitals" then
+        phase("runtime", "_sync_damage_feedback", "damage")
+        phase("runtime", "_sync_delayed_replacement", "delayed")
+        phase("runtime", "_sync_reserve_replacement", "reserve")
+        phase("runtime", "_sync_local_maniac", "maniac")
+        phase("runtime", "_sync_copr_replacement", "copr")
+        phase("actors", "_on_absorb", "absorb_event")
+        phase("actors", "_on_info_meter", "meter_event")
+        phase("actors", "_on_copr", "copr_event")
+    end
+    if focus == "ability" then
+        phase("runtime", "sync_local_hacker_activity_event", "hacker_event")
+        phase("runtime", "sync_local_kingpin_activity_event", "kingpin_event")
+        phase("runtime", "_on_copr_publication", "copr_event")
+        phase("runtime", "_sync_hacker_active", "radial")
+        phase("runtime", "_hacker_active_post_priority", "radial_check")
+        phase("equipment", "update", "equipment", true)
+        phase("equipment", "_capture_activity", "ability_source")
+        phase("equipment", "_capture_kingpin_activity", "kingpin_source")
+        phase("equipment", "_present", "equipment_present")
+        phase("equipment", "_present_kingpin_activity_event", "kingpin_present")
+        phase("equipment", "_animate_recharge", "recharge")
+        phase("equipment", "_throttle_hacker_activity", "hacker_short")
+        phase("equipment", "_throttle_kingpin_activity", "kingpin_short")
+    end
+    if focus == "bag" then
+        phase("pickups", "sync", "items_local")
+        phase("pickups", "sync_crew", "items_crew")
+        phase("pickups", "crew_height", "items_layout")
+        phase("pickups", "release", "items_release")
+        phase("pickups", "release_crew", "items_release_crew")
+        phase("carry", "present", "bag_present")
+        phase("carry", "local_label", "bag_local")
+        phase("carry", "crew_label", "bag_crew")
+        phase("carry", "sync_local", "bag_sync")
+        phase("carry", "peer_badge_certified", "bag_check")
+    end
+    if focus == "vip" then
+        phase("assault", "update", "assault")
+        phase("assault", "_sync_vip_event", "vip_event")
+        phase("assault", "_refresh_variants", "vip_source")
+        phase("assault", "_ensure_primitives", "assault_ensure")
+        phase("assault", "_sync_primitives", "assault_present")
+        phase("assault", "_measure_text_w", "assault_ink")
+        phase("assault", "_sync_vip_caption", "vip_caption")
+        phase("assault", "_sync_title", "assault_title")
+        phase("assault", "_update_title", "assault_motion")
+        phase("assault", "_verify_render", "assault_full")
+        phase("assault", "_verify_render_light", "assault_light")
+        phase("assault", "_sync_native_visibility", "assault_cover")
+        phase("assault", "_release_native", "assault_release")
+    end
+    if focus == "pnr" then
+        phase("alerts", "update", "alerts")
+        phase("alerts", "snapshot", "alerts_source")
+        phase("alerts", "_resolve_native_targets", "pnr_targets")
+        phase("alerts", "_ensure_primitives", "alerts_ensure")
+        phase("alerts", "_resolve_timer_text", "pnr_time")
+        phase("alerts", "_sync_primitives", "alerts_present")
+        phase("alerts", "_verify_pnr_render", "pnr_check")
+        phase("alerts", "_sync_pnr_native_visibility", "pnr_cover")
+        phase("alerts", "_release_native", "alerts_release")
+    end
+    if focus == "reminder" then
+        phase("objectives", "update", "objectives")
+        phase("objectives", "_resolve_selected_active_id", "objective_source")
+        phase("objectives", "_ensure_slot_prims", "objective_ensure")
+        phase("objectives", "_compute_fitted_display", "objective_ink")
+        phase("objectives", "_sync_primitives", "objective_present")
+        phase("objectives", "_animate_reminder", "reminder_motion")
+        phase("objectives", "_verify_render", "objective_check")
+        phase("objectives", "_sync_native_visibility", "objective_cover")
+        phase("objectives", "_release_native", "objective_release")
+        phase("notifications", "layout_announcement", "announcement_layout")
+        phase("notifications", "retry_edges", "announcement_edges")
+    end
+end
+
 local function finish(reason)
     local c = current
     if not c then return end
     current = nil
+    if focus then focus_done = true end
     for _, p in ipairs(c.phases) do
         -- Never undo a subsequent redefinition or overwrite someone else's wrapper.
         if p.object then
@@ -272,12 +418,16 @@ local function finish(reason)
                     or ((p.key == "RefreshCalculatedBuffValues" or p.key == "ReadDamageMultiplier") and not ours) then
                 c.stats = "partial"
             end
+            if focus and not ours then c.stats = "partial" end
             if ours then rawset(p.object, p.key, p.original) end
         end
     end
     local kb = memory(c)
     local delta = kb and c.heap and string.format("%.0f", kb - c.heap) or "?"
     local sources = ""
+    if focus then
+        sources = string.format(" first_refusal=%s refusals=%d", c.first_refusal or "none", c.refusals)
+    end
     if c.sources then
         local ok, tags = pcall(source_summary, c.sources)
         c.sources = nil
@@ -320,7 +470,7 @@ local function start(kh, t, trigger)
     local problem = source_problem(kh, rt)
     if problem then
         blocked = true
-        if not reported_refusal then
+        if not focus and not reported_refusal then
             reported_refusal = true
             pcall(log, "[KyoDebug] CHECK reason=" .. problem)
         end
@@ -328,7 +478,7 @@ local function start(kh, t, trigger)
     end
     if rt and rt._residual_probe then
         blocked = true
-        emit("SKIP", {id = 0}, "reason=manual_probe")
+        if not focus then emit("SKIP", {id = 0}, "reason=manual_probe") end
         return
     end
     if trigger == "combat" then combat_windows = combat_windows + 1 end
@@ -339,41 +489,47 @@ local function start(kh, t, trigger)
         frames = 0, gap33 = 0, gap50 = 0, max_gap = 0, next_heap = t + 1,
         phases = {}, clock = os and os.clock }
     current = c
-    if rt then
+    if focus then
         c.update = watch(c, rt, "update", "hud/runtime", "runtime")
-        watch(c, kh.hud.player, "update", "hud/player", "player", true)
-        watch(c, kh.hud.crew, "update", "hud/crew", "crew", true)
-        watch(c, kh.team_tab_view, "create", "hud/team_tab_view", "tab_build")
-        watch(c, kh.team_tab_view, "update", "hud/team_tab_view", "tab_update")
-        watch(c, kh.team_tab_data, "close", "hud/team_tab_data", "tab_data_close")
+        c.draw = kh.draw
+        watch_focus(c, kh.hud)
+    else
+        if rt then
+            c.update = watch(c, rt, "update", "hud/runtime", "runtime")
+            watch(c, kh.hud.player, "update", "hud/player", "player", true)
+            watch(c, kh.hud.crew, "update", "hud/crew", "crew", true)
+            watch(c, kh.team_tab_view, "create", "hud/team_tab_view", "tab_build")
+            watch(c, kh.team_tab_view, "update", "hud/team_tab_view", "tab_update")
+            watch(c, kh.team_tab_data, "close", "hud/team_tab_data", "tab_data_close")
+        end
+        c.draw = watch(c, kh, "draw", "core", "draw")
+        c.provider = kh.hudlist
+        c.poll = watch(c, c.provider, "update", "hudlist", "buff_provider")
+        c.stats = watch_stats(c, kh)
+        watch(c, c.provider, "_notify", "hudlist", "buff_notify")
+        watch(c, kh, "_refresh_source_target", "ky_buff_render", "buff_target")
+        watch(c, kh, "RefreshEquippedSkillCounters", "ky_buff_render", "buff_counters")
+        watch(c, kh, "RefreshHackerPocketECMStatus", "ky_buff_render", "buff_hacker")
+        watch(c, kh, "SyncGameInfoBuffs", "core", "buff_sync")
+        watch(c, kh, "ensure_panel", "core", "panel")
+        watch(c, kh, "DrawBuffCellFrame", "ky_buff_render", "buff_frame")
+        watch(c, kh, "DrawTimedBuffProgress", "ky_buff_render", "buff_progress")
+        watch(c, kh, "RecordScoredKill", "ky_killfeed", "kill_score")
+        watch(c, kh, "_record_heist_score", "core", "score_event")
+        watch(c, kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
+        watch(c, kh, "MakeKillMedalCard", "ky_combat_medals", "medal_kill")
+        watch(c, kh, "MakeSentryKillMedalCard", "ky_combat_medals", "medal_sentry")
+        watch(c, kh, "MakeEventMedalCard", "ky_combat_medals", "medal_event")
+        watch(c, kh, "_show_medal_card", "core", "medal_queue")
+        watch(c, kh, "DrawMedalFrame", "ky_combat_medals", "medal_draw")
+        watch(c, kh, "_show_special_banner", "core", "banner_queue")
+        watch(c, kh, "DrawTacticalFrame", "ky_hud_banners", "banner_draw")
+        watch(c, kh, "render_killfeed", "ky_killfeed_render", "killfeed")
+        watch(c, kh, "animate_killfeed", "ky_killfeed_render", "feed_motion")
+        watch(c, kh, "render_feed_banner", "ky_killfeed_render", "feed_banner")
+        watch(c, kh, "render_feed_medal", "ky_killfeed_render", "feed_medal")
+        watch(c, kh, "add_kill", "core", "kill_event")
     end
-    c.draw = watch(c, kh, "draw", "core", "draw")
-    c.provider = kh.hudlist
-    c.poll = watch(c, c.provider, "update", "hudlist", "buff_provider")
-    c.stats = watch_stats(c, kh)
-    watch(c, c.provider, "_notify", "hudlist", "buff_notify")
-    watch(c, kh, "_refresh_source_target", "ky_buff_render", "buff_target")
-    watch(c, kh, "RefreshEquippedSkillCounters", "ky_buff_render", "buff_counters")
-    watch(c, kh, "RefreshHackerPocketECMStatus", "ky_buff_render", "buff_hacker")
-    watch(c, kh, "SyncGameInfoBuffs", "core", "buff_sync")
-    watch(c, kh, "ensure_panel", "core", "panel")
-    watch(c, kh, "DrawBuffCellFrame", "ky_buff_render", "buff_frame")
-    watch(c, kh, "DrawTimedBuffProgress", "ky_buff_render", "buff_progress")
-    watch(c, kh, "RecordScoredKill", "ky_killfeed", "kill_score")
-    watch(c, kh, "_record_heist_score", "core", "score_event")
-    watch(c, kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
-    watch(c, kh, "MakeKillMedalCard", "ky_combat_medals", "medal_kill")
-    watch(c, kh, "MakeSentryKillMedalCard", "ky_combat_medals", "medal_sentry")
-    watch(c, kh, "MakeEventMedalCard", "ky_combat_medals", "medal_event")
-    watch(c, kh, "_show_medal_card", "core", "medal_queue")
-    watch(c, kh, "DrawMedalFrame", "ky_combat_medals", "medal_draw")
-    watch(c, kh, "_show_special_banner", "core", "banner_queue")
-    watch(c, kh, "DrawTacticalFrame", "ky_hud_banners", "banner_draw")
-    watch(c, kh, "render_killfeed", "ky_killfeed_render", "killfeed")
-    watch(c, kh, "animate_killfeed", "ky_killfeed_render", "feed_motion")
-    watch(c, kh, "render_feed_banner", "ky_killfeed_render", "feed_banner")
-    watch(c, kh, "render_feed_medal", "ky_killfeed_render", "feed_medal")
-    watch(c, kh, "add_kill", "core", "kill_event")
     c.context = (KD.context and KD.context() or "state=? role=?")
         .. (rt and " profile=redesign" or " profile=classic")
     emit("BEGIN", c, "trigger=" .. trigger .. " " .. c.context .. " stats=" .. c.stats)
@@ -402,6 +558,75 @@ local function target(hud)
     if ok and ready then return kh end
 end
 
+-- These PreHooks bracket the KyoHUD work that follows the selected HUD
+-- publication, not the native writer, transport, or events before a live HUD.
+-- Never look up a panel or mutate a source to qualify the diagnostic.
+local function qualifies(kh, hud, key, a, b, d, e)
+    if focus == "vip" then return a == "vip" and b == true end
+    if focus == "pnr" then return a == nil or a == "noreturn" end
+    if focus == "reminder" then
+        local obj = hud._hud_objectives
+        return a and managers.objectives and obj and obj._active_objective_id == a
+    end
+    if focus == "arrival" then
+        if d ~= false or not finite(e) or e < 1 then return false end
+        local session = managers.network:session()
+        local me = session and session:local_peer()
+        return me and me:id() ~= e and session:peer(e) ~= nil
+    end
+    if focus == "vitals" then
+        if type(a) ~= "table" or not finite(a.current) or not finite(a.total)
+                or a.current < 0 or a.total <= 0 then return false end
+        -- An initial snapshot or a repeated absolute publication is not a hit.
+        local old
+        if key == "set_player_health" then old, vital_health = vital_health, a.current
+        else old, vital_armor = vital_armor, a.current end
+        return old ~= nil and old ~= a.current
+    end
+    if focus == "ability" then
+        if key == "set_copr_indicator" then return a == true end
+        if not a or a ~= HUDManager.PLAYER_PANEL then return false end
+        if key == "set_teammate_ability_radial" then
+            if type(b) ~= "table" then return false end
+            d, b = b.total, b.current
+        end
+        return finite(b) and b > 0 and (d == nil or (finite(d) and d > 0))
+    end
+    local local_id = HUDManager.PLAYER_PANEL
+    if key == "temp_show_carry_bag" then a, b = local_id, a
+    elseif key == "set_teammate_carry_info" and a == local_id then return false end
+    local slot = hud._teammate_panels and hud._teammate_panels[a]
+    if not slot or slot._ai then return false end
+    local mine = a == local_id
+    local h, s = kh.hud, kh.settings
+    if (mine and s.enable_player ~= true) or (not mine and s.enable_crew ~= true) then return false end
+    if key == "add_teammate_special_equipment" then
+        local pm = managers.player._global
+        local bags = pm and pm.synced_carry
+        local id = slot._peer_id
+        if mine then id = managers.network:session():local_peer():id() end
+        local bag = bags and bags[id]
+        return bag and type(bag.carry_id) == "string" and bag.carry_id ~= ""
+            and type(b) == "table" and type(b.id) == "string" and b.id ~= ""
+    end
+    local row
+    if mine then row = h.player and h.player._pickup_row
+    else row = h.crew and h.crew._pickup_rows and h.crew._pickup_rows[a] end
+    return type(b) == "string" and b ~= "" and row and row.items and #row.items > 0
+        and (mine or row.peer_id == slot._peer_id)
+end
+
+local function arm(key)
+    if type(HUDManager[key]) ~= "function" then return end
+    Hooks:PreHook(HUDManager, key, "KyoDebug_Focus_" .. key, function(hud, ...)
+        if focus_done or blocked or current or not last or owner ~= hud or not managers or managers.hud ~= hud then return end
+        local kh = target(hud)
+        if not kh or not active(kh) then return end
+        local ok, matched = pcall(qualifies, kh, hud, key, ...)
+        if ok and matched then start(kh, last, focus) end
+    end)
+end
+
 local function tab(hud)
     if blocked or used.tab or hud ~= owner or not last or not managers or managers.hud ~= hud then return end
     local kh = target(hud)
@@ -411,12 +636,15 @@ local function tab(hud)
 end
 
 local function update(hud, t)
+    if focus_done then return end
     if not managers or managers.hud ~= hud then
         if hud == owner then finish("manager_changed") end
         return
     end
     if hud ~= owner then
         finish("manager_changed")
+        if focus_done then return end
+        vital_health, vital_armor = nil, nil
         owner, warm, last, next_check = hud, nil, nil, nil
         used, blocked = {}, false
         anchor, last_count, combat_windows = nil, nil, 0
@@ -424,13 +652,15 @@ local function update(hud, t)
     if blocked or (not current and serial >= MAX_CAPTURES) then return end
     if not finite(t) or (last and t < last) then
         finish("time_reset")
+        vital_health, vital_armor = nil, nil
         last, warm, next_check = nil, nil, nil
         anchor, last_count = nil, nil
         return
     end
     last = t
     if current and t >= current.until_t then finish("elapsed") end
-    if current and current.frames >= MAX_FRAMES then finish("frame_limit") end
+    if current and current.frames >= (focus and 1200 or MAX_FRAMES) then finish("frame_limit") end
+    if focus and not current then return end
     if not current then
         if serial >= MAX_CAPTURES then return end
         -- Waiting for a live player or a later combat event: no profiling clocks.
@@ -458,24 +688,28 @@ local function update(hud, t)
         blocked = true
         return
     end
-    warm = warm or t
-    if not used.start and (not kh.hud or t - warm >= WARMUP) then start(kh, t, "start") end
-    if not used.assault and kh._event_assault_active == true then start(kh, t, "assault") end
-    local kills = (tonumber(kh._heist_kill_count) or 0) + (tonumber(kh._sentry_kill_count) or 0)
-    if not used.kill and kills > 0 then start(kh, t, "kill") end
-    local trigger = feed_trigger(kh)
-    if trigger then start(kh, t, trigger) end
-    -- One deadline per window, never catch up missed periods or extend on every kill.
-    anchor = anchor or t
-    if not current then
-        if t - anchor >= PERIOD then
-            start(kh, t, "periodic")
-        elseif combat_windows < MAX_COMBAT and t - anchor >= COMBAT_INTERVAL
-                and last_count and kills > last_count then
-            start(kh, t, "combat")
+    if focus then
+        if not active(kh) then finish("disabled"); return end
+    else
+        warm = warm or t
+        if not used.start and (not kh.hud or t - warm >= WARMUP) then start(kh, t, "start") end
+        if not used.assault and kh._event_assault_active == true then start(kh, t, "assault") end
+        local kills = (tonumber(kh._heist_kill_count) or 0) + (tonumber(kh._sentry_kill_count) or 0)
+        if not used.kill and kills > 0 then start(kh, t, "kill") end
+        local trigger = feed_trigger(kh)
+        if trigger then start(kh, t, trigger) end
+        -- One deadline per window, never catch up missed periods or extend on every kill.
+        anchor = anchor or t
+        if not current then
+            if t - anchor >= PERIOD then
+                start(kh, t, "periodic")
+            elseif combat_windows < MAX_COMBAT and t - anchor >= COMBAT_INTERVAL
+                    and last_count and kills > last_count then
+                start(kh, t, "combat")
+            end
         end
+        last_count = kills
     end
-    last_count = kills
     local c = current
     if not c then return end
     if c.last then
@@ -496,6 +730,16 @@ local function destroy(hud)
 end
 
 Hooks:PreHook(HUDManager, "update", "KyoDebug_Update", update)
-Hooks:PreHook(HUDManager, "show_stats_screen", "KyoDebug_Tab", tab)
+if focus then
+    local events = {
+        arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
+        ability = {"activate_teammate_ability_radial", "set_teammate_ability_radial", "set_copr_indicator"},
+        bag = {"temp_show_carry_bag", "set_teammate_carry_info", "add_teammate_special_equipment"},
+        vip = {"set_buff_enabled"}, pnr = {"show_point_of_no_return_timer"}, reminder = {"remind_objective"}
+    }
+    for _, key in ipairs(events[focus]) do arm(key) end
+else
+    Hooks:PreHook(HUDManager, "show_stats_screen", "KyoDebug_Tab", tab)
+    pcall(log, "[KyoDebug] PROFILER version=0.3.4")
+end
 Hooks:PreHook(HUDManager, "destroy", "KyoDebug_Destroy", destroy)
-pcall(log, "[KyoDebug] PROFILER version=0.3.4")
