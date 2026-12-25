@@ -2,10 +2,19 @@
 -- Buffs displayed side-by-side on a configurable horizontal row.
 -- Buff state and metadata are provided by KyoHUD's namespaced provider.
 
+if RequiredScript ~= "lib/managers/hudmanagerpd2" or not HUDManager or not Hooks then return end
+
 if not kyohud then kyohud = Kyosh1roHUD or {} end
 Kyosh1roHUD = kyohud
 local KH = kyohud
 local MY_MOD_PATH = ModPath
+
+-- The render chunks retain these utilities and caches for the Lua state's lifetime.
+-- A second require may need fresh hooks, never a second combat state.
+if KH._bind_combat_hooks then
+    KH._bind_combat_hooks()
+    return
+end
 
 -- ═══════════════════════════════════════════════════
 -- Utilities
@@ -82,11 +91,6 @@ KH.KILLFEED_SCORE_COLOR = KILLFEED_SCORE_COLOR
 KH.KILLFEED_SCORE_PENALTY_COLOR = KILLFEED_SCORE_PENALTY_COLOR
 KH.STEALTH_KILLFEED_COLOR = Color(0.45, 0.78, 0.55)
 dofile(MY_MOD_PATH .. "lua/ky_buff_presentation.lua")
-if RequiredScript == "lib/managers/hudmanagerpd2" and HUDManager and HUDManager._setup_stats_screen
-    and not _G.IS_VR and not KH._team_tab_installed then
-    dofile(MY_MOD_PATH .. "lua/hud/team_tab.lua")
-    KH._team_tab_installed = true
-end
 local KYO_BUFF_CONFIG = assert(KH.KYO_BUFF_CONFIG, "KyoHUD buff presentation config is missing")
 local KYO_BUFF_COLORS = assert(KYO_BUFF_CONFIG.colors, "KyoHUD buff colors are missing")
 local KYO_BUFF_PRESENTATION = assert(KYO_BUFF_CONFIG.buffs, "KyoHUD buff presentation is missing")
@@ -3178,24 +3182,7 @@ end
 -- ═══════════════════════════════════════════════════
 -- HUD Hooks: initialization and update
 -- ═══════════════════════════════════════════════════
--- HUDManager relays these two events to the host AND client. No access
--- to HUDAssaultCorner: a third-party HUD can replace or hide this panel.
-if HUDManager.sync_start_assault then
-    Hooks:PostHook(HUDManager, "sync_start_assault", "KH_EventAssaultStart", function(self, assault_number)
-        if not KH._event_assault_active or KH._event_assault_number ~= assault_number then
-            KH._event_first_strike_awarded = false
-        end
-        KH._event_assault_active = true
-        KH._event_assault_number = assault_number
-    end)
-end
-if HUDManager.sync_end_assault then
-    Hooks:PostHook(HUDManager, "sync_end_assault", "KH_EventAssaultEnd", function()
-        KH._event_assault_active = false
-    end)
-end
-
-Hooks:PostHook(HUDManager, "init_finalize", "KH_InitHUD", function()
+local function init_hud()
     -- A new HUD corresponds to a new heist: no buff, kill,
     -- score, banner, or weapon streak from the previous heist must survive.
     KH:ResetHeistCombatState(true)
@@ -3205,9 +3192,9 @@ Hooks:PostHook(HUDManager, "init_finalize", "KH_InitHUD", function()
     KH:TryRegisterGameInfoBridge(true)
     KH:RefreshDetectedBuffs()
     log("[KyoHUD] HUD panel initialized.")
-end)
+end
 
-Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
+local function update_hud(self, t, dt)
     if KH.hudlist and KH.hudlist.update then
         KH.hudlist:update()
     end
@@ -3251,4 +3238,42 @@ Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", function(self, t, dt)
         if KH._dodge_refresh_due then KH:RefreshCalculatedBuffValues(true) end
         KH:draw()
     end
-end)
+end
+
+local bound_class, bound_hooks
+function KH._bind_combat_hooks()
+    if HUDManager._setup_stats_screen and not _G.IS_VR and not KH._team_tab_installed then
+        dofile(MY_MOD_PATH .. "lua/hud/team_tab.lua")
+        KH._team_tab_installed = true
+    end
+
+    local class, registry = HUDManager, Hooks
+    if class == bound_class and registry == bound_hooks then return end
+
+    -- A new dispatcher can wrap the old one. Only the current pair may publish.
+    local function current(callback)
+        return function(...)
+            if class == bound_class and registry == bound_hooks then return callback(...) end
+        end
+    end
+
+    -- HUDManager relays these events to both host and client, regardless of the corner UI.
+    if HUDManager.sync_start_assault then
+        Hooks:PostHook(HUDManager, "sync_start_assault", "KH_EventAssaultStart", current(function(self, assault_number)
+            if not KH._event_assault_active or KH._event_assault_number ~= assault_number then
+                KH._event_first_strike_awarded = false
+            end
+            KH._event_assault_active = true
+            KH._event_assault_number = assault_number
+        end))
+    end
+    if HUDManager.sync_end_assault then
+        Hooks:PostHook(HUDManager, "sync_end_assault", "KH_EventAssaultEnd", current(function()
+            KH._event_assault_active = false
+        end))
+    end
+    Hooks:PostHook(HUDManager, "init_finalize", "KH_InitHUD", current(init_hud))
+    Hooks:PostHook(HUDManager, "update", "KH_UpdateHUD", current(update_hud))
+    bound_class, bound_hooks = class, registry
+end
+KH._bind_combat_hooks()

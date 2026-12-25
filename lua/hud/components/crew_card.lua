@@ -1149,11 +1149,10 @@ local function verify_deck_expected(exp)
 end
 
 local function verify_deck(self)
-    local data = self._perkdeck
+    -- Even an inactive deck must prove that every stroke was retired.
+    -- A refused visibility write clears the expectation, not the live ink.
     local exp = self._deck_exp
-    if not exp then
-        return not (type(data) == "table" and data.active == true)
-    end
+    if not exp then return false end
     local worked, result = pcall(verify_deck_expected, exp)
     return worked and result == true
 end
@@ -1165,8 +1164,8 @@ Card.verify_deck = verify_deck
 function CC._render_and_verify_deck(card)
     local render = card._render_perkdeck
     local verify = card.verify_deck
-    local ok, _, steady = pcall(render, card)
-    if not ok then return false end
+    local ok, rendered, steady = pcall(render, card)
+    if not ok or rendered ~= true then return false end
     if steady == true and render == render_perkdeck
         and verify == verify_deck and card.verify_deck == verify_deck then
         return true
@@ -1595,7 +1594,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     end
     if is_bot and alert then
         rank_str = localized("ky_hud_alert_" .. alert[1], alert[2])
-        if actor.bot_seconds then rank_str = rank_str .. " " .. actor.bot_seconds end
+        if actor.bot_seconds and not actor.bot_native_timer then rank_str = rank_str .. " " .. actor.bot_seconds end
         exp.bot_alert = true
     end
     if is_bot and actor.stopped and not exp.stop_geo then

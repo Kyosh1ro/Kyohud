@@ -31,9 +31,9 @@ class CombatStateTests(unittest.TestCase):
             Application = {time = function() return app_t end}
             game_state_machine = {last_queued_state_name = function() return state_name end}
         ''')
+        self.lua.globals().RequiredScript = 'lib/managers/hudmanagerpd2'
         self.lua.execute((ROOT / "lua" / "hudlist.lua").read_text(encoding="utf-8-sig"))
         self.lua.execute((ROOT / "lua" / "core.lua").read_text(encoding="utf-8-sig"))
-        self.lua.globals().RequiredScript = 'lib/managers/hudmanagerpd2'
         self.lua.execute((ROOT / "lua" / "ky_hud_banners.lua").read_text(encoding="utf-8-sig"))
         self.lua.execute((ROOT / "lua" / "ky_buff_render.lua").read_text(encoding="utf-8-sig"))
         self.lua.execute((ROOT / "lua" / "ky_combat_medals.lua").read_text(encoding="utf-8-sig"))

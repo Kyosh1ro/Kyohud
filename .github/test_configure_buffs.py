@@ -382,6 +382,7 @@ class ConfigureBuffsTests(unittest.TestCase):
                 end
             }
         ''')
+        lua.globals().RequiredScript = 'lib/managers/hudmanagerpd2'
         lua.execute((ROOT / "lua" / "core.lua").read_text(encoding="utf-8-sig"))
         lua.execute((ROOT / "lua" / "ky_buff_render.lua").read_text(encoding="utf-8-sig"))
         lua.execute('''

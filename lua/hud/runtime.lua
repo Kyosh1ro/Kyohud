@@ -7286,7 +7286,9 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 -- Shared absorption is not evidence of a particular specialization.
                 local shield = crew_progress(binding, leaves, seen, radial, "radial_absorb_shield_active")
                 local absorbed_hp = crew_progress(binding, leaves, seen, radial, "radial_absorb_health_active")
-                if shield or absorbed_hp then
+                -- Still verify the same leaves and the hidden strokes at zero.
+                -- A missing amount is not a terminal publication.
+                if (shield or absorbed_hp) and entry._absorb_active_amount ~= 0 then
                     data.active = true
                     data.absorption = {shield = shield, health = absorbed_hp}
                 end

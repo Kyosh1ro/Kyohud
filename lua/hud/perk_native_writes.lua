@@ -2132,6 +2132,23 @@ local function install_crew_deck(class)
     if not installed then return end
     install_crew_damage(class, installed)
     install_crew_delayed(class, installed)
+    -- UnitNetworkHandler publishes directly to this entry. At zero the
+    -- animation stops writing colour before it clears its last positive arc.
+    if not installed.crew_absorb_end and type(class.set_absorb_active) == "function"
+        and Hooks and type(Hooks.PostHook) == "function" then
+        Hooks:PostHook(class, "set_absorb_active", "KyoHUD_CrewAbsorbEnd", function(entry, amount)
+            if amount ~= 0 or entry._absorb_active_amount ~= 0 or entry._main_player then return end
+            local rt = runtime()
+            local binding = rt and rt._crew_perkdeck and rt._crew_perkdeck[entry._id]
+            if not binding or not binding.leased or not binding.data.absorption
+                or binding.entry_panel ~= entry._panel or binding.manager ~= rt._manager then return end
+            local pos, token = crew_color_position(rt, entry)
+            if pos and token and pos == binding.position and token == binding.occupant_token then
+                rt:_sync_crew_perkdeck(rt._manager)
+            end
+        end)
+        installed.crew_absorb_end = true
+    end
 end
 
 install_crew_deck(HUDTeammate)

@@ -448,14 +448,53 @@ local function condition_leaf(entry, actor, kind)
     if icon and icon == r._condition_leaf and icon:visible() then return icon end
 end
 
+local function current_timer_text(entry, clock)
+    if not finite(entry._timer) then return end
+    local text = clock:text()
+    if type(text) == "string" and text:match("^%d%d%d?$")
+        and tonumber(text) == math.max(0, math.floor(entry._timer + 0.5)) then return text end
+end
+
 local function timer_text(entry, clock, s)
     -- The text may survive stop_timer(). Its visibility is also the game's
     -- is_timer_running() flag; never change it or run a second countdown.
     if not clock or not clock:visible() then s.clock_conflict = nil; return end
-    if s.clock_conflict == clock or not finite(entry._timer) then return end
-    local text = clock:text()
-    if type(text) == "string" and text:match("^%d%d%d?$")
-        and tonumber(text) == math.max(0, math.floor(entry._timer + 0.5)) then return text end
+    if s.clock_conflict ~= clock then return current_timer_text(entry, clock) end
+end
+
+-- ReviveInteractionExt starts a separate, animated clock for AI too. It is
+-- never leased. Yield only our numeric suffix, not the compact condition.
+local function bot_clock_visible(self, actor)
+    local hud = kyohud.hud
+    local src = hud.actors._crew_entries[actor.position]
+    local slot = actor.slot
+    local panels = self._manager._teammate_panels
+    local entry = panels and panels[slot]
+    if not src or not src.ai or src.slot ~= slot or src.occupant_token ~= actor.occupant_token
+        or src.unit_id ~= actor.unit_id or not src._character or src._character.unit ~= src._unit
+        or not entry or entry._id ~= slot or not entry._ai or entry._main_player
+        or not finite(entry._timer) then return false end
+    local team = owned_child(hud.runtime._parent_panel, "teammates_panel")
+    local panel = owned_child(team, tostring(slot))
+    if not panel or panel ~= entry._panel or not team:visible() or not (team:alpha() > 0)
+        or not panel:visible() or not (panel:alpha() > 0) then return false end
+    local clock = owned_child(panel, "condition_timer")
+    if not clock or not clock:visible() or not (clock:alpha() > 0) then return false end
+    local text = current_timer_text(entry, clock)
+    -- The damage deadline is rounded up; the native animation rounds to nearest.
+    if not text or math.abs(tonumber(text) - actor.bot_seconds) > 1 then return false end
+    local _, _, w, h = clock:text_rect()
+    return finite(w) and w > 0 and w <= clock:w() and finite(h) and h > 0 and h <= clock:h()
+end
+
+function C:_use_bot_clock(actor)
+    local ok, visible = pcall(bot_clock_visible, self, actor)
+    return ok and visible == true
+end
+
+local function select_bot_clock(self, actor)
+    if actor.bot_seconds then self._has_bot_clock = true end
+    actor.bot_native_timer = actor.bot_seconds and self:_use_bot_clock(actor)
 end
 
 local function totals(player)
@@ -620,6 +659,7 @@ function C:_present_cards(snap, t)
         lc.carry_h, lc.pickup_h = carry_h, pickup_h
         self:_apply_layout()
     end
+    self._has_bot_clock = nil
     self._expected_positions = self._expected_positions or {}
     for i = 1, MAX_CARDS do self._expected_positions[i] = nil end
     for i = 1, MAX_CARDS do
@@ -660,6 +700,7 @@ function C:_present_cards(snap, t)
                     -- from the event alone after its native identity was lost.
                     actor.condition_unverified = not state
                 end
+                if actor.ai then select_bot_clock(self, actor) end
                 card._transient = state
                 local ok = card:update(actor, t)
                 if ok then
@@ -737,6 +778,7 @@ function C:on_bot_signal(manager, slot, unit, stopped)
         if src and src.slot == slot and src.ai and src._unit == unit and copy and copy.ai
             and copy.slot == slot and src.unit_id == copy.unit_id and src.occupant_token == copy.occupant_token
             and panel_alive(card.root) and card.root:visible() and actors:project_bot(src, copy) then
+            select_bot_clock(self, copy)
             if stopped ~= nil then copy.stopped = stopped end
             local ok, updated = pcall(card.update, card, copy, self._last_present_time)
             if not ok or not updated or not card:verify() then
@@ -1122,6 +1164,7 @@ function C:unmount(manager, rebuilding)
     self._layout_cache = nil
     self._pixel_mapping = nil
     self._native_coverage = nil
+    self._has_bot_clock = nil
     self._recharges = nil
     self._buff_exclusions = nil
     self._presentation_slots = nil
@@ -1200,6 +1243,18 @@ function C:update(manager, t, dt)
     local poll = self._last_poll_time == nil or t < self._last_poll_time or (t - self._last_poll_time) >= CREW_POLL_INTERVAL
     -- Poll frames must never be consumed by the presentation throttle, else conflict stays stale.
     if not poll and self._last_present_time ~= nil and t >= self._last_present_time and (t - self._last_present_time) < PRESENT_INTERVAL then
+        -- The first native digits arrive on a coroutine resume, not at
+        -- start_timer. Repaint only when the chosen display changes.
+        if self._has_bot_clock and self._render_verified then
+            for i = 1, MAX_CARDS do
+                local card = self._cards[i]
+                local actor = card and card._presented_actor
+                if actor and actor.bot_seconds and actor.bot_native_timer ~= self:_use_bot_clock(actor) then
+                    local src = actors._crew_entries[i]
+                    if src then self:on_bot_signal(mgr, actor.slot, src._unit) end
+                end
+            end
+        end
         return
     end
     local rt = kyohud.hud.runtime

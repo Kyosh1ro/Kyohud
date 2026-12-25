@@ -326,8 +326,14 @@ local function watch_focus(c, hud)
         phase("crew", "_present_cards", "crew_present")
         phase("crew", "_verify_render", "crew_check")
         phase("crew", "on_vital", "crew_vital")
+        if focus == "arrival" then
+            phase("actors", "project_bot", "bot_projection")
+            phase("crew", "on_bot_signal", "bot_signal")
+            phase("crew", "_use_bot_clock", "bot_clock")
+        end
     end
     if focus == "vitals" then
+        phase("runtime", "_sync_crew_perkdeck", "crew_deck")
         phase("runtime", "_sync_damage_feedback", "damage")
         phase("runtime", "_sync_delayed_replacement", "delayed")
         phase("runtime", "_sync_reserve_replacement", "reserve")

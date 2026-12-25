@@ -43,6 +43,7 @@ class IconResolutionTests(unittest.TestCase):
             "function kyohud.__test_get_icon_data(icon)",
             1,
         )
+        lua.globals().RequiredScript = 'lib/managers/hudmanagerpd2'
         lua.execute(source)
         lua.execute((ROOT / "lua" / "ky_buff_render.lua").read_text(encoding="utf-8-sig"))
         return lua
