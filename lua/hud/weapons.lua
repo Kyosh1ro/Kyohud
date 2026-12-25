@@ -392,11 +392,41 @@ local function is_player_panel(id)
     return id == pp
 end
 
+function weapons:_mediates_ammo(entry)
+    local S = kyohud.hud.perk_native_writes
+    local installed = S and S._installed and S._installed[HUDTeammate]
+    return installed and installed.crew_ammo and entry and entry._main_player == true
+        and entry._id == HUDManager.PLAYER_PANEL and entry.set_ammo_amount_by_type == installed.crew_ammo
+end
+
+local function stock_ammo_relay()
+    if not HUDManager or not Hooks or type(Hooks.GetFunction) ~= "function"
+        or not debug or type(debug.getinfo) ~= "function" then return end
+    local ok, fn = pcall(Hooks.GetFunction, Hooks, HUDManager, "set_teammate_ammo_amount")
+    if not ok or type(fn) ~= "function" then return end
+    local read, info = pcall(debug.getinfo, fn, "S")
+    if read and info and type(info.source) == "string"
+        and info.source:lower():gsub("\\", "/"):gsub("^[@=]", ""):gsub("%.lua$", "") == "lib/managers/hudmanagerpd2" then
+        return fn
+    end
+end
+
 local function hud_hook(method, key)
+    local relay = method == "set_teammate_ammo_amount" and stock_ammo_relay()
     install_hook(key, HUDManager, method, "kh_weapons_hud_" .. method, function(self, id, selection_index, ...)
         if self ~= managers.hud then return end
         if not is_player_panel(id) then return end
         if selection_index ~= 1 and selection_index ~= 2 then return end
+        -- The stock relay calls exactly one teammate writer, then returns.
+        -- A retained lease means that writer already reread both live guns.
+        if relay then
+            local rt = kyohud.hud.runtime
+            local held = rt and rt._h5_groups and rt._h5_groups.local_p_w
+            local entry = self._teammate_panels and self._teammate_panels[id]
+            if held and not held._release_pending and held.manager == self and held.root_gen == rt._generation
+                and weapons:_mediates_ammo(entry) and held.entry_panel == entry._panel
+                and Hooks:GetFunction(HUDManager, method) == relay then return end
+        end
         try_refresh()
     end)
 end
@@ -674,7 +704,164 @@ local function separator_matches(self, lc)
         and separator_white(p) and separator_alpha(p)
 end
 
+-- HUDTeammate recolours both texts, even on an inactive gun. Bracket only
+-- that synchronous call, on the two leaves already leased by this player.
+-- Never obtain ownership here: acquisition belongs to the H5 coordinator.
+local function ammo_child(parent, name)
+    if not check_alive(parent) then return end
+    local p = parent:child(name)
+    if check_alive(p) and p:parent() == parent then return p end
+end
+
+local function ammo_pair(entry, kind, with_bg)
+    local player = ammo_child(entry._panel, "player")
+    if not player or player ~= entry._player_panel then return end
+    local slots = ammo_child(player, "weapons_panel")
+    local panel = ammo_child(slots, kind == "primary" and "primary_weapon_panel" or "secondary_weapon_panel")
+    return panel, ammo_child(panel, "ammo_clip"), ammo_child(panel, "ammo_total"),
+        with_bg and ammo_child(panel, "bg")
+end
+
+local function ammo_current(rt, state, entry)
+    local mgr = rt._manager
+    return rt == kyohud.hud.runtime and mgr and mgr == managers.hud and state.manager == mgr
+        and mgr._teammate_panels and mgr._teammate_panels[HUDManager.PLAYER_PANEL] == entry
+        and state.entry_panel == entry._panel and state.root_gen == rt._generation
+        and rt._h5_groups and rt._h5_groups.local_p_w == state and not state._release_pending
+        and state.property == "alpha" and weapons._manager == mgr and weapons._mounted
+end
+
+local function ammo_exposed(rt, root)
+    local parent, hud = rt._root_panel, rt._parent_panel
+    return check_alive(root) and check_alive(parent) and check_alive(hud)
+        and root:parent() == parent and parent:parent() == hud
+        and root:visible() and root:alpha() == 1 and parent:visible() and parent:alpha() == 1
+        and hud:visible() and (sanitize_number(hud:alpha()) or 0) > 0
+end
+
+local function ammo_refusal(rt, state, entry, kind, conflict)
+    if not rt._h5_groups or rt._h5_groups.local_p_w ~= state then return end
+    if conflict then
+        weapons._ammo_conflict = {entry = entry, kind = kind, leaf = conflict, generation = state.root_gen}
+    end
+    weapons._verify_ok_now = false
+    if check_alive(weapons._root) then safe_method(weapons._root, "set_visible", false) end
+    rt:_h5_release_group("local_p_w")
+    rt:_h5_release_group("local_p_w_tabs")
+    rt:_h5_release_group("local_p_w_selector")
+end
+
+local function foreign_alpha(nv, state, leaf, after)
+    if not leaf or not check_alive(leaf) or nv:_held_native_alpha(state.owner, state.generation, leaf) == nil then return end
+    local a = nv:_read_value(leaf, "alpha")
+    if a and a ~= 0 and not (after and a == 1) then return leaf end
+end
+
+-- A write outside the bracket cannot be attributed to HUDTeammate. Resolve
+-- only on a failed renewal, before the service releases the old records.
+function weapons:_ammo_lease_failed(rt, state, nv)
+    local entries = state.manager._teammate_panels
+    local entry = entries and entries[HUDManager.PLAYER_PANEL]
+    if not self:_mediates_ammo(entry) or not ammo_current(rt, state, entry) then return end
+    for i = 1, 2 do
+        local kind = i == 1 and "secondary" or "primary"
+        local ok, _, a, b, bg = pcall(ammo_pair, entry, kind, true)
+        local leaf = ok and (foreign_alpha(nv, state, a) or foreign_alpha(nv, state, b) or foreign_alpha(nv, state, bg))
+        if leaf then
+            self._ammo_conflict = {entry = entry, kind = kind, leaf = leaf, background = leaf == bg, generation = state.root_gen}
+            return
+        end
+    end
+end
+
+function weapons:_sync_ammo(rt, entry, kind, capacity, clip, total, maximum)
+    local snap = self._current_snapshot
+    local slot = snap and snap.slots[kind == "secondary" and 1 or 2]
+    if not slot or not snap.selected or not slot.present or not slot.coherent
+        or not slot.reserve or not slot.max_clip or slot.current_clip ~= clip or slot.total_raw ~= total
+        or slot.max_clip ~= capacity or slot.max_total ~= maximum or not self._layout_cache
+        or not ammo_exposed(rt, self._root) then return false end
+    self._verify_ok_now = false
+    self:_apply()
+    self:_render()
+    return self._verify_ok_now and self._current_snapshot == snap and ammo_exposed(rt, self._root)
+end
+
+local function finish_ammo(rt, state, nv, entry, kind, capacity, clip, total, maximum, panel, a, b, ok, ...)
+    if ammo_current(rt, state, entry) then
+        -- Even a throwing native writer can follow a successful reload. Keep
+        -- the fresh tuple for the next presentation, not the next rescue poll.
+        weapons:refresh(state.manager)
+        local valid, shown = false, false
+        if ok and select(1, ...) ~= false and a and b and rt._mounted and not rt._disabled and not rt._freeflight
+            and not _G.IS_VR and kyohud.settings.enable_hud_foundation and kyohud.settings.enable_weapons then
+            valid, shown = pcall(weapons._sync_ammo, weapons, rt, entry, kind, capacity, clip, total, maximum)
+        end
+        local found, same, first, second = pcall(ammo_pair, entry, kind)
+        if not valid or not shown or not found or same ~= panel or first ~= a.object or second ~= b.object
+            or not ammo_current(rt, state, entry) or nv ~= kyohud.hud.native_visibility
+            or not nv:_finish_native_color(a, nil, 1) or not nv:_finish_native_color(b, nil, 1) then
+            local conflict = found and nv and (foreign_alpha(nv, state, first, true) or foreign_alpha(nv, state, second, true))
+            ammo_refusal(rt, state, entry, kind, conflict)
+        else
+            -- The two cards share one root. The other gun may have been
+            -- exposed between updates; never take that for a stock recolour.
+            for _, leaf in ipairs(state.targets) do
+                if leaf ~= first and leaf ~= second and not nv:_begin_native_color(state.owner, state.generation, leaf) then
+                    weapons:_ammo_lease_failed(rt, state, nv)
+                    ammo_refusal(rt, state, entry, kind)
+                    break
+                end
+            end
+        end
+    end
+    if not ok then error((...), 0) end
+    return ...
+end
+
+function weapons:_native_ammo_write(rt, state, native, stock, entry, kind, capacity, clip, total, maximum, ...)
+    local supplied = ...
+    if not ammo_current(rt, state, entry) then
+        return native(entry, kind, capacity, clip, total, maximum, ...)
+    end
+    local found, panel, first, second = pcall(ammo_pair, entry, kind)
+    if supplied and (not found or supplied ~= panel) then
+        return native(entry, kind, capacity, clip, total, maximum, ...)
+    end
+    local nv = kyohud.hud.native_visibility
+    local a = found and nv and first and nv:_begin_native_color(state.owner, state.generation, first)
+    local b = found and nv and second and nv:_begin_native_color(state.owner, state.generation, second)
+    if not a or not b or not stock then
+        local conflict = found and nv and (not stock and first or foreign_alpha(nv, state, first) or foreign_alpha(nv, state, second))
+        ammo_refusal(rt, state, entry, kind, conflict)
+        return native(entry, kind, capacity, clip, total, maximum, ...)
+    end
+    return finish_ammo(rt, state, nv, entry, kind, capacity, clip, total, maximum, panel, a, b,
+        pcall(native, entry, kind, capacity, clip, total, maximum, ...))
+end
+
 function weapons:_render()
+    local runtime = kyohud.hud.runtime
+    if runtime and runtime._civilian_gear and runtime:_gear_hidden(HUDManager.PLAYER_PANEL) then
+        self._verify_ok_now = false
+        if check_alive(self._root) then pcall(sync_visibility, self._root, false) end
+        return
+    end
+    local conflict = self._ammo_conflict
+    if conflict then
+        local rt = kyohud.hud.runtime
+        local entries = self._manager and self._manager._teammate_panels
+        if rt and rt._generation == conflict.generation and entries and entries[HUDManager.PLAYER_PANEL] == conflict.entry then
+            local ok, _, a, b, bg = pcall(ammo_pair, conflict.entry, conflict.kind, conflict.background)
+            if not ok or not a or not b or conflict.leaf == a or conflict.leaf == b
+                or (conflict.background and (not bg or conflict.leaf == bg)) then
+                self._verify_ok_now = false
+                if check_alive(self._root) then safe_method(self._root, "set_visible", false) end
+                return
+            end
+        end
+        self._ammo_conflict = nil
+    end
     local snap = weapons._current_snapshot
     if not self._layout_cache or not snap or not snap.slots then
         if self._root and check_alive(self._root) then safe_method(self._root, "set_visible", false) end

@@ -1546,7 +1546,24 @@ local function install_crew_color(class)
     install_crew_clock(class, installed)
     local ammo = class.set_ammo_amount_by_type
     if type(ammo) ~= "function" or installed.crew_ammo then return end
+    -- Check the delegate once at installation, never on a shot. Only the
+    -- desktop writer has the synchronous two-colour contract below.
+    local stock = false
+    if debug and type(debug.getinfo) == "function" then
+        local ok, info = pcall(debug.getinfo, ammo, "S")
+        stock = ok and info and type(info.source) == "string"
+            and info.source:lower():gsub("\\", "/"):gsub("^[@=]", ""):gsub("%.lua$", "") == "lib/managers/hud/hudteammate"
+    end
     local function wrapped(entry, kind, max_clip, clip, total, max, ...)
+        if entry._main_player == true and HUDManager and entry._id == HUDManager.PLAYER_PANEL then
+            local w = H.weapons
+            local rt = H.runtime
+            local held = rt and rt._h5_groups and rt._h5_groups.local_p_w
+            if held and w and w._native_ammo_write and (kind == "secondary" or kind == "primary") then
+                return w:_native_ammo_write(rt, held, ammo, stock, entry, kind, max_clip, clip, total, max, ...)
+            end
+            return ammo(entry, kind, max_clip, clip, total, max, ...)
+        end
         local panel = ...
         local source
         if (kind == "secondary" or kind == "primary") and finite(clip) and clip >= 0

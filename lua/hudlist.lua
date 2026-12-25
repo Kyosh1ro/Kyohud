@@ -149,6 +149,9 @@ end
 function Provider:reset()
     self._maniac_retry, self._maniac_session = nil, nil
     self._grinder_owner, self._armor_break_owner = nil, nil
+    self._uppers_owner = nil
+    self._passive_owner, self._passive_ratio = nil, nil
+    self._passive_retry = nil
     self._buffs = {}
     self._arrival_order = {}
     self._team_sources = {}
@@ -389,7 +392,7 @@ function Provider:_recalculate_team(id)
     self:_notify("buff", "activate", id, entry)
 end
 
-function Provider:activate_team_source(peer, category, upgrade, level, value)
+function Provider:activate_team_source(peer, category, upgrade, level, value, defer)
     if type(category) ~= "string" or type(upgrade) ~= "string" then return false end
     peer = finite_number(peer)
     level = finite_number(level)
@@ -406,7 +409,7 @@ function Provider:activate_team_source(peer, category, upgrade, level, value)
     value = finite_number(value)
     if prior and prior.level == level and prior.value == value and self._buffs[id] then return true end
     sources[key] = {peer = peer, level = level, value = value}
-    self:_recalculate_team(id)
+    if not defer then self:_recalculate_team(id) end
     return true
 end
 
@@ -443,6 +446,7 @@ function Provider:_deactivate(source, id, data)
     if not self._buffs[id] then return false end
     self._buffs[id] = nil
     if id == "grinder" then self._grinder_owner = nil end
+    if id == "uppers_debuff" then self._uppers_owner = nil end
     for index, active_id in ipairs(self._arrival_order) do
         if active_id == id then
             table.remove(self._arrival_order, index)
@@ -479,6 +483,7 @@ local function update_armor_protection(provider, damage)
 end
 
 function Provider:update(t, app_t, player_t)
+    if self._passive_retry then self:restore_player_passives(self._passive_retry) end
     if self._maniac_retry then self:_retry_maniac() end
     if self._armor_break_owner then update_armor_protection(self, self._armor_break_owner) end
     -- Explicit single-time calls simulate all clocks. Live HUD updates supply
@@ -672,22 +677,17 @@ local function emit_temporary_upgrade(manager, category, upgrade, level)
     if id == "armor_break_invulnerable_debuff" and managers and manager == managers.player then
         local found, damage = pcall(local_damage, manager)
         if found and damage then Provider._armor_break_owner = damage end
-    elseif id == "copycat_health_invul" then
-        local values_ok, values = pcall(function()
-            return manager:upgrade_value("temporary", "mrwi_health_invulnerable")
-        end)
-        local cooldown = values_ok and type(values) == "table"
-            and finite_number(values[3]) or nil
-        if cooldown and cooldown > 0 then
-            Provider:event("buff", "activate", "copycat_health_invul_debuff", {
-                clock = "application", t = t, duration = cooldown,
-            })
-        end
     end
 end
 
+local function temporary_property_id(manager, property)
+    local player = managers and managers.player
+    if player and player._temporary_properties and player._temporary_properties ~= manager then return end
+    return Catalog:resolve("property", property, 1)
+end
+
 local function emit_temporary_property(manager, property)
-    local id = Catalog:resolve("property", property, 1)
+    local id = temporary_property_id(manager, property)
     if not id then return end
 
     local state = manager._properties and manager._properties[property]
@@ -763,7 +763,7 @@ local function team_rank(category, upgrade)
     if mapping then return mapping.level end
 end
 
-local function publish_team(manager, peer, category, upgrade, level)
+local function publish_team(manager, peer, category, upgrade, level, defer)
     local rank = team_rank(category, upgrade)
     if not rank then return end
     local values = tweak_data and tweak_data.upgrades and tweak_data.upgrades.values
@@ -780,7 +780,7 @@ local function publish_team(manager, peer, category, upgrade, level)
     else
         return
     end
-    Provider:activate_team_source(peer, category, upgrade, rank, value)
+    Provider:activate_team_source(peer, category, upgrade, rank, value, defer == true)
 end
 
 local function direct_id(id)
@@ -867,6 +867,37 @@ local function update_maniac(manager, retry)
     if t and expire_t > t then
         Provider:event("buff", "activate", "maniac_debuff", { t = t, expire_t = expire_t })
     end
+end
+
+-- Setup finalizes PlayerManager before the HUD. Local team upgrades persist
+-- across levels; _setup replaces both synchronized registries. Rebuild only
+-- from this manager after the heist reset, never from previous notifications.
+local function seed_team(manager, peer, categories)
+    if type(categories) ~= "table" then return end
+    for category, group in pairs(categories) do
+        if Catalog.mappings.team[category] and type(group) == "table" then
+            for upgrade, level in pairs(group) do
+                publish_team(manager, peer, category, upgrade, level, true)
+            end
+        end
+    end
+end
+
+function Provider:restore_team_buffs()
+    local manager = managers and managers.player
+    local state = manager and manager._global
+    if type(state) ~= "table" then return end
+    seed_team(manager, 0, state.team_upgrades)
+    if type(state.synced_team_upgrades) == "table" then
+        for peer, categories in pairs(state.synced_team_upgrades) do
+            if type(peer) == "number" and peer > 0 then seed_team(manager, peer, categories) end
+        end
+    end
+    -- Several cards and several peers can feed the same badge. Only expose
+    -- the final level, not each intermediate choice during initialization.
+    for id in pairs(self._team_sources) do self:_recalculate_team(id) end
+    local stacks = state.synced_cocaine_stacks
+    if type(stacks) == "table" and next(stacks) then update_maniac(manager) end
 end
 
 -- Only an interrupted read needs another sample. Do not poll stable stacks
@@ -987,6 +1018,9 @@ end
 
 local function update_copycat_headshot(manager)
     local expire_t = finite_number(manager._on_headshot_dealt_t)
+    -- on_headshot_dealt also runs on rejected hits during the same lockout.
+    local active = Provider._buffs.copycat_health_shot_debuff
+    if active and active.expire_t == expire_t then return end
     local t = expire_t and application_time()
     if not t or expire_t <= t then return end
     local ok, value = pcall(function()
@@ -1151,6 +1185,36 @@ local function update_position_buffs(manager, t)
     update_smoke(manager, unit, t)
 end
 
+local function live_player(manager)
+    local unit = manager and manager.player_unit and manager:player_unit()
+    return unit and alive(unit) and unit
+end
+
+local function bound_damage(unit)
+    local damage = unit and unit:character_damage()
+    return damage and damage._unit == unit and damage
+end
+
+local function current_damage(manager)
+    return bound_damage(live_player(manager))
+end
+
+local function is_current_damage(damage)
+    local ok, current = pcall(current_damage, managers and managers.player)
+    return ok and current == damage
+end
+
+-- The kit cooldown and healing stacks live on PlayerDamage. The separate
+-- Grinder lockout lives on PlayerManager (_next_allowed_doh_t) across spawns.
+local function retire_damage_buffs(current)
+    if Provider._grinder_owner and Provider._grinder_owner ~= current then
+        Provider:_deactivate("buff", "grinder")
+    end
+    if Provider._uppers_owner and Provider._uppers_owner ~= current then
+        Provider:_deactivate("buff", "uppers_debuff")
+    end
+end
+
 local uppers_snapshots = setmetatable({}, { __mode = "k" })
 local function snapshot_uppers(damage)
     uppers_snapshots[damage] = finite_number(damage._uppers_elapsed)
@@ -1162,6 +1226,8 @@ local function update_uppers_cooldown(damage)
     local elapsed = finite_number(damage._uppers_elapsed)
     local duration = finite_number(damage._UPPERS_COOLDOWN)
     if not before or not elapsed or elapsed <= before or not duration or duration <= 0 then return end
+    if not is_current_damage(damage) then return end
+    Provider._uppers_owner = damage
     Provider:event("buff", "activate", "uppers_debuff", {
         clock = "application", t = elapsed, duration = duration,
     })
@@ -1217,6 +1283,7 @@ local function emit_new_grinder_stacks(damage)
     local stacks = damage._damage_to_hot_stack or {}
     local old_entries = grinder_snapshots[damage] or {}
     grinder_snapshots[damage] = nil
+    if not is_current_damage(damage) then return end
     local added = false
     local tick_time = finite_number(damage._doh_data and damage._doh_data.tick_time) or 1
     for _, native in ipairs(stacks) do
@@ -1246,7 +1313,6 @@ local function emit_new_grinder_stacks(damage)
 end
 
 local PASSIVE_REGEN_INTERVAL = 5
-local passive_health_ratios = setmetatable({}, { __mode = "k" })
 
 local function set_passive_value(id, value, data)
     value = finite_number(value)
@@ -1273,16 +1339,25 @@ local function player_upgrade(manager, upgrade, default)
     local owned_ok, owned = pcall(function()
         return manager:has_category_upgrade("player", upgrade)
     end)
-    if not owned_ok or not owned then return nil end
+    if not owned_ok or not owned then return nil, owned_ok end
     local value_ok, value = pcall(function()
         return manager:upgrade_value("player", upgrade, default)
     end)
-    return value_ok and finite_number(value) or nil
+    value = value_ok and finite_number(value) or nil
+    return value, value ~= nil
+end
+
+local function clear_ratio_values()
+    Provider._passive_ratio = nil
+    for _, id in ipairs({ "berserker", "berserker_aced", "yakuza_recovery", "yakuza_speed" }) do
+        Provider:event("buff", "deactivate", id)
+    end
 end
 
 local function clear_passive_values()
-    for _, id in ipairs({ "berserker", "berserker_aced", "yakuza_recovery",
-            "yakuza_speed", "muscle_regen", "hostage_taker", "crew_health_regen" }) do
+    Provider._passive_owner, Provider._passive_retry = nil, nil
+    clear_ratio_values()
+    for _, id in ipairs({ "muscle_regen", "hostage_taker", "crew_health_regen" }) do
         Provider:event("buff", "deactivate", id)
     end
 end
@@ -1290,20 +1365,26 @@ end
 local function update_health_ratio_buffs(damage)
     local ratio_ok, ratio = pcall(function() return damage:health_ratio() end)
     ratio = ratio_ok and finite_number(ratio) or nil
-    if ratio == nil or passive_health_ratios[damage] == ratio then return end
-    passive_health_ratios[damage] = ratio
     local manager = managers and managers.player
-    if not manager then return end
+    local downed_ok, downed = pcall(function() return damage:need_revive() end)
+    if not manager or not ratio or ratio < 0 or ratio > 1 or not downed_ok or downed then
+        clear_ratio_values()
+        return
+    end
+    if Provider._passive_ratio == ratio then return end
+    Provider._passive_ratio = ratio
 
     local function update(id, upgrade, category)
-        local multiplier = player_upgrade(manager, upgrade, 0)
+        local multiplier, complete = player_upgrade(manager, upgrade, 0)
         local ratio_value
         if multiplier then
             local ok, value = pcall(function()
                 return manager:get_damage_health_ratio(ratio, category)
             end)
             ratio_value = ok and finite_number(value) or nil
+            complete = ratio_value ~= nil
         end
+        if not complete then Provider._passive_ratio = nil end
         set_passive_value(id, ratio_value and multiplier * ratio_value or nil)
     end
     update("berserker", "melee_damage_health_ratio_multiplier", "melee")
@@ -1313,6 +1394,14 @@ local function update_health_ratio_buffs(damage)
 end
 
 local function update_passive_regen(damage)
+    if Provider._passive_owner ~= damage then return end
+    local downed_ok, downed = pcall(function() return damage:need_revive() end)
+    if not downed_ok or downed then
+        set_passive_value("muscle_regen", nil)
+        set_passive_value("hostage_taker", nil)
+        set_passive_value("crew_health_regen", nil)
+        return
+    end
     local health_ok, health, maximum = pcall(function()
         return damage:get_real_health(), damage:_max_health()
     end)
@@ -1354,25 +1443,42 @@ local function update_passive_regen(damage)
 end
 
 local function update_passive_health(damage)
+    if Provider._passive_owner ~= damage then
+        -- PlayerDamage:init can run before spawned_player has bound the unit.
+        -- Spawn samples the live owner; ignore late writes by its predecessor.
+        if not is_current_damage(damage) then return end
+        retire_damage_buffs(damage)
+        Provider._passive_retry = nil
+        Provider._passive_owner, Provider._passive_ratio = damage, nil
+    end
     update_health_ratio_buffs(damage)
     update_passive_regen(damage)
 end
 
-local function clear_passives_on_bleedout(damage)
-    local ok, health = pcall(function() return damage:get_real_health() end)
-    if ok and finite_number(health) and health <= 0 then
-        passive_health_ratios[damage] = nil
-        clear_passive_values()
+-- A live unit can briefly lack its extension during HUD or skill setup. Retry
+-- only that binding on at most three HUD updates. Never replay an old timer:
+-- _upd_health_regen has already advanced the native countdown when it ran.
+function Provider:restore_player_passives(retry)
+    self._passive_retry = nil
+    local manager = managers and managers.player
+    if retry and retry.manager ~= manager then return end
+    local ok, unit = pcall(live_player, manager)
+    if not ok or not unit or (retry and retry.unit ~= unit) then
+        if self._passive_owner then clear_passive_values() end
+        return
     end
-end
-
-local function update_passives_after_skills(manager)
-    local ok, damage = pcall(local_damage, manager)
+    local ok, damage = pcall(bound_damage, unit)
     if ok and damage then
-        passive_health_ratios[damage] = nil
+        retire_damage_buffs(damage)
+        self._passive_owner, self._passive_ratio = damage, nil
         update_passive_health(damage)
     else
-        clear_passive_values()
+        if self._passive_owner then clear_passive_values() end
+        retry = retry or { manager = manager, unit = unit, remaining = 3 }
+        if retry.remaining > 0 then
+            retry.remaining = retry.remaining - 1
+            self._passive_retry = retry
+        end
     end
 end
 
@@ -1467,8 +1573,22 @@ if RequiredScript == "lib/managers/playermanager"
     Hooks:PostHook(PlayerManager, "check_skills",
         "KyoHUD_HUDList_CheckMessiahCharges", function(manager)
             update_messiah(manager)
-            update_passives_after_skills(manager)
+            if managers and manager == managers.player then Provider:restore_player_passives() end
         end)
+
+    if type(PlayerManager.spawned_player) == "function" then
+        Hooks:PostHook(PlayerManager, "spawned_player", "KyoHUD_HUDList_PlayerSpawn", function(manager, id)
+            if id == 1 and manager == managers.player then Provider:restore_player_passives() end
+        end)
+    end
+    if type(PlayerManager.player_destroyed) == "function" then
+        Hooks:PostHook(PlayerManager, "player_destroyed", "KyoHUD_HUDList_PlayerExit", function(manager, id)
+            if id == 1 and manager == managers.player then
+                clear_passive_values()
+                retire_damage_buffs(nil)
+            end
+        end)
+    end
 
     Hooks:PostHook(PlayerManager, "use_messiah_charge",
         "KyoHUD_HUDList_UseMessiahCharge", function(manager)
@@ -1545,7 +1665,7 @@ elseif RequiredScript == "lib/utils/temporarypropertymanager"
 
     Hooks:PostHook(TemporaryPropertyManager, "remove_property",
         "KyoHUD_HUDList_RemoveTemporaryProperty", function(manager, property)
-            local id = Catalog:resolve("property", property, 1)
+            local id = temporary_property_id(manager, property)
             if id and (not manager._properties or not manager._properties[property]) then
                 Provider:event("buff", "deactivate", id, {
                     category = "property",
@@ -1566,16 +1686,18 @@ elseif RequiredScript == "lib/units/beings/player/playerdamage"
     Hooks:PostHook(PlayerDamage, "_upd_health_regen",
         "KyoHUD_HUDList_UpdatePassiveRegen", update_passive_regen)
     Hooks:PreHook(PlayerDamage, "_check_bleed_out",
-        "KyoHUD_HUDList_BleedoutSnapshot", function(damage)
-            snapshot_uppers(damage)
-            clear_passives_on_bleedout(damage)
-        end)
+        "KyoHUD_HUDList_BleedoutSnapshot", snapshot_uppers)
     Hooks:PostHook(PlayerDamage, "_check_bleed_out",
         "KyoHUD_HUDList_UppersCooldown", function(damage)
             purge_grinder(damage)
             update_uppers_cooldown(damage)
         end)
-    Hooks:PostHook(PlayerDamage, "on_downed", "KyoHUD_HUDList_GrinderDown", purge_grinder)
+    Hooks:PostHook(PlayerDamage, "on_downed", "KyoHUD_HUDList_GrinderDown", function(damage)
+        -- Zero HP can precede a deferred fall (Swan Song, Leech, movement).
+        -- Conversely, a Taser calls on_downed before setting _incapacitated.
+        if Provider._passive_owner == damage then clear_passive_values() end
+        purge_grinder(damage)
+    end)
 elseif RequiredScript == "lib/units/beings/player/playermovement"
         and not KH._hudlist_loaded_scripts[RequiredScript] then
     KH._hudlist_loaded_scripts[RequiredScript] = true

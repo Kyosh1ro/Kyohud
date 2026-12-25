@@ -500,7 +500,10 @@ class ClassicRenderTests(unittest.TestCase):
             for i,name in ipairs({'Dodge','Esquive','M.Dgts+'}) do
                 b.label_text=name; tick(100+i*.1)
                 local next_label=assert(label(name)); local next_icon=leaves('bitmap')[1]
-                assert(next_label.x==hp.x and next_label.y==hp.y and next_label.width==hp.width)
+                local _,_,ink=next_label:text_rect()
+                assert(next_label.y==hp.y and next_label.width>=ink)
+                assert(math.abs(next_label.x+next_label.width/2-hp.x-hp.width/2)<.001)
+                if ink+2<=hp.width then assert(next_label.x==hp.x and next_label.width==hp.width) end
                 assert(next_icon.x==icon.x and next_icon.y==icon.y and next_icon.width==icon.width)
                 assert(next_label.font_size>=11 and next_label.font_size<=next_label.height)
             end

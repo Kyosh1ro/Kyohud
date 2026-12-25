@@ -259,6 +259,7 @@ class ProviderTransitions(unittest.TestCase):
         local p = kyohud.hudlist
         local function start()
             local d = {_damage_to_hot_stack={},_doh_data={tick_time=1}}
+            bind_player(d)
             Hooks.pre.add_damage_to_hot(d)
             d._damage_to_hot_stack[1]={next_tick=101,ticks_left=5}
             Hooks.post.add_damage_to_hot(d)

@@ -2472,7 +2472,8 @@ function A:_verify_render()
         return false
     end
     local ok_vis, vis = a_read_method(self._root_panel, "visible")
-    if not ok_vis or vis ~= true then
+    local ok_alpha, alpha = a_read_method(self._root_panel, "alpha")
+    if not ok_vis or vis ~= true or not ok_alpha or alpha ~= (self._mission_alpha or 1) then
         self._render_verified = false
         return false
     end
@@ -2957,7 +2958,7 @@ function A:_verify_light_root(geom)
     local vs, vis = a_read_method(self._root_panel, "visible")
     if not vs or vis ~= true then return false end
     local as, alpha = a_read_method(self._root_panel, "alpha")
-    if not as or not a_is_finite(alpha) or math.abs(alpha - 1) > 0.02 then
+    if not as or alpha ~= (self._mission_alpha or 1) then
         return false
     end
     local ax, ay, aw, ah = a_read_shape(self._root_panel)
@@ -3262,6 +3263,7 @@ local function remember_vip(corner, hud)
 end
 
 local function on_corner_init(corner, hud)
+    if A._terminating_corner == corner then A._terminating_corner = nil end
     A._vip_surfaces[corner] = nil
     pcall(remember_vip, corner, hud)
 end
@@ -3681,8 +3683,9 @@ local function present_idle(self)
     if w > g.root_w then return false end
     if layout.counter_hostages.w ~= w then layout.counter_hostages = idle_plate(w, h) end
     if not a_apply_plate(bg, idle._hostages_bg_mark, layout.counter_hostages) then return false end
+    if self._mission_alpha and root:alpha() ~= self._mission_alpha then root:set_alpha(self._mission_alpha) end
     sync_root_visibility(root, true)
-    if not idle_shape(root,parent,g.root_x+g.root_w-w,g.root_y,w,h) or root:alpha() ~= 1
+    if not idle_shape(root,parent,g.root_x+g.root_w-w,g.root_y,w,h) or root:alpha() ~= (self._mission_alpha or 1)
         or not idle_shape(bg,root,0,0,w,h) or not same_style(bg,COLOR_CELL_BG,1)
         or not idle_shape(icon,root,g.cell_pad,math.floor((h-size)/2),size,size)
         or not same_style(icon,COLOR_TICKER_INK_ENDLESS,2) or not a_texture_matches(icon:texture_name(),TEX_HOSTAGE)
@@ -3692,7 +3695,59 @@ local function present_idle(self)
     return self:_acquire_verified_targets(targets)
 end
 
+-- ElementTerminateAssault fades these two parents, not the independent wave
+-- or VIP box. Read the original animation rather than starting a second clock.
+-- This path is dormant until the exact HUDManager request has been observed.
+local function mission_opacity(self)
+    local corner = self._manager._hud_assault_corner
+    if not corner or self._manager ~= managers.hud then return end
+    if corner ~= self._terminating_corner then
+        -- A graphical rebuild keeps the original corner; a new one does not
+        -- inherit a partial fade, even if both owned panels were retained.
+        local idle = self._idle_hostages
+        for i = 1, 2 do
+            local root
+            if i == 1 then root = self._root_panel elseif idle then root = idle._root_panel end
+            if a_panel_alive(root) then
+                if not belongs(root, self._parent_panel) then return end
+                if root:alpha() ~= 1 then root:set_alpha(1) end
+                if root:alpha() ~= 1 then return end
+            end
+        end
+        self._terminating_corner, self._termination_done, self._mission_alpha = nil, nil, nil
+        return true
+    end
+    if self._termination_done or self._wave or self._vip then return end
+    local hp = corner._hud_panel
+    if not a_panel_alive(hp) or hp ~= self._manager:script(PlayerBase.PLAYER_INFO_HUD_PD2).panel then return end
+    local assault, hostages = hp:child("assault_panel"), hp:child("hostages_panel")
+    if not belongs(assault, hp) or not belongs(hostages, hp) then return end
+    local alpha = hostages:alpha()
+    if not a_is_finite(alpha) or alpha ~= assault:alpha() or alpha < 0 or alpha > 1 then return end
+    if alpha == 0 then
+        self._termination_done = hostages:visible() == false and assault:visible() == false
+        return
+    end
+    if hostages:visible() ~= true or (self._state.presenting and assault:visible() ~= true) then return end
+    self._mission_alpha = alpha
+    if self._state.presenting then
+        local root = self._root_panel
+        if not belongs(root, self._parent_panel) then return end
+        if root:alpha() ~= alpha then root:set_alpha(alpha) end
+    end
+    return true
+end
+
 function A:_sync_native_visibility(t)
+    if self._terminating_corner or self._mission_alpha then
+        local ok, ready = pcall(mission_opacity, self)
+        if not ok or not ready then
+            self._render_verified, self._render_failed = false, false
+            if a_panel_alive(self._root_panel) then sync_root_visibility(self._root_panel, false) end
+            if self._native_corner or self._native_acquired then self:_release_native() end
+            return false
+        end
+    end
     if self._state.presenting ~= true then
         self:_hide_outgoing()
         if a_panel_alive(self._root_panel) then sync_root_visibility(self._root_panel, false) end
@@ -4072,6 +4127,7 @@ end
 
 function A:destroy(manager)
     if manager and self._manager and manager ~= self._manager then return end
+    self._terminating_corner, self._termination_done, self._mission_alpha = nil, nil, nil
     self:unmount()
 end
 
@@ -4605,6 +4661,14 @@ if RequiredScript == REQUIRED_CONTEXT then
         A._data_dirty = true
     end
 
+    local function cb_hide_panels(self, first, second, ...)
+        if self == managers.hud and first == "assault_panel" and second == "hostages_panel"
+            and select("#", ...) == 0 and not a_is_vr() then
+            A._terminating_corner, A._termination_done = self._hud_assault_corner, nil
+        end
+    end
+
+    safe_hook(HUDManager, "hide_panels", "KyohHUD_Assault_MissionFade", cb_hide_panels)
     safe_hook(HUDAssaultCorner, "init", "KyohHUD_Assault_VIPSurface", on_corner_init)
     safe_hook(HUDManager, "sync_start_assault", "KyohHUD_Assault_SyncStart", cb_sync_start)
     safe_hook(HUDManager, "sync_end_assault", "KyohHUD_Assault_SyncEnd", cb_sync_end)

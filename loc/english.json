@@ -231,6 +231,8 @@
   "ky_opt_buff_passive_health_regen": "Passive Health Regeneration",
   "ky_opt_buff_passive_health_regen_desc": "Display passive health regeneration composite buff",
 
+  "ky_hud_buff_team_level": "Lv",
+  "ky_hud_buff_unit_health": "HP",
   "ky_hud_buff_label_inspire_cooldown": "Boost+",
   "ky_hud_buff_label_inspire_revive": "Revive",
   "ky_hud_buff_label_inspire_received": "[Ally]",

@@ -739,14 +739,19 @@ local function live_primitives(card, keys)
     return true
 end
 
-local function all_live(card)
-    return live_primitives(card, BODY_PRIM_KEYS) and live_primitives(card, DECK_PRIM_KEYS)
-        and (not card._skin or card._skin:valid())
+local function all_live(card, structure_only)
+    if not live_primitives(card, BODY_PRIM_KEYS) or not live_primitives(card, DECK_PRIM_KEYS)
+        or (card._skin and not card._skin:valid()) then return false end
+    -- A detached, still-live leaf blocks painting, not structural reuse.
+    if structure_only then return true end
+    return card._equipment_text:parent() == card.root and card._cables_text:parent() == card.root
+        and card._projectile_text:parent() == card.root and card._deployable_icon:parent() == card.root
+        and card._cables_icon:parent() == card.root and card._projectile_icon:parent() == card.root
 end
 
-function Card:_all_live()
+function Card:_all_live(structure_only)
     if type(alive) ~= "function" then return false end
-    local ok, result = pcall(all_live, self)
+    local ok, result = pcall(all_live, self, structure_only)
     return ok and result == true
 end
 
@@ -1551,7 +1556,10 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     is_bot, in_custody, state, state_active, downed_decor, condition,
     status_str, suffix, int_str, int_frac)
     local not_bot = not is_bot
-    local ammo_visible = not_bot and not in_custody
+    local rt = kyohud.hud.runtime
+    local gear_visible = not_bot and not (rt and rt._civilian_gear and rt:_gear_hidden(actor.slot, actor))
+    exp.gear_visible = gear_visible
+    local ammo_visible = gear_visible and not in_custody
     local pad = (self._cut_left and 24 or 10)*e
     local margin = (self._cut_right and 24 or 10)*e
     local column_x, column_w = pad, 64*e
@@ -1896,13 +1904,14 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     local eq_x, eq_w = edge+clearance, gear_w
     local cb_x, pj_x, cb_w, pj_w = eq_x, eq_x, eq_w, eq_w
     local eq_sz = 19*e
+    exp.equipment_size = eq_sz
 
     local dep_icon_vis = false
     local cb_icon_vis = false
     local pj_icon_vis = false
     local dep_res, cb_res, pj_res
 
-    if not_bot then
+    if gear_visible then
         local dep_icon_id = lookup_dep_icon_id(actor)
         if dep_icon_id then
             dep_res = resolve_icon(dep_icon_id)
@@ -2004,9 +2013,9 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     exp.cables_text = self:_fit(self._cables_text, "cb", disp_cb, eq_sz, false, nil, cables_w, cables_h, true)
     exp.projectile_text = self:_fit(self._projectile_text, "pj", disp_pj, eq_sz, true, disp_pj_suffix, projectile_w, projectile_h, true)
 
-    set_visible(self._equipment_text, not_bot)
-    set_visible(self._cables_text, not_bot)
-    set_visible(self._projectile_text, not_bot)
+    set_visible(self._equipment_text, gear_visible)
+    set_visible(self._cables_text, gear_visible)
+    set_visible(self._projectile_text, gear_visible)
 
     expect_rect(exp, "equipment_text_geo", eq_tx_x, eq_text_y, eq_tx_w, r1.h)
     expect_rect(exp, "cables_text_geo", cb_tx_x, cb_text_y, cb_tx_w, r1.h)
@@ -2098,6 +2107,35 @@ function Card:update(actor, t)
     self._exp = nil
     return false
 end
+
+-- Retain the current icon/fallback decision and the same fit/verification
+-- contract as a full presentation. An identity change needs a fresh binding.
+function Card:sync_stock(actor, field, value, t)
+    local exp, eq = self._exp, actor.equipment
+    if not exp or not exp.gear_visible or not value or not self:_all_live() then return false end
+    local old = eq and eq[field]
+    if not old or old.id ~= value.id or old.kind ~= value.kind or old.name_id ~= value.name_id then
+        actor.equipment = eq or {}
+        actor.equipment[field] = {id = value.id, kind = value.kind, name_id = value.name_id, amount = value.amount}
+        return self:update(actor, t) and self:verify()
+    end
+    old.amount = value.amount
+    local dep, ties, proj, ds, ps = fmt_equipment(actor, exp.deployable_icon_visible,
+        exp.cables_icon_visible, exp.projectile_icon_visible)
+    local size = exp.equipment_size
+    if field == "deployable" then
+        local g = exp.equipment_text_geo
+        exp.equipment_text = self:_fit(self._equipment_text, "dp", dep, size, false, ds, g.w, g.h, true)
+    elseif field == "cable_ties" then
+        local g = exp.cables_text_geo
+        exp.cables_text = self:_fit(self._cables_text, "cb", ties, size, false, nil, g.w, g.h, true)
+    else
+        local g = exp.projectile_text_geo
+        exp.projectile_text = self:_fit(self._projectile_text, "pj", proj, size, true, ps, g.w, g.h, true)
+    end
+    return self:verify()
+end
+
 
 -- Network publications can arrive between two HUD updates. A bar only needs
 -- its width (and the removal of the waiting legend) before the next paint.
@@ -2324,9 +2362,9 @@ local function verify_card(self)
     result = chk_text(self._reserve_text, exp.reserve_text, exp.reserve_text_geo, exp.reserve_text_color, exp.reserve_text_visible) and result
     result = not exp.ammo_unknown and result
     result = chk_text(self._inactive_ammo_text, exp.inactive_ammo_text, exp.inactive_ammo_text_geo, exp.inactive_ammo_text_color, exp.inactive_ammo_text_visible) and result
-    result = chk_text(self._equipment_text, exp.equipment_text, exp.equipment_text_geo, exp.equipment_text_color, exp.armor_visible) and result
-    result = chk_text(self._cables_text, exp.cables_text, exp.cables_text_geo, exp.cables_text_color, exp.armor_visible) and result
-    result = chk_text(self._projectile_text, exp.projectile_text, exp.projectile_text_geo, exp.projectile_text_color, exp.armor_visible) and result
+    result = chk_text(self._equipment_text, exp.equipment_text, exp.equipment_text_geo, exp.equipment_text_color, exp.gear_visible) and result
+    result = chk_text(self._cables_text, exp.cables_text, exp.cables_text_geo, exp.cables_text_color, exp.gear_visible) and result
+    result = chk_text(self._projectile_text, exp.projectile_text, exp.projectile_text_geo, exp.projectile_text_color, exp.gear_visible) and result
 
     result = chk_icon(self._deployable_icon, exp.deployable_icon_geo, exp.deployable_icon_visible,
         exp.deployable_icon_texture, exp.deployable_icon_color) and result

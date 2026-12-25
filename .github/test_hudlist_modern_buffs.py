@@ -175,17 +175,18 @@ class HUDListModernBuffTests(unittest.TestCase):
             end
             Hooks.post.activate_temporary_upgrade(manager, "temporary", "mrwi_health_invulnerable")
             local active = kyohud.hudlist:get_buff("copycat_health_invul")
-            local debuff = kyohud.hudlist:get_buff("copycat_health_invul_debuff")
             assert(active and active.expire_t == 102)
-            assert(debuff and debuff.expire_t == 115 and debuff ~= active)
+            -- The actual lockout is the following TemporaryPropertyManager write.
+            assert(kyohud.hudlist:get_buff("copycat_health_invul_debuff") == nil)
 
             TemporaryPropertyManager = {}
             RequiredScript = "lib/utils/temporarypropertymanager"
             dofile(ModPath .. "lua/hudlist.lua")
             local temporary = {_properties = {mrwi_health_invulnerable = {true, 115}}}
             Hooks.post.activate_property(temporary, "mrwi_health_invulnerable", 15, true)
-            local passive = kyohud.hudlist:get_buff("copycat_health_invul_passive")
-            assert(passive and passive.expire_t == 115 and passive ~= active)
+            local debuff = kyohud.hudlist:get_buff("copycat_health_invul_debuff")
+            assert(debuff and debuff.expire_t == 115 and debuff ~= active and debuff.category == "property")
+            assert(kyohud.hudlist:get_buff("copycat_health_invul_passive") == nil)
 
             local refreshes = 0
             kyohud.hudlist:register_listener("copycat-headshot", "buff", "activate", function(_, id)
@@ -195,14 +196,22 @@ class HUDListModernBuffTests(unittest.TestCase):
             local shot = kyohud.hudlist:get_buff("copycat_health_shot_debuff")
             assert(shot and shot.expire_t == 102 and refreshes == 1)
             Hooks.post.on_headshot_dealt(manager)
-            assert(refreshes == 2 and #kyohud.hudlist:get_arrival_order() == 4)
+            assert(refreshes == 1 and #kyohud.hudlist:get_arrival_order() == 3)
+            app_time = 102
+            manager._on_headshot_dealt_t = 104
+            Hooks.post.on_headshot_dealt(manager)
+            assert(refreshes == 2 and #kyohud.hudlist:get_arrival_order() == 3)
+            assert(kyohud.hudlist:get_buff("copycat_health_shot_debuff").expire_t == 104)
 
             temporary._properties.mrwi_health_invulnerable = nil
             Hooks.post.remove_property(temporary, "mrwi_health_invulnerable")
-            assert(kyohud.hudlist:get_buff("copycat_health_invul_passive") == nil)
+            assert(kyohud.hudlist:get_buff("copycat_health_invul_debuff") == nil)
+            assert(kyohud.hudlist:get_buff("copycat_health_invul").expire_t == 102)
+            temporary._properties.mrwi_health_invulnerable = {true, 109}
+            Hooks.post.activate_property(temporary, "mrwi_health_invulnerable", 9, true)
             Hooks.pre.deactivate_temporary_upgrade(manager, "temporary", "mrwi_health_invulnerable")
             assert(kyohud.hudlist:get_buff("copycat_health_invul") == nil)
-            assert(kyohud.hudlist:get_buff("copycat_health_invul_debuff") ~= nil)
+            assert(kyohud.hudlist:get_buff("copycat_health_invul_debuff").expire_t == 109)
         ''')
 
     def test_dynamic_cooldowns_are_allowlisted_accelerated_and_switched(self):
@@ -499,6 +508,8 @@ class HUDListModernBuffTests(unittest.TestCase):
         )
         lua.execute('''
             local damage = {_uppers_elapsed = 20, _UPPERS_COOLDOWN = 20}
+            damage._unit = {character_damage = function() return damage end}
+            managers.player = {player_unit = function() return damage._unit end}
             Hooks.pre._check_bleed_out(damage)
             Hooks.post._check_bleed_out(damage)
             assert(kyohud.hudlist:get_buff("uppers_debuff") == nil)

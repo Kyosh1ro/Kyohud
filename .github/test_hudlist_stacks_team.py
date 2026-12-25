@@ -27,6 +27,11 @@ class HUDListStacksTeamTests(unittest.TestCase):
                 self.post[method] = fn
             end
             PlayerManager = {{}}; PlayerDamage = {{}}
+            function alive(unit) return unit ~= nil end
+            function bind_player(damage)
+                damage._unit = {{character_damage = function() return damage end}}
+                function managers.player:player_unit() return damage._unit end
+            end
             managers = {{player = {{upgrade_value = function() return 0 end}}}}
             tweak_data = {{upgrades = {{damage_to_hot_data = {{stacking_cooldown = 1.5}}}}}}
         ''')
@@ -124,6 +129,7 @@ class HUDListStacksTeamTests(unittest.TestCase):
                 _damage_to_hot_stack = {},
                 _doh_data = {total_ticks = 3, tick_time = 2},
             }
+            bind_player(damage)
             Hooks.pre.add_damage_to_hot(damage)
             damage._damage_to_hot_stack = {
                 {next_tick = 102, ticks_left = 5},
@@ -144,6 +150,7 @@ class HUDListStacksTeamTests(unittest.TestCase):
         lua.execute('''
             local old = {next_tick = 104, ticks_left = 2}
             local damage = {_damage_to_hot_stack = {old}, _doh_data = {tick_time = 2}}
+            bind_player(damage)
             Hooks.pre.add_damage_to_hot(damage)
             local new = {next_tick = 102, ticks_left = 3}
             damage._damage_to_hot_stack = {new, old}

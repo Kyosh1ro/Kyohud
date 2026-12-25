@@ -92,11 +92,16 @@ class HUDListNativePassiveProducerTests(unittest.TestCase):
             end
             managers = {player = pm}
             damage = {_health_regen_update_timer = nil, health = 100, maximum = 100}
+            damage._unit = {character_damage = function() return damage end}
+            function pm:player_unit() return damage._unit end
+            function damage:need_revive() return self._bleed_out end
             function damage:health_ratio() return self.health / self.maximum end
             function damage:get_real_health() return self.health end
             function damage:_max_health() return self.maximum end
         ''')
         self.lua.execute((ROOT / "lua" / "hudlist.lua").read_text(encoding="utf-8-sig"))
+
+        self.lua.execute("Hooks.post.set_health(damage)")
 
     def test_health_ratio_buffs_are_distinct_normalized_and_deduplicated(self):
         self.lua.execute('''
@@ -193,10 +198,16 @@ class HUDListNativePassiveProducerTests(unittest.TestCase):
             upgrades["player:passive_health_regen:value"] = 0.03
             damage.health = 50
             damage._health_regen_update_timer = 4
+            Hooks.post.set_health(damage)
             Hooks.post._upd_health_regen(damage)
             assert(kyohud.hudlist:get_buff("muscle_regen"))
             damage.health = 0
-            Hooks.pre._check_bleed_out(damage)
+            Hooks.post.set_health(damage)
+            assert(kyohud.hudlist:get_buff("muscle_regen") == nil)
+            damage.health = 50
+            Hooks.post.set_health(damage)
+            assert(kyohud.hudlist:get_buff("muscle_regen"))
+            Hooks.post.on_downed(damage)
             assert(kyohud.hudlist:get_buff("muscle_regen") == nil)
             kyohud.hudlist:reset()
             assert(next(kyohud.hudlist:get_buffs()) == nil)
@@ -210,9 +221,6 @@ class HUDListNativePassiveProducerTests(unittest.TestCase):
             damage.health = 25
             Hooks.post.set_health(damage)
             assert(kyohud.hudlist:get_buff("berserker_aced"))
-            function managers.player:player_unit()
-                return {character_damage = function() return damage end}
-            end
             PlayerManager = {}
             RequiredScript = "lib/managers/playermanager"
         ''')

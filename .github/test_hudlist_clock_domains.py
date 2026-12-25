@@ -169,6 +169,8 @@ class BuffClockDomainTests(unittest.TestCase):
             tweak_data.upgrades.damage_to_hot_data = {stacking_cooldown=1.5}
             local pm = {_wild_kill_triggers={999}}; local damage = {_damage_to_hot_stack={}, _doh_data={tick_time=2}}
             hook.KyoHUD_HUDList_BikerSnapshot(pm); pm._wild_kill_triggers={1002,1004}; hook.KyoHUD_HUDList_BikerEmit(pm)
+            damage._unit = {character_damage = function() return damage end}
+            managers.player = {player_unit = function() return damage._unit end}
             hook.KyoHUD_HUDList_GrinderSnapshot(damage); damage._damage_to_hot_stack={{next_tick=102,ticks_left=2}}
             hook.KyoHUD_HUDList_GrinderEmit(damage)
             assert(provider:get_buff('biker').stack_count == 2 and provider:get_buff('grinder').stack_count == 1)
@@ -244,6 +246,13 @@ class BuffClockDomainTests(unittest.TestCase):
             managers.player={has_category_upgrade=function(_,_,k) return k=='passive_health_regen' end,
                 upgrade_value=function() return .1 end}
             local d={get_real_health=function() return 5 end, _max_health=function() return 10 end}
+            d._unit={character_damage=function() return d end}
+            function d:need_revive() return false end
+            function d:health_ratio() return .5 end
+            function managers.player:player_unit() return d._unit end
+            hook.KyoHUD_HUDList_UpdatePassiveHealth(d)
+            assert(provider:get_buff('muscle_regen') and reads == 0)
+            provider:event('buff','deactivate','muscle_regen')
             hook.KyoHUD_HUDList_UpdatePassiveRegen(d)
             assert(provider:get_buff('muscle_regen').interval == 5 and reads == 0)
             provider:event('buff','deactivate','muscle_regen')

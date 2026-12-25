@@ -1672,6 +1672,13 @@ local function _refresh_crew_roster(manager)
 
             if not c.is_ai and type(c.peer_id) == "number" then
                 entry.equipment = collect_human_equipment(c.peer_id, c._peer_obj, false)
+                -- A roster poll rebuilds entries. It does not resolve a pending
+                -- handoff by itself; only the same registered peer may retry it.
+                local prev = prev_entries[c.position]
+                if not source_changed and prev and prev._stock_handoff and prev.occupant_token == token
+                    and prev._identity_key == c.identity_key and prev.slot == c.slot then
+                    entry._stock_handoff = true
+                end
             end
 
             if c.rec.unit then
@@ -2261,11 +2268,22 @@ function ACT:project_bot(src, copy, stack)
     return true
 end
 
+-- A peer's registry can advance while its slot still belongs to the old
+-- character. Recheck that particular handoff until the roster catches up.
+local function stock_owner_current(src)
+    local rec = src._character
+    return rec and rec.taken and rec.peer_id == src.peer_id and rec.data and not rec.data.ai
+        and rec.data.panel_id == src.slot and rec.unit == src._unit
+        and (not src._unit or (safe_get(unit_live, src._unit) and safe_invoke(src._identity_key, "unit") == src._unit))
+end
+
+
 function ACT:get_crew_snapshot()
     local snap = {}
     for i = 1, 3 do
         local src = _crew_entries[i]
-        if src and crew_owner_current(src) then
+        if src and src._stock_handoff and stock_owner_current(src) then src._stock_handoff = nil end
+        if src and not src._stock_handoff and crew_owner_current(src) then
             local copy = {
                 occupant_token = src.occupant_token,
                 position = src.position,
@@ -2678,7 +2696,22 @@ local function _pm_update_crew_equipment(peer_id, peer_obj, certified)
     local entry = _crew_entries[position]
     if not entry then return end
     local equipment = collect_human_equipment(peer_id, peer_obj, certified)
-    if entry._identity_key == peer_obj and crew_owner_current(entry) then entry.equipment = equipment end
+    if entry._identity_key ~= peer_obj or not crew_owner_current(entry) then return end
+    entry.equipment = equipment
+    -- The HUD relay runs inside the PM writer. Only here is this channel's
+    -- registry record qualified for the current peer, separately from its HUD slot.
+    local crew = kyohud.hud.crew
+    if crew and crew.on_stock and crew_publication_current(certified, entry) then
+        -- Peer inventory may be received before the first unit binding. The
+        -- extra unit proof is for continuing an already presented card, not
+        -- for preventing that first, peer-qualified presentation.
+        local shown = crew._native_coverage and crew._native_coverage[position]
+        if shown and shown.valid and shown.occupant_token == entry.occupant_token
+            and shown.slot == entry.slot and shown.unit_id == entry.unit_id then
+            entry._stock_handoff = not stock_owner_current(entry) or nil
+        end
+        crew:on_stock(entry, certified == "grenade" and "projectile" or certified)
+    end
 end
 
 local function _pm_update_crew_ammo(peer_id, selection_index, peer_obj, certified)

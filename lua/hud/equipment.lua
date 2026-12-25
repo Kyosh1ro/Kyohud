@@ -615,6 +615,7 @@ function M:_timed_snapshot(value)
 end
 
 function M:invalidate()
+    self._stock_cells = nil
     self._snapshot = nil
     self._presented_depleted = nil
     self._depleted_record = nil
@@ -1000,6 +1001,7 @@ function M:mount(manager)
 end
 
 function M:unmount()
+    self._stock_cells = nil
     if self._rows then for _,row in ipairs(self._rows) do row:destroy() end end
     if live(self._parent) and live(self._root) then
         local ok,child=safe_call(self._parent,"child","kyohud_equipment_panel")
@@ -1739,6 +1741,107 @@ local function flash_child(parent, name)
     return child
 end
 
+-- Fault-only path. Keep a conflicting stock property out of the next
+-- acquisition until that exact leaf has changed. A transient read/set failure
+-- is not a conflict; retry it on the next verified presentation.
+local function stock_branch(entry, branch)
+    local player = flash_child(entry._panel, "player")
+    if entry._player_panel and player ~= entry._player_panel then return end
+    local panel = flash_child(player, branch)
+    local direct = entry["_" .. branch]
+    if not direct or direct == panel then return panel end
+end
+
+function M:_stock_blocked(rt, slot)
+    local blocks = rt._stock_blocks
+    local block = blocks and blocks[slot]
+    if not block then return false end
+    local entries = rt._manager and rt._manager._teammate_panels
+    local entry = entries and entries[slot]
+    if entry and entry._panel == block.panel and rt._generation == block.generation then
+        local branch = stock_branch(entry, block.branch)
+        local leaf = flash_child(branch, block.name)
+        if not leaf or block.leaf == leaf or not flash_child(branch, "amount")
+            or not flash_child(branch, "bg") then return true end
+        if block.writer and (not block.original or entry[block.writer] ~= block.original) then return true end
+    end
+    blocks[slot] = nil
+    if not next(blocks) then rt._stock_blocks = nil end
+    rt._h5_child_index = nil -- replacement can leave a live, same-name sibling behind
+    return false
+end
+
+local function yield_stock(rt, key, state, block)
+    if not rt._h5_groups or rt._h5_groups[key] ~= state or state.root_gen ~= rt._generation
+        or rt._manager ~= state.manager then return end
+    local slot
+    if key == "local_p_e" then
+        slot = HUDManager.PLAYER_PANEL
+        M._verify_ok_now = false
+        if live(M._root) then safe_call(M._root, "set_visible", false) end
+        rt:_h5_release_group("local_p_cooldown")
+        rt:_h5_release_group("local_p_grenade_flash")
+        rt:_h5_release_group("local_p_hacker_active")
+    else
+        local crew = kyohud.hud.crew
+        local pos = tonumber(key:match("^crew_([123])$"))
+        local row = pos and crew and crew._native_coverage and crew._native_coverage[pos]
+        if not row then return end
+        slot, row.valid = row.slot, false
+        local card = crew._cards and crew._cards[pos]
+        if card and live(card.root) then safe_call(card.root, "set_visible", false) end
+        if crew._expected_positions then crew._expected_positions[pos] = nil end
+        rt:_h5_release_group("crew_recharge_" .. pos)
+    end
+    if block and slot then
+        block.panel, block.generation = state.entry_panel, rt._generation
+        rt._stock_blocks = rt._stock_blocks or {}
+        rt._stock_blocks[slot] = block
+    end
+    rt:_h5_release_group(key)
+    return true
+end
+
+local function stock_drift(nv, state, leaf)
+    if not leaf or nv:_held_native_alpha(state.owner, state.generation, leaf) == nil then return end
+    local actual = nv:_read_value(leaf, "alpha")
+    if actual and actual ~= 0 then return leaf end
+end
+
+-- Invoked only after H5 has refused an acquire, including on a throttled
+-- frame without any relay. Never adopt a nonzero third-party write.
+function M:_stock_lease_failed(rt, key, state, nv, fresh)
+    local writers = self._stock_writers
+    if not writers or state.property ~= "alpha" or not nv._held_native_alpha then return end
+    local slot = HUDManager.PLAYER_PANEL
+    if key ~= "local_p_e" then
+        local pos = tonumber(key:match("^crew_([123])$"))
+        local c = kyohud.hud.crew
+        local row = pos and c and c._native_coverage and c._native_coverage[pos]
+        if not row or row.ai or not row.valid then return end
+        slot = row.slot
+    end
+    local entries = state.manager._teammate_panels
+    local entry = entries and entries[slot]
+    if not entry or entry._panel ~= state.entry_panel then return end
+    for branch, icon in pairs(writers) do
+        local panel = stock_branch(entry, branch)
+        if panel then
+            for _, name in ipairs({icon, "amount", "bg"}) do
+                local leaf = flash_child(panel, name)
+                if fresh then
+                    for _, target in ipairs(state.targets) do
+                        if leaf == target then return yield_stock(rt, key, state) end
+                    end
+                elseif stock_drift(nv, state, leaf) then
+                    return yield_stock(rt, key, state, {branch=branch, name=name, leaf=leaf})
+                end
+            end
+        end
+    end
+end
+
+
 local function flash_group_holds_visible(group_key, panel)
     local rt = kyohud.hud.runtime
     if not rt or type(rt._h5_group_holds_visible) ~= "function" then return false end
@@ -2384,19 +2487,8 @@ local function has_charge(entry)
     return false
 end
 
-function M:_present()
-    self._kingpin_present_cache = nil
-    if not live(self._root) or not self._rows then return end
-
-    local snap=self:get_snapshot()
-    local _,pw=safe_call(self._parent,"w");local _,ph=safe_call(self._parent,"h")
-    local base=kyohud.hud.layout.local_loadout(pw,ph,kyohud.settings.hud_scale)
-    if not base or not snap.source_known or snap.unsupported then
-        safe_call(self._root,"set_visible",false);return
-    end
+local function stock_cells(self, snap)
     local texts=self._texts
-    local previous=self._visible_rows
-    self._visible_rows={}
     local cells={}
     local by_index={}
     for _,entry in pairs(snap.deployables) do by_index[entry.selection_index]=entry end
@@ -2437,6 +2529,32 @@ function M:_present()
         end
     end
     cells[#cells+1]={i=4,id=projectile.projectile_id,label=label,value=grenade_value,width_value=charge_text,progress=grenade_progress,icon=self:_icon(td and td.icon,PROJECTILE_ICON_DEFAULT)}
+    return cells, integrated
+end
+
+function M:_present()
+    self._kingpin_present_cache = nil
+    self._stock_cells = nil
+    if not live(self._root) or not self._rows then return end
+    local rt = kyohud.hud.runtime
+    if rt and ((rt._civilian_gear and rt:_gear_hidden(HUDManager.PLAYER_PANEL))
+        or (rt._stock_blocks and self:_stock_blocked(rt, HUDManager.PLAYER_PANEL))) then
+        self._verify_ok_now = false
+        ensure_visible(self._root, false)
+        return
+    end
+
+    local snap=self:get_snapshot()
+    local _,pw=safe_call(self._parent,"w");local _,ph=safe_call(self._parent,"h")
+    local base=kyohud.hud.layout.local_loadout(pw,ph,kyohud.settings.hud_scale)
+    if not base or not snap.source_known or snap.unsupported then
+        safe_call(self._root,"set_visible",false);return
+    end
+    local texts=self._texts
+    local previous=self._visible_rows
+    self._visible_rows={}
+    local cells,integrated=stock_cells(self,snap)
+    local projectile,cooldown=snap.projectile,snap.cooldown
     local weapons=kyohud.hud.weapons
     local retain=kyohud.settings.enable_weapons and weapons and weapons._layout_cache and weapons._layout_cache.joined
         and self._required_scale==base.e and self._width_generation==self._source_generation
@@ -2476,6 +2594,7 @@ function M:_present()
     for _,cell in ipairs(cells) do
         local row=self._rows[cell.i]
         row._width_id=cell.id
+        cell.row=row
         row:cell_layout(x,self._temporal_height+(geom.joined and 8 or 12)*base.e,cell.w,(geom.joined and 60 or 80)*base.e,geom.e,cell.both,geom.joined)
         row:render(cell.label,cell.value,cell.progress,cell.selected,cell.icon)
         self._visible_rows[cell.i]=true
@@ -2505,6 +2624,7 @@ function M:_present()
         safe_call(self._root,"set_visible",false)
     else
         self._presented_depleted = self._depleted_record
+        self._stock_cells = cells
         self:_record_kingpin_present_cache(snap, cooldown)
     end
 end
@@ -2737,6 +2857,79 @@ function M:update(manager,t,dt)
     self:_present()
 end
 
+-- An inventory event may arrive entirely between two presentations. Re-read
+-- local state, never the relay argument (ties can be published before commit).
+-- This is a continuation only: no acquisition or visibility override here.
+local function stock_exposed(rt, root)
+    local parent, hud = rt._root_panel, rt._parent_panel
+    return live(root) and live(parent) and live(hud)
+        and root:parent() == parent and parent:parent() == hud
+        and root:visible() and root:alpha() == 1 and parent:visible() and parent:alpha() == 1
+        and hud:visible() and is_valid_positive_quantity(hud:alpha())
+end
+
+-- Only continue the same presentation. A new selection, timing channel,
+-- label, width or source goes through the normal layout and repair path.
+function M:_sync_stock_values(rt)
+    local old, layout = self._stock_cells, self._layout
+    if not old or not layout or self.verify ~= self._builtin_verify
+        or self._temporal_height ~= 0 or self._presented_depleted ~= self._depleted_record
+        or (rt._civilian_gear and rt:_gear_hidden(HUDManager.PLAYER_PANEL))
+        or (rt._stock_blocks and self:_stock_blocked(rt, HUDManager.PLAYER_PANEL)) then return false end
+    local snap = self:get_snapshot()
+    if not snap.source_known or snap.unsupported or snap.source_generation ~= self._source_generation
+        or snap.cooldown.active or snap.activity.active then return false end
+    local geom = self:_geometry()
+    if not geom or geom.x ~= layout.x or geom.y ~= layout.y or geom.w ~= layout.w
+        or geom.h ~= layout.h or geom.e ~= layout.e or geom.joined ~= layout.joined then return false end
+    local cells = stock_cells(self, snap)
+    if #cells ~= #old then return false end
+    local changed
+    for n, cell in ipairs(cells) do
+        local last = old[n]
+        if last.i ~= cell.i or last.id ~= cell.id or last.label ~= cell.label or last.icon ~= cell.icon
+            or last.selected ~= cell.selected or last.progress ~= nil or last.row ~= self._rows[cell.i]
+            or not self._visible_rows[cell.i] or not last.row:stock_renderer_current() then return false end
+        if last.value ~= cell.value then
+            if changed then return false end
+            changed = n
+        end
+    end
+    if changed then
+        local last = old[changed]
+        if not self:verify() or not last.row:sync_stock_value(cells[changed].value) then return false end
+    end
+    self:_sync_grenade_flash(snap)
+    -- Unchanged ink still requires a full, fresh readback of every row.
+    if not self:verify() then return false end
+    if changed then old[changed].value = cells[changed].value end
+    return true
+end
+
+function M:_sync_stock(rt)
+    if not self._mounted or not enabled() or self._manager ~= rt._manager
+        or rt._disabled or rt._freeflight or self._width_generation ~= self._source_generation
+        or self._parent ~= rt._root_panel or not stock_exposed(rt, self._root) then return false end
+    self._verify_ok_now = false
+    if not self:_sync_stock_values(rt) then self:_present() end
+    return self._verify_ok_now and stock_exposed(rt, self._root)
+end
+
+local function local_stock()
+    local rt = kyohud.hud.runtime
+    local held = rt and rt._h5_groups and rt._h5_groups.local_p_e
+    if not held or held._release_pending or not managers or held.manager ~= managers.hud
+        or rt._manager ~= held.manager or rt._generation ~= held.root_gen then return end
+    local slots = held.manager._teammate_panels
+    local native = slots and slots[HUDManager.PLAYER_PANEL]
+    if not native or native._panel ~= held.entry_panel then return end
+    local ok, shown = pcall(M._sync_stock, M, rt)
+    if not (ok and shown) and rt._h5_groups and rt._h5_groups.local_p_e == held then
+        yield_stock(rt, "local_p_e", held)
+    end
+end
+
+
 local function notify()
     M._dirty = true
     if managers and managers.hud then M:refresh(managers.hud) end
@@ -2910,8 +3103,15 @@ if RequiredScript == "lib/managers/playermanager" then
         "remove_equipment", "from_server_equipment_place_result", "select_next_item",
         "select_previous_item", "clear_equipment", "add_cable_ties", "add_special",
         "_on_grenade_cooldown_end", "clear_timers"}) do
+        local ties = method == "add_cable_ties" or method == "add_special"
         install(PlayerManager, method, function(self)
-            if managers and self == managers.player then notify() end
+            if managers and self == managers.player then
+                local before = ties and M._snapshot and M._snapshot.cables
+                notify()
+                if before and M._snapshot and M._snapshot.cables and before.raw ~= M._snapshot.cables.raw then
+                    local_stock()
+                end
+            end
         end)
     end
     install(PlayerManager, "remove_special", function(self, name)
@@ -2928,6 +3128,7 @@ if RequiredScript == "lib/managers/playermanager" then
                 notify()
             end
         end
+        if name == "cable_tie" then local_stock() end
     end)
     for _,method in ipairs({"replenish_grenades","speed_up_grenade_cooldown"}) do
         install(PlayerManager,method,function(self)
@@ -3024,12 +3225,7 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         end
         notify()
     end)
-    for _, method in ipairs({"set_cable_tie", "set_cable_ties_amount", "set_teammate_grenades",
-        "set_teammate_grenades_amount"}) do
-        install(HUDManager, method, function(self, i)
-            if local_panel(self, i) then notify() end
-        end)
-    end
+
     local function capture_text(self, i, index, data)
         notify()
         local selections = M._selections_table
@@ -3044,47 +3240,125 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         entry.amount_text = data.amount_str
         M._detached_cache = nil
     end
-    -- HUDTeammate recolours the icon, and also the amount for multi-stock
-    -- items. Keep the writer's actual alpha for restoration. Never acquire a
-    -- new mask here: only an unchanged local H5 lease can span the call.
-    local function deployable_panel(manager, slot)
+    -- The regular amount writers recolour just the icon. Only a multi-stock
+    -- deployable also writes Color on the amount Text. No ghost, cooldown,
+    -- ability icon, sibling or container participates in this transaction.
+    local function stock_panel(manager, slot, branch)
         local rt, nv = kyohud.hud.runtime, kyohud.hud.native_visibility
-        local state = rt and rt._h5_groups and rt._h5_groups.local_p_e
-        if not state or state._release_pending or state.manager ~= manager
-            or state.root_gen ~= rt._generation or not nv then return end
+        if not rt or not rt._h5_groups or rt._manager ~= manager or not managers
+            or managers.hud ~= manager or not nv or _G.IS_VR then return end
         local entry = manager._teammate_panels and manager._teammate_panels[slot]
-        if not entry or entry._panel ~= state.entry_panel then return end
-        local player = flash_child(entry._panel, "player")
-        return flash_child(player, "deployable_equipment_panel"), state, nv
+        if not entry or entry._custom_player_panel then return end
+        local key, token
+        if slot == HUDManager.PLAYER_PANEL then
+            key, token = "local_p_e", M._source_generation
+        else
+            local actors, crew = kyohud.hud.actors, kyohud.hud.crew
+            if entry._ai ~= false or not actors or not actors.crew_native_occupant
+                or not crew or not crew._mounted or not crew._render_verified then return end
+            local pos, owner, unit = actors:crew_native_occupant(slot, entry._peer_id)
+            local shown = pos and crew._native_coverage and crew._native_coverage[pos]
+            if not shown or not shown.valid or shown.slot ~= slot or shown.peer_id ~= entry._peer_id
+                or owner ~= shown.occupant_token or unit ~= shown.unit_id then return end
+            key, token = "crew_" .. pos, owner
+        end
+        local state = rt._h5_groups[key]
+        if not state or state._release_pending or state.manager ~= manager or state.property ~= "alpha"
+            or state.root_gen ~= rt._generation or entry._panel ~= state.entry_panel then return end
+        return stock_branch(entry, branch), state, nv, key, token, entry
     end
-    local function install_deployable(method, multiple, capture)
-        local held, icon, amount
-        install(HUDManager, method, function(self, i)
-            if not local_panel(self, i) then return end
-            held, icon, amount = nil, nil, nil
-            local panel, state, nv = deployable_panel(self, i)
-            if not panel or type(nv._begin_native_color) ~= "function"
-                or type(nv._finish_native_color) ~= "function" then return end
-            held = state
-            icon = nv:_begin_native_color(state.owner, state.generation, flash_child(panel, "equipment"))
-            if multiple then
-                amount = nv:_begin_native_color(state.owner, state.generation, flash_child(panel, "amount"))
+
+    local function original_writer(method)
+        local fn = HUDTeammate and HUDTeammate[method]
+        if type(fn) ~= "function" or not debug or type(debug.getinfo) ~= "function" then return end
+        local ok, info = pcall(debug.getinfo, fn, "S")
+        if ok and info and type(info.source) == "string" and info.source:lower():gsub("\\", "/")
+            :gsub("^[@=]", ""):gsub("%.lua$", "") == "lib/managers/hud/hudteammate" then return fn end
+    end
+
+    local function install_stock(method, branch, name, writer, multiple, capture)
+        local original = original_writer(writer)
+        if original then
+            M._stock_writers = M._stock_writers or {}
+            M._stock_writers[branch] = name
+        end
+        local held, icon, amount, bg, owner, entry, group, expected
+        local function reject(state, key, field, conflict, unknown)
+            local block
+            if field then
+                block = {branch = branch, name = field, leaf = conflict,
+                    writer = unknown and writer, original = original}
             end
+            yield_stock(kyohud.hud.runtime, key, state, block)
+        end
+        install(HUDManager, method, function(self, i, data, extra)
+            held, icon, amount, bg, owner, entry, group = nil, nil, nil, nil, nil, nil, nil
+            local panel, state, nv, key, token, native = stock_panel(self, i, branch)
+            if not state or type(nv._begin_native_color) ~= "function"
+                or type(nv._finish_native_color) ~= "function" then return end
+            if not HUDTeammate and (name ~= "equipment" or key ~= "local_p_e") then return end
+            if not panel then reject(state, key, name); return end
+            local target = flash_child(panel, name)
+            local count, back = flash_child(panel, "amount"), flash_child(panel, "bg")
+            if not target or not count or not back then reject(state, key, name); return end
+            if nv:_held_native_alpha(state.owner, state.generation, target) == nil then return end
+            if HUDTeammate and (not original or native[writer] ~= original) then
+                reject(state, key, name, nil, true); return
+            end
+            icon = nv:_begin_native_color(state.owner, state.generation, target)
+            amount = nv:_begin_native_color(state.owner, state.generation, count)
+            bg = nv:_begin_native_color(state.owner, state.generation, back)
+            if not icon or not amount or not bg then
+                local field = not icon and name or not amount and "amount" or "bg"
+                local leaf = not icon and target or not amount and count or back
+                reject(state, key, field, stock_drift(nv, state, leaf)); return
+            end
+            local value = extra or data
+            if type(value) == "table" then value = value.amount end
+            if multiple and type(value) == "table" then
+                expected = .5
+                for _, n in ipairs(value) do if finite(n) and n > 0 then expected = 1; break end end
+            else
+                expected = value == 0 and .5 or 1
+            end
+            held, owner, entry, group = state, token, native, key
         end, "pre")
         install(HUDManager, method, function(self, i, ...)
-            if not local_panel(self, i) then return end
-            local previous, a, b = held, icon, amount
-            held, icon, amount = nil, nil, nil
-            if a or b then
-                local panel, state, nv = deployable_panel(self, i)
-                if state == previous then
-                    local icon_ok = not a or (a.object == flash_child(panel, "equipment") and nv:_finish_native_color(a))
-                    local amount_ok = not b or (b.object == flash_child(panel, "amount") and nv:_finish_native_color(b))
-                    if not icon_ok or not amount_ok then kyohud.hud.runtime:_h5_release_group("local_p_e") end
+            local previous, a, b, c, identity, target, key = held, icon, amount, bg, owner, entry, group
+            held, icon, amount, bg, owner, entry, group = nil, nil, nil, nil, nil, nil, nil
+            if previous then
+                local panel, state, nv, current, token, native = stock_panel(self, i, branch)
+                if not panel or current ~= key or state ~= previous or target ~= native or token ~= identity
+                    or a.object ~= flash_child(panel, name) or b.object ~= flash_child(panel, "amount")
+                    or c.object ~= flash_child(panel, "bg") then
+                    reject(previous, key, name)
+                elseif not nv:_finish_native_color(a, nil, expected) then
+                    local actual = stock_drift(nv, state, a.object)
+                    if actual and nv:_read_value(actual, "alpha") == expected then actual = nil end
+                    reject(state, key, name, actual)
+                elseif not nv:_finish_native_color(b, nil, multiple and expected or 0) then
+                    local actual = stock_drift(nv, state, b.object)
+                    if multiple and actual and nv:_read_value(actual, "alpha") == expected then actual = nil end
+                    reject(state, key, "amount", actual)
+                elseif not nv:_finish_native_color(c, nil, 0) then
+                    reject(state, key, "bg", stock_drift(nv, state, c.object))
                 end
             end
-            if capture then capture(self, i, ...) else notify() end
+            if local_panel(self, i) then
+                if capture then capture(self, i, ...) else notify() end
+                if original and previous then local_stock() end
+            end
         end)
+    end
+    for _, relay in ipairs({"set_cable_tie", "set_cable_ties_amount"}) do
+        install_stock(relay, "cable_ties_panel", "cable_ties", "set_cable_ties_amount")
+    end
+    for _, relay in ipairs({"set_teammate_grenades", "set_teammate_grenades_amount"}) do
+        install_stock(relay, "grenades_panel", "grenades_icon", "set_grenades_amount")
+    end
+    local function install_deployable(method, multiple, capture)
+        local writer = multiple and "set_deployable_equipment_amount_from_string" or "set_deployable_equipment_amount"
+        install_stock(method, "deployable_equipment_panel", "equipment", writer, multiple, capture)
     end
     install_deployable("set_deployable_equipment", false)
     install_deployable("set_teammate_deployable_equipment_amount", false)

@@ -256,6 +256,8 @@ local function add_fallbacks(loc)
         ky_opt_buff_passive_health_regen_desc = "Display passive health regeneration composite buff",
 
         -- Labels drawn above a buff icon
+        ky_hud_buff_team_level = "Lv",
+        ky_hud_buff_unit_health = "HP",
         ky_hud_buff_label_inspire_cooldown = "Boost+",
         ky_hud_buff_label_inspire_revive   = "Revive",
         ky_hud_buff_label_inspire_received = "[Ally]",

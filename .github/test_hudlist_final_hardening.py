@@ -426,7 +426,18 @@ class ResetCorrectnessTests(unittest.TestCase):
                 _damage_to_hot_stack = {},
             }
 
+            damage._unit = {character_damage = function() return damage end}
+            function damage:need_revive() return self._bleed_out end
+            managers = {player = {player_unit = function() return damage._unit end}}
+            Hooks.callbacks.set_health(damage)
+            for _,id in ipairs({'berserker','berserker_aced','muscle_regen','hostage_taker','crew_health_regen'}) do
+                provider:event('buff','activate',id,{value=.1})
+                assert(provider:get_buff(id))
+            end
             Hooks.pre_callbacks._check_bleed_out(damage)
+            assert(provider:get_buff('berserker'), 'zero is not a down event')
+            Hooks.callbacks.on_downed(damage)
+            Hooks.callbacks._check_bleed_out(damage)
 
             assert(provider:get_buffs().berserker == nil)
             assert(provider:get_buffs().berserker_aced == nil)

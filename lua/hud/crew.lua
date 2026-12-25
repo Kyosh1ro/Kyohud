@@ -132,7 +132,9 @@ function C:_create_cards()
     if not cc or type(cc.new) ~= "function" then return end
     for i = 1, MAX_CARDS do
         local old = self._cards[i]
-        if old and not old:_all_live() then
+        -- Recreate dead primitives only. A parent read failure must yield
+        -- to native stock until the same, live card can be verified again.
+        if old and not old:_all_live(true) then
             old:destroy()
             self._cards[i] = nil
         end
@@ -578,7 +580,9 @@ function C:_present_cards(snap, t)
     local carry_h, pickup_h = 0, 0
     if snap then
         for _, entry in ipairs(snap) do
-            if entry and finite(entry.position) and entry.position >= 1 and entry.position <= MAX_CARDS then
+            if entry and finite(entry.position) and entry.position >= 1 and entry.position <= MAX_CARDS
+                and not (rt and rt._stock_blocks and not entry.ai
+                    and kyohud.hud.equipment:_stock_blocked(rt, entry.slot)) then
                 by_pos[entry.position] = entry
                 if self._pickup_rows then
                     pickup_h = math.max(pickup_h, kyohud.hud.pickups:crew_height(self, entry, lc))
@@ -745,6 +749,52 @@ function C:on_bot_signal(manager, slot, unit, stopped)
         end
     end
 end
+
+-- An accepted PM stock event changes one field of a detached actor. Do not
+-- refresh the roster or borrow an old publication for either of its siblings.
+local function sync_stock(self, rt, card, actor, entry, field, value)
+    local parent, hud = rt._root_panel, rt._parent_panel
+    if not panel_alive(parent) or not panel_alive(hud) or not panel_alive(self._root)
+        or not panel_alive(card.root) or parent:parent() ~= hud or self._root:parent() ~= parent
+        or card.root:parent() ~= self._root or not hud:visible() or not (hud:alpha() > 0)
+        or not parent:visible() or parent:alpha() ~= 1 or not self._root:visible() or self._root:alpha() ~= 1
+        or not card.root:visible() or card.root:alpha() ~= 1 then return false end
+    if entry._stock_handoff then return false end
+    return card:sync_stock(actor, field, value, self._last_present_time)
+end
+
+function C:on_stock(entry, field)
+    if not self._mounted or not self._render_verified or not enabled() or is_vr() then return end
+    local rt, mgr, pos = kyohud.hud.runtime, self._manager, entry.position
+    if not rt or not mgr or mgr ~= rt._manager or mgr ~= managers.hud or rt._disabled or rt._freeflight then return end
+    local shown = self._native_coverage and self._native_coverage[pos]
+    local card = self._cards[pos]
+    local actor = card and card._presented_actor
+    if not actor or actor.ai or not shown or not shown.valid or not self._expected_positions[pos]
+        or actor.occupant_token ~= entry.occupant_token or shown.occupant_token ~= entry.occupant_token
+        or actor.unit_id ~= entry.unit_id or actor.slot ~= entry.slot or shown.slot ~= entry.slot
+        or not card._exp or not card._exp.gear_visible then return end
+    local native = mgr._teammate_panels and mgr._teammate_panels[entry.slot]
+    local key = "crew_" .. pos
+    local held = rt._h5_groups and rt._h5_groups[key]
+    if not held or held._release_pending or held.manager ~= mgr or held.root_gen ~= rt._generation
+        or not native or native._peer_id ~= entry.peer_id or native._ai ~= false
+        or native._panel ~= held.entry_panel then return end
+    local value = entry.equipment and entry.equipment[field]
+    local ok, updated = pcall(sync_stock, self, rt, card, actor, entry, field, value)
+    if not ok or not updated then
+        if rt._h5_groups and rt._h5_groups[key] == held then
+            shown.valid = false
+            if panel_alive(card.root) then safe_call(card.root, "set_visible", false) end
+            rt:_h5_release_group(key)
+        end
+        return
+    end
+    if field == "projectile" then
+        shown.projectile_id, shown.projectile_amount = value.id, value.amount
+    end
+end
+
 
 -- Only advance a previously painted card, never build a roster from a relay.
 -- The stock color adapter has already preserved the exact held leaf alpha.

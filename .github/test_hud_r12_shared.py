@@ -91,7 +91,10 @@ OBSERVE = r'''
     local best=pm.get_best_cocaine_damage_absorption
     function pm:get_best_cocaine_damage_absorption(id) reads=reads+1; return best(self,id) end
     function PlayerManager:add_synced_team_upgrade(id,category,kind,level)
-        model.synced_team_upgrades[id]={[category]={[kind]=level}}
+        local upgrades=model.synced_team_upgrades
+        upgrades[id]=upgrades[id] or {}
+        upgrades[id][category]=upgrades[id][category] or {}
+        upgrades[id][category][kind]=level
     end
     dofile(ModPath..'lua/hudlist.lua'); dofile(ModPath..'lua/hudlist.lua')
     init(); provider=kh.hudlist
@@ -129,6 +132,111 @@ def shared(server=True):
 
 
 class SharedContributions(unittest.TestCase):
+    def test_hud_init_reads_current_team_records_not_old_notifications(self):
+        for server in (True, False):
+            with self.subTest(server=server):
+                vm = shared(server)
+                vm.execute(r'''
+                    local t=tweak_data.upgrades.values.team
+                    t.armor={multiplier={1.05},passive_regen_time_multiplier={.9}}
+                    -- Setup recreates synchronized tables but not acquired local upgrades.
+                    model.team_upgrades={armor={multiplier=1}}
+                    pm:add_synced_team_upgrade(2,'armor','passive_regen_time_multiplier',1)
+                    publish(3,120);expect(.4,3)
+                    local previous_calls=calls
+                    assert(kh._buffs.armorer and not kh._buffs.crew_chief)
+                    init();expect(.4,3)
+                    assert(provider:get_team_source_count('crew_chief')==1,'lost local passive')
+                    assert(provider:get_team_source_count('armorer')==1,'lost synchronized passive')
+                    assert(kh._buffs.armorer and kh._buffs.crew_chief and #leaves('bitmap')==3)
+                    assert(calls==previous_calls and transfers==0 and drops==0)
+                    leave(3);leave(2);expect(nil)
+                    assert(not kh._buffs.armorer and kh._buffs.crew_chief and #leaves('bitmap')==1)
+                    join(2);join(3);publish(3,120);expect(.4,3)
+                    pm:add_synced_team_upgrade(2,'armor','passive_regen_time_multiplier',1)
+                    model.synced_team_upgrades={};model.synced_cocaine_stacks={};model.team_upgrades={}
+                    local n=reads
+                    init();expect(nil);tick(clock+2.25,2.25)
+                    assert(reads==n and not kh._buffs.armorer and not kh._buffs.crew_chief)
+                    assert(not next(provider._team_sources) and #leaves('bitmap')==0)
+                ''')
+
+    def test_team_rank_not_peer_count_reaches_ink_and_downgrades_on_departure(self):
+        for localized, prefix in ((None, 'Lv'), ('Niv', 'Niv'), ('LOC:missing', 'Lv')):
+            with self.subTest(localized=localized):
+                vm = shared()
+                vm.globals().translated, vm.globals().prefix = localized, prefix
+                vm.execute(r'''
+                    local t=tweak_data.upgrades.values.team
+                    t.stamina={passive_multiplier={1.5,1.3},hostage_multiplier={1.12},multiplier={1.5}}
+                    t.health={passive_multiplier={1.1},hostage_multiplier={1.06}}
+                    t.armor={multiplier={1.05},passive_regen_time_multiplier={.9},regen_time_multiplier={.75}}
+                    t.damage={hostage_absorption={.05}}
+                    t.damage_dampener.hostage_multiplier={.92}
+                    managers.localization={}
+                    function managers.localization:text(k)
+                        if k=='ky_hud_buff_team_level' then return translated end
+                        return 'ERROR: '..k
+                    end
+                    -- The classic double handles the numeric Color overloads only.
+                    local mt=getmetatable(Color);local call=mt.__call
+                    mt.__call=function(c,r,...)
+                        if type(r)=='string' and #r==6 then
+                            return call(c,tonumber(r:sub(1,2),16)/255,tonumber(r:sub(3,4),16)/255,
+                                tonumber(r:sub(5,6),16)/255)
+                        end
+                        return call(c,r,...)
+                    end
+                    local function drawn(n,level)
+                        tick(clock+.06,.06)
+                        local icons=leaves('bitmap')
+                        assert(#icons==n,'wrong number of team icons: '..#icons)
+                        local faces=0
+                        for _,p in ipairs(leaves('text')) do
+                            assert(not p.label:match('^x%d'), 'team count shown as stacks')
+                            if p.layer==102 then
+                                faces=faces+1
+                                assert(level and p.label==prefix..level,'not a rank: '..p.label)
+                                local _,_,w=p:text_rect();assert(w<=p.width and p.height>0)
+                                while p~=native do assert(alive(p) and p.alpha>0);p=p.parent end
+                            end
+                        end
+                        assert(faces==(level and 1 or 0),'missing or duplicated crew rank')
+                        for _,p in ipairs(icons) do
+                            local color=p.color
+                            assert(color.r==82/255 and color.g==214/255 and color.b==1,'lost team tint')
+                            assert(p.width>0 and p.height>0 and p.texture)
+                            while p~=native do assert(alive(p) and p.alpha>0);p=p.parent end
+                        end
+                    end
+                    pm:add_synced_team_upgrade(2,'damage_dampener','team_damage_reduction',1);drawn(1,1)
+                    for _,u in ipairs({{'stamina','passive_multiplier',3},{'health','passive_multiplier',5},
+                        {'armor','multiplier',7},{'health','hostage_multiplier',9},
+                        {'stamina','hostage_multiplier',9},{'damage_dampener','hostage_multiplier',9}}) do
+                        pm:add_synced_team_upgrade(3,u[1],u[2],1);drawn(1,u[3])
+                        local n=builds
+                        pm:add_synced_team_upgrade(3,u[1],u[2],1);drawn(1,u[3]);assert(builds==n)
+                        leave(3);drawn(1,1);join(3)
+                    end
+                    local activations=0
+                    provider:register_listener('tiers','buff','activate',function(_,id)
+                        if id=='crew_chief' then activations=activations+1 end
+                    end)
+                    for _,u in ipairs({{'armor','passive_regen_time_multiplier'},{'armor','regen_time_multiplier'},
+                        {'damage','hostage_absorption'},{'stamina','multiplier'},{'stamina','hostage_multiplier'}}) do
+                        pm:add_synced_team_upgrade(4,u[1],u[2],1)
+                    end
+                    model.team_upgrades={stamina={passive_multiplier=2},health={passive_multiplier=1}}
+                    assert(provider:get_team_source_count('crew_chief')==2)
+                    activations=0
+                    init();drawn(5,9);assert(activations==1)
+                    leave(4);drawn(1,5);leave(2);drawn(1,5)
+                    -- A new absolute snapshot must not inherit the previous level or expose peers as stacks.
+                    kh:handle_buff_event('activate','crew_chief',{stack_count=3},'gameinfo_buff')
+                    drawn(1,nil);kh:SyncGameInfoBuffs();drawn(1,5)
+                    model.team_upgrades={};init();drawn(0,nil)
+                ''')
+
     def test_capacity_changes_repaint_a_real_meter_not_a_fake_countdown(self):
         shared().execute(r'''
             function meter(width)

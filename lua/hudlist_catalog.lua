@@ -63,7 +63,8 @@ local Catalog = {
             shock_and_awe_reload_multiplier = { "lock_n_load" },
             trigger_happy = { "trigger_happy" },
             desperado = { "desperado" },
-            mrwi_health_invulnerable = { "copycat_health_invul_passive" },
+            -- _calc_health_damage writes the actual lockout separately from the active upgrade.
+            mrwi_health_invulnerable = { "copycat_health_invul_debuff" },
             bipod_deploy_multiplier = false,
         },
         cooldown = {
@@ -344,8 +345,15 @@ local Catalog = {
         -- Fold the Underdog aced dampener into the single Underdog card so the
         -- basic damage bonus and the aced damage reduction share one icon.
         underdog_aced = { "underdog" },
+        swan_song_aced = { "swan_song" },
     },
 }
+
+-- Keep the producer's ranked ID for expiry/removal. Only the presentation
+-- target is shared, so the public option and the icon apply at every rank.
+for source, target in pairs(Catalog.aliases) do
+    Catalog.routes[source] = Catalog.routes[source] or { target }
+end
 
 -- Visual descriptors reconstructed from the HUDList lineage and checked against
 -- current PAYDAY 2 skill/perk identifiers.  Keeping this inventory explicit

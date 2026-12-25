@@ -64,9 +64,11 @@ local function format_ammo(value)
     return text, 0
 end
 
-local function apply_ammo_range(p, pad)
+local function apply_ammo_range(p, pad, fit, recolored)
     if pad and pad > 0 and type(p.set_range_color) == "function" then
-        p:set_range_color(0, pad, AMMO_DIM)
+        if not recolored and fit.padded == p then return end
+        fit.padded = nil
+        if p:set_range_color(0, pad, AMMO_DIM) ~= false then fit.padded = p end
     end
 end
 
@@ -78,11 +80,13 @@ local function mode_label(slot, texts)
 end
 
 local function show(p, visible, ink, alpha)
-    if visible and not style(p, ink, alpha) then
+    local recolored = visible and not style(p, ink, alpha)
+    if recolored then
         p:set_color(ink)
         p:set_alpha(alpha)
     end
     if p:visible() ~= visible then p:set_visible(visible) end
+    return recolored
 end
 
 local function safe_remove_owned(parent, root)
@@ -267,8 +271,8 @@ function W:_fit_text(p, key, source, size)
         cached = {source=source, size=size, w=width, h=height, text=fitted, font=font}
         self._fit_cache[key] = cached
     end
-    if p:text() ~= cached.text then p:set_text(cached.text) end
-    if p:font_size() ~= cached.font then p:set_font_size(cached.font) end
+    if p:text() ~= cached.text then cached.padded = nil; p:set_text(cached.text) end
+    if p:font_size() ~= cached.font then cached.padded = nil; p:set_font_size(cached.font) end
     return cached.text, cached.font
 end
 
@@ -328,10 +332,10 @@ local function render_card(self, selected, name_str, ammo_str, reserve_str, mode
         show(self._name_text, false)
         show(self._mode_bg, active, MODE_BG, 1)
         show(self._mode_text, active, MODE_INK, 1)
-        show(self._ammo_text, true, self._clip_ink, active and 1 or .7)
-        show(self._reserve_text, true, self._total_ink, active and 1 or .7)
-        apply_ammo_range(self._ammo_text, self._ammo_pad)
-        apply_ammo_range(self._reserve_text, self._reserve_pad)
+        local clip_changed = show(self._ammo_text, true, self._clip_ink, active and 1 or .7)
+        local reserve_changed = show(self._reserve_text, true, self._total_ink, active and 1 or .7)
+        apply_ammo_range(self._ammo_text, self._ammo_pad, self._fit_cache.ammo, clip_changed)
+        apply_ammo_range(self._reserve_text, self._reserve_pad, self._fit_cache.reserve, reserve_changed)
         self._selected = active
         return
     end
@@ -560,6 +564,15 @@ function W:preferred_width(slot,selected,texts,e)
     if cached and (cached.e~=e or cached.short~=self._short_band) then cached=nil end
     if not cached or cached.label~=mode or cached.current~=slot.current_clip or cached.maximum~=slot.max_clip
         or cached.remaining~=slot.reserve or cached.total~=slot.max_total then
+        -- Measuring a capacity uses the live Text and can clear its ranges
+        -- even when the final string is the same as the previous one.
+        local fit=self._fit_cache
+        if fit and fit.ammo and (not cached or cached.maximum~=slot.max_clip or cached.current~=slot.current_clip) then
+            fit.ammo.padded=nil
+        end
+        if fit and fit.reserve and (not cached or cached.total~=slot.max_total or cached.remaining~=slot.reserve) then
+            fit.reserve.padded=nil
+        end
         local ok,result=pcall(measure_card,self,slot,selected,mode,e,cached)
         if not ok then return nil end
         cached=result
@@ -640,28 +653,32 @@ end
 
 local function verify_compact(self)
     if not rect(self._root,self._x,self._y,self._w,self._h) then return false end
+    if self._root:parent()~=self._parent or self._root:alpha()~=1 then return false end
     if not live(self._name_text) then return false end
     if self._name_text:visible() then return false end
     local shapes=self:_compact_shapes()
     local ammo_p=self._ammo_text
-    if not rect(ammo_p,unpack(shapes._ammo_text)) or ammo_p:text()~=self._last_ammo or not isfinite(self._ammo_size)
+    if not rect(ammo_p,unpack(shapes._ammo_text)) or ammo_p:parent()~=self._root
+        or ammo_p:text()~=self._last_ammo or not isfinite(self._ammo_size)
         or math.abs(ammo_p:font_size()-self._ammo_size)>.05 or not self._ammo_qualified or not style(ammo_p,self._clip_ink,self._selected and 1 or .7) then return false end
     local aw,ah=measured(ammo_p)
     if not aw or aw>ammo_p:w()+.5 or ah>ammo_p:h()+.5 then return false end
     local res_p=self._reserve_text
-    if not rect(res_p,unpack(shapes._reserve_text)) or res_p:text()~=self._last_reserve or not isfinite(self._reserve_size)
+    if not rect(res_p,unpack(shapes._reserve_text)) or res_p:parent()~=self._root
+        or res_p:text()~=self._last_reserve or not isfinite(self._reserve_size)
         or math.abs(res_p:font_size()-self._reserve_size)>.05 or not style(res_p,self._total_ink,self._selected and 1 or .7) then return false end
     local rw,rh=measured(res_p)
     if not rw or rw>res_p:w()+.5 or rh>res_p:h()+.5 then return false end
     if self._selected then
         local mode_p=self._mode_text
-        if not rect(mode_p,unpack(shapes._mode_text)) or mode_p:text()~=self._last_mode or not isfinite(self._mode_size)
+        if not rect(mode_p,unpack(shapes._mode_text)) or mode_p:parent()~=self._root
+            or mode_p:text()~=self._last_mode or not isfinite(self._mode_size)
             or math.abs(mode_p:font_size()-self._mode_size)>.05 or not style(mode_p,MODE_INK,1) then return false end
         local mw,mh=measured(mode_p)
         if not mw or mw>mode_p:w()+.5 or mh>mode_p:h()+.5 then return false end
         local r=shapes._mode_text
         if not rect(self._mode_bg,r[1]-MODE_PAD_X*self._compact,r[2],r[3]+2*MODE_PAD_X*self._compact,r[4])
-            or not style(self._mode_bg,MODE_BG,1) then return false end
+            or self._mode_bg:parent()~=self._root or not style(self._mode_bg,MODE_BG,1) then return false end
     else
         if not live(self._mode_text) then return false end
         if self._mode_text:visible() then return false end

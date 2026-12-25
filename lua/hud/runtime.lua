@@ -183,6 +183,7 @@ function RT:mount(manager)
     self._parent_panel = parent
     self._mounted = true
     self._generation = self._generation + 1
+    self._stock_blocks = nil
     if type(mgr.disabled) == "function" then
         local dok, dval = pcall(mgr.disabled, mgr)
         if dok then self._disabled = (dval == true) end
@@ -436,6 +437,7 @@ function RT:destroy(manager)
     if manager and self._manager and manager ~= self._manager then
         return
     end
+    self._civilian_gear = nil
     if kyohud.hud.pickups then kyohud.hud.pickups._pending = nil end
     if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
     if kyohud.hud.notifications then kyohud.hud.notifications:destroy() end
@@ -2084,11 +2086,12 @@ local function h5_mode_badge_drawn(root, card)
         and type(card._last_mode) == "string" and card._last_mode ~= "" and label:text() == card._last_mode
 end
 
-local function h5_collect_weapon_targets(entry, W, counters, tabs)
+local function h5_collect_weapon_targets(entry, W, counters, tabs, mediated)
     local modes
     local player = h5_child_verified(entry._panel, "player")
+    if mediated and player ~= entry._player_panel then return nil, true end
     local weapons = h5_child_verified(player, "weapons_panel")
-    if not weapons then return end
+    if not weapons then return nil, mediated end
     local tracked = W._native_mode_writer ~= nil and entry.set_weapon_firemode == W._native_mode_writer
         and entry._main_player == true and entry._player_panel == player
     local snap = W._current_snapshot
@@ -2107,10 +2110,14 @@ local function h5_collect_weapon_targets(entry, W, counters, tabs)
         if data_ok then
             local slot_name = slot_idx == 1 and "secondary_weapon_panel" or "primary_weapon_panel"
             local slot_panel = h5_child_verified(weapons, slot_name)
+            if mediated and not slot_panel then return nil, true end
             if slot_panel then
                 if counters then
                     for _, name in ipairs(H5_WEAPON_BG_LEAVES) do
-                        local leaf = h5_child(slot_panel, name)
+                        local leaf, reason = h5_child_verified(slot_panel, name)
+                        -- A missing optional background is not a wrong parent.
+                        -- The two counters, however, really are a pair.
+                        if mediated and not leaf and (reason or name ~= "bg") then return nil, true end
                         if leaf then counters[#counters + 1] = leaf end
                     end
                 end
@@ -2409,7 +2416,9 @@ local function h5_collect_crew_targets(entry_panel, current, shown, scratch, car
             end
         end
     end
-    local ammo = not current.ai and ((current.ammo1 and shown.ammo1) or (current.ammo2 and shown.ammo2))
+    local gear_hidden = card and card._exp and card._exp.gear_visible == false
+    local ammo = not current.ai and not gear_hidden
+        and ((current.ammo1 and shown.ammo1) or (current.ammo2 and shown.ammo2))
     -- Name-only coverage lives outside player. Resolve the subtree lazily,
     -- including when the first covered item is an equipment channel.
     local player
@@ -2448,7 +2457,8 @@ local function h5_collect_crew_targets(entry_panel, current, shown, scratch, car
         end
         for i = 1, #H5_CREW_CHANNELS do
             local channel = H5_CREW_CHANNELS[i]
-            if current[channel[2]] and shown[channel[2]] or (wait_downs and channel[2] == "downs") then
+            if (not gear_hidden or channel[2] == "downs")
+                and (current[channel[2]] and shown[channel[2]] or (wait_downs and channel[2] == "downs")) then
                 player = player or h5_child(entry_panel, "player")
                 if not player then return targets end
                 if channel[2] == "downs" then
@@ -2870,6 +2880,13 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
                             end
                         end
                     end
+                    if group_key == "local_p_w" then
+                        local W = kyohud.hud.weapons
+                        if W and W._ammo_lease_failed then W:_ammo_lease_failed(self, old, nv) end
+                    end
+                    local equipment = kyohud.hud.equipment
+                    if equipment and equipment._stock_lease_failed
+                        and equipment:_stock_lease_failed(self, group_key, old, nv) then return end
                     self:_h5_release_group(group_key)
                 end
                 return
@@ -2921,6 +2938,9 @@ function RT:_h5_acquire_group(group_key, targets, source_id, property)
     if ok then
         return
     end
+    local equipment = kyohud.hud.equipment
+    if equipment and equipment._stock_lease_failed
+        and equipment:_stock_lease_failed(self, group_key, state, nv, true) then return end
     self:_h5_release_group(group_key)
 end
 
@@ -3747,17 +3767,29 @@ function RT:_coordinate_h5_native_duplicates(crew_receipt)
                 handled_keys["local_p_p"] = true
                 if w_ok and w_vis then
                     local w_targets, tabs = scratch or {}, {}
-                    local modes = h5_collect_weapon_targets(entry, W, w_targets, tabs)
+                    local mediated = W._mediates_ammo and W:_mediates_ammo(entry)
+                    local modes, invalid = h5_collect_weapon_targets(entry, W, w_targets, tabs, mediated)
                     source = h5_local_source(source, entry_panel, mgr, self._generation)
-                    if #w_targets > 0 then
+                    if not invalid and #w_targets > 0 then
                         self:_h5_acquire_group("local_p_w", w_targets, source)
                         scratch = recycle_targets(self, "local_p_w", w_targets)
+                        local held = self._h5_groups and self._h5_groups.local_p_w
+                        invalid = mediated and (not held or held._release_pending)
                     else
+                        scratch = nil
                         self:_h5_release_group("local_p_w")
+                    end
+                    if invalid then
+                        -- A failed binding or silent acquisition must not leave
+                        -- either card or its selector over the restored pair.
+                        safe_call(W._root, "set_visible", false)
+                        W._verify_ok_now = false
+                        certifications[WEAPONS_CERT + 4] = false
+                        tabs, modes = nil, nil
                     end
                     -- Ammo recolours must not release the tabs. Only the four
                     -- stock mul bitmaps need to leave the draw tree altogether.
-                    if #tabs > 0 then
+                    if tabs and #tabs > 0 then
                         self:_h5_acquire_group("local_p_w_tabs", tabs, source)
                         handled_keys.local_p_w_tabs = true
                     end
@@ -3774,6 +3806,9 @@ function RT:_coordinate_h5_native_duplicates(crew_receipt)
                     if #e_targets > 0 then
                         source = h5_local_source(source, entry_panel, mgr, self._generation)
                         self:_h5_acquire_group("local_p_e", e_targets, source)
+                        if not (self._h5_groups and self._h5_groups.local_p_e) then
+                            cooldown_ok, flash_ok = false, false
+                        end
                         scratch = recycle_targets(self, "local_p_e", e_targets)
                     else
                         self:_h5_release_group("local_p_e")
@@ -7719,6 +7754,84 @@ end
 
 kyohud.hud._installed_hooks = kyohud.hud._installed_hooks or {}
 
+-- HUDManager hides the loadout, not the vitals, in ingame_civilian.
+-- HuskPlayerMovement repeats show/hide on *every* update. Remember only a
+-- confirmed hide on the exact native slot; ordinary shows do no UI work.
+function RT:_gear_hidden(slot, actor)
+    local state = self._civilian_gear[slot]
+    if not state then return false end
+    local mgr = self._manager
+    local entry = mgr and mgr._teammate_panels and mgr._teammate_panels[slot]
+    if state.manager ~= mgr or entry ~= state.entry or entry._panel ~= state.panel then return false end
+    if not actor then return slot == HUDManager.PLAYER_PANEL end
+    if actor.peer_id ~= state.peer or entry._peer_id ~= state.peer or entry._ai then return false end
+    -- The writer can precede roster collection or arrive while that roster
+    -- still names the previous occupant. Never bind a pending hide by ID.
+    local actors = kyohud.hud.actors
+    local src = actors and actors._crew_entries and actors._crew_entries[actor.position]
+    return src ~= nil and src.slot == slot and src.occupant_token == actor.occupant_token
+        and src._identity_key == state.owner and actors._crew_source_session == state.session
+end
+
+local function gear_concealed(entry)
+    local player = entry._player_panel
+    if not panel_alive(entry._panel) or not panel_alive(player)
+        or entry._panel:child("player") ~= player then return false end
+    local weapons = player:child("weapons_panel")
+    return panel_alive(weapons) and weapons:visible() == false
+        and panel_alive(entry._deployable_equipment_panel) and entry._deployable_equipment_panel:visible() == false
+        and panel_alive(entry._cable_ties_panel) and entry._cable_ties_panel:visible() == false
+        and panel_alive(entry._grenades_panel) and entry._grenades_panel:visible() == false
+end
+
+local function gear_changed(manager, slot)
+    if not RT._mounted or RT._manager ~= manager or RT._disabled or RT._freeflight
+        or kyohud.settings.enable_hud_foundation ~= true then return end
+    if slot == HUDManager.PLAYER_PANEL then
+        RT:_coordinate_weapons("refresh_settings")
+        RT:_coordinate_equipment("refresh_settings")
+    else
+        local C = kyohud.hud.crew
+        if not C or not C._mounted or C._manager ~= manager or not C._last_time then return end
+        -- Present the latest detached data without advancing the poll clock.
+        C._last_present_time = nil
+        C:update(manager, C._last_time, 0)
+    end
+    RT:_sync_local_backdrop()
+end
+
+local function gear_hide(manager, slot)
+    if not managers or manager ~= managers.hud or is_vr() or not finite(slot)
+        or slot < 1 or slot > 4 or slot ~= math.floor(slot) then return end
+    local entry = manager._teammate_panels and manager._teammate_panels[slot]
+    if not entry or entry._ai then return end
+    local prior = RT._civilian_gear and RT._civilian_gear[slot]
+    local peer = entry._peer_id
+    local session, owner
+    if slot ~= HUDManager.PLAYER_PANEL then
+        if not finite(peer) then return end
+        local _, live = safe_call(managers.network, "session")
+        local status, current = safe_call(live, "peer", peer)
+        if status ~= CALL_OK or type(current) ~= "table" then return end
+        session, owner = live, current
+    end
+    if prior and prior.manager == manager and prior.entry == entry and prior.panel == entry._panel
+        and prior.peer == peer and prior.session == session and prior.owner == owner then return end
+    local ok, hidden = pcall(gear_concealed, entry)
+    if not ok or not hidden then return end
+    RT._civilian_gear = RT._civilian_gear or {}
+    RT._civilian_gear[slot] = {manager=manager, entry=entry, panel=entry._panel, peer=peer,
+        session=session, owner=owner}
+    gear_changed(manager, slot)
+end
+
+local function gear_show(manager, slot)
+    local prior = RT._civilian_gear and RT._civilian_gear[slot]
+    if not prior or manager ~= prior.manager or not managers or manager ~= managers.hud then return end
+    RT._civilian_gear[slot] = nil
+    gear_changed(manager, slot)
+end
+
 local function safe_hook(class, method, id, fn)
     if type(class) ~= "table" then return end
     if kyohud.hud._installed_hooks[id] then return end
@@ -7768,10 +7881,25 @@ if RequiredScript == REQUIRED_CONTEXT then
             apply_visibility()
         end
     end
+    -- A hide/show can arrive while either gate is closed. Even without a
+    -- change of loadout, an intervening update may have released H5. Refresh
+    -- once on the final return, before any throttled frame can show both.
+    local function resume_cards(changed)
+        apply_visibility()
+        if not changed or RT._disabled or RT._freeflight or not RT._mounted
+            or kyohud.settings.enable_hud_foundation ~= true or is_vr()
+            or not panel_alive(RT._root_panel) then return end
+        RT:_coordinate_player("refresh_settings")
+        RT:_coordinate_weapons("refresh_settings")
+        RT:_coordinate_equipment("refresh_settings")
+        RT:_coordinate_crew("refresh_settings")
+        RT:_sync_local_backdrop()
+    end
     local function cb_enabled(self)
-        if kyohud.hud.runtime._manager == self then
-            kyohud.hud.runtime._disabled = false
-            apply_visibility()
+        if RT._manager == self then
+            local changed = RT._disabled
+            RT._disabled = false
+            resume_cards(changed)
         end
     end
     local function cb_ff_disabled(self)
@@ -7781,9 +7909,10 @@ if RequiredScript == REQUIRED_CONTEXT then
         end
     end
     local function cb_ff_enabled(self)
-        if kyohud.hud.runtime._manager == self then
-            kyohud.hud.runtime._freeflight = false
-            apply_visibility()
+        if RT._manager == self then
+            local changed = RT._freeflight
+            RT._freeflight = false
+            resume_cards(changed)
         end
     end
     local function cb_update(self, t, dt)
@@ -7795,6 +7924,8 @@ if RequiredScript == REQUIRED_CONTEXT then
         kyohud.hud.runtime:destroy(self)
     end
 
+    safe_hook(HUDManager, "hide_player_gear", "KyohHUD_Runtime_HideGear", gear_hide)
+    safe_hook(HUDManager, "show_player_gear", "KyohHUD_Runtime_ShowGear", gear_show)
     safe_hook(HUDManager, "init_finalize", "KyohHUD_Runtime_InitFinalize", cb_mount)
     safe_hook(HUDManager, "_setup_player_info_hud_pd2", "KyohHUD_Runtime_SetupPlayerInfo", cb_rebuild)
     safe_hook(HUDManager, "resolution_changed", "KyohHUD_Runtime_ResolutionChanged", cb_refresh)

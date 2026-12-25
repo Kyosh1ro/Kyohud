@@ -107,7 +107,7 @@ local RENDER_CACHES = {
     killfeed_top_edge = {},
     frame_colors = {},
     -- Reusable buffers for per-frame allocations; mutated in-place each frame.
-    layout = { positions = {} },
+    layout = { positions = {}, value_widths = {}, ink_metrics = {} },
     buff_list = {},
     extra_buffs = {},
     extra_buffs_scan = {},
@@ -992,7 +992,7 @@ function KH:handle_buff_event(event, source_id, data, source_type, defer_targets
         if event == "activate" then
             -- Full snapshots can drop fields (e.g. no count after a reactivation).
             source.value, source.stack_count, source.interval, source.value_kind = nil, nil, nil, nil
-            source.progress = nil
+            source.progress, source.team_level = nil, nil
         end
         if type(data) == "table" then
             for key, value in pairs(data) do
@@ -1933,6 +1933,7 @@ function KH:ensure_panel(force)
     self._killfeed_row, self._combat_root, self._panel = nil, nil, nil
     self._feed_banner_view, self._feed_medal_view = nil, nil
     self._combat_parent, self._transient_dirty, self._buff_views = nil, nil, nil
+    RENDER_CACHES.layout.ink_metrics = {}
     self._heist_score_view = nil
 
     local created, root, name, unindexed = pcall(new_child, parent, "kyohud_buff_panel", 100, "kyohud_classic_panel")
@@ -1952,7 +1953,8 @@ end
 
 -- ═══════════════════════════════════════════════════
 -- Layout: horizontal row centered on a screen percentage position.
--- The gap closes first, then every buff metric scales together. If the row
+-- The gap closes first, then icons shrink. Reserve the measured width of
+-- captions, split values and per-tick amounts independently of the icon. If the row
 -- still cannot fit at the readable minimum, its last slot becomes a +N cell.
 -- ═══════════════════════════════════════════════════
 local BUFF_ROW_EDGE_MARGIN = 4
@@ -2000,16 +2002,26 @@ function KH.compute_buff_row_layout(
         return layout
     end
 
-    local preferred_row_w = preferred_cell_w * count
-        + preferred_gap * math.max(0, count - 1)
+    local widths = layout.value_widths
+    local fixed, flexible = 0, count
+    if widths then
+        for i = 1, count do
+            if widths[i] then
+                fixed = fixed + widths[i]
+                flexible = flexible - 1
+            end
+        end
+    end
+    local content_w = fixed + preferred_cell_w * flexible
+    local preferred_row_w = content_w + preferred_gap * math.max(0, count - 1)
     if preferred_row_w > available_w then
         gap = count > 1
-            and math.max(0, (available_w - preferred_cell_w * count) / (count - 1))
+            and math.max(0, (available_w - content_w) / (count - 1))
             or 0
     end
 
-    if preferred_cell_w * count > available_w then
-        local fit_scale = available_w / (preferred_cell_w * count)
+    if content_w > available_w then
+        local fit_scale = flexible > 0 and (available_w - fixed) / (preferred_cell_w * flexible) or 0
         local minimum_scale = math.min(1, BUFF_ROW_MIN_ICON_SIZE / icon_size)
 
         if fit_scale >= minimum_scale then
@@ -2017,22 +2029,26 @@ function KH.compute_buff_row_layout(
         else
             scale = minimum_scale
             cell_w = preferred_cell_w * scale
-            local capacity = math.floor(available_w / cell_w + 0.000001)
+            -- Fit a prefix in priority order, always keeping room for +N.
+            local capacity = 1
+            local used = cell_w
+            while capacity < count do
+                used = used + (widths and widths[capacity] or cell_w)
+                if used > available_w + 0.000001 then break end
+                capacity = capacity + 1
+            end
 
             -- A pathologically narrow panel still gets one complete explicit
             -- slot. This emergency branch may go below the readable minimum,
             -- because staying inside KyoHUD's panel is the stronger invariant.
-            if capacity < 1 then
-                capacity = 1
+            if cell_w > available_w then
                 scale = available_w / preferred_cell_w
                 cell_w = available_w
             end
 
-            slot_count = math.min(count, capacity)
-            if slot_count < count then
-                visible_count = math.max(0, slot_count - 1)
-                hidden_count = count - visible_count
-            end
+            slot_count = capacity
+            visible_count = slot_count - 1
+            hidden_count = count - visible_count
         end
 
         effective_size = icon_size * scale
@@ -2043,9 +2059,12 @@ function KH.compute_buff_row_layout(
     end
 
     local pitch = cell_w + gap
-    local row_w = slot_count > 0
-        and cell_w + pitch * (slot_count - 1)
-        or 0
+    local row_w = cell_w + pitch * (slot_count - 1)
+    if fixed > 0 then
+        for i = 1, visible_count do
+            if widths[i] then row_w = row_w + (widths[i] - cell_w) end
+        end
+    end
     local anchor_x = panel_w * clamp(x_percent, 0, 100) / 100
     local row_left = clamp(
         anchor_x - row_w * 0.5,
@@ -2058,7 +2077,7 @@ function KH.compute_buff_row_layout(
         + (top_label_height or 18) * scale + BUFF_ROW_EDGE_MARGIN
     local max_y = panel_h - effective_size * 0.5 - 22 * scale
     local y = clamp(panel_h * clamp(y_percent, 0, 100) / 100, min_y, max_y)
-    local first_x = row_left + cell_w * 0.5
+    local left = row_left
 
     -- Reuse the module-level positions buffer to avoid allocating
     -- per-frame {x,y} tables. The consumer only reads positions
@@ -2069,7 +2088,9 @@ function KH.compute_buff_row_layout(
             slot = { x = 0, y = 0 }
             positions[i] = slot
         end
-        slot.x = first_x + pitch * (i - 1)
+        slot.w = i <= visible_count and widths and widths[i] or cell_w
+        slot.x = left + slot.w * 0.5
+        left = left + slot.w + gap
         slot.y = y
     end
     -- Trim trailing slots left over from a larger previous frame
@@ -2103,6 +2124,10 @@ local function buff_text(panel, p)
         layer = p.layer - 1, alpha = p.alpha,
     })
     return face, shadow
+end
+
+local function label_em(text, size)
+    return #text <= 7 and math.min(14, size * 0.36) or clamp(size * 0.3, 9, 12)
 end
 
 -- Only permanent, non-animated frames can join the retained face. The
@@ -2187,18 +2212,10 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
         local vt_font_size = math.max(8, clamp(size * 0.38, 11, 15) * buff_text_scale)
         local vt_y = frame_y - (top_label and 34 or 17) * buff_text_scale
         local sep = "|"
-        local bonus_part, reduction_part =
-            string.match(buff.value_text, "^(.-)%" .. sep .. "(.+)$")
+        local entry = layout.ink_metrics[buff.id]
+        local bonus_part, reduction_part = entry.bonus, entry.reduction
         if bonus_part and reduction_part then
-            -- approximate_text_width assumes a generic 0.58*em glyph
-            -- advance; the digits, sign and "%" here are narrower and
-            -- "|" is narrower still. Use calibrated per-glyph advances
-            -- so the two halves sit tight around the separator instead
-            -- of drifting to the card edges.
-            local seg_adv = vt_font_size * 0.46
-            local sep_adv = vt_font_size * 0.22
-            local bonus_w = #bonus_part * seg_adv
-            local reduction_w = #reduction_part * seg_adv
+            local bonus_w, sep_adv, reduction_w = entry.bonus_w, entry.sep_w, entry.reduction_w
             local total_w = bonus_w + sep_adv + reduction_w
             local seg_x = frame_x + (frame_w - total_w) * 0.5
             buff_text(panel, {
@@ -2228,11 +2245,12 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             buff_text(panel, {
                 text = buff.value_text, font = vt_font, font_size = vt_font_size,
                 color = lone_color, align = "center", vertical = "center",
-                x = frame_x, y = vt_y, w = frame_w, h = buff_text_h,
+                x = pos.x - pos.w * 0.5, y = vt_y, w = pos.w, h = buff_text_h,
                 layer = 102, alpha = buff_alpha,
             })
         end
     elseif buff.value_text then
+        local value_w = pos.w or frame_w
         buff_text(panel, {
             text      = buff.value_text,
             font      = font,
@@ -2240,22 +2258,19 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             color     = buff.color or Color.white,
             align     = "center",
             vertical  = "center",
-            x         = frame_x,
+            x         = pos.x - value_w * 0.5,
             y         = frame_y - (top_label and 34 or 17) * buff_text_scale,
-            w         = frame_w,
+            w         = value_w,
             h         = buff_text_h,
             layer     = 102,
             alpha     = buff_alpha,
         })
     end
 
-    -- Keep long translations at their original size. The short captions can
-    -- use more of the existing line height without changing row reservations.
+    -- Artwork keeps its own width; each caption uses the centred text slot.
     local label_size
     if top_label or timer_label then
-        local short = #(top_label or timer_label) <= 7
-        local em = short and math.min(14, size * 0.36) or clamp(size * 0.3, 9, 12)
-        label_size = math.max(8, em * buff_text_scale)
+        label_size = math.max(8, label_em(label_text, size) * buff_text_scale)
     end
     if top_label then
         buff_text(panel, {
@@ -2265,9 +2280,9 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             color     = HUD_ACCENT_COLOR,
             align     = "center",
             vertical  = "center",
-            x         = frame_x,
+            x         = pos.x - pos.w * 0.5,
             y         = frame_y - 17 * buff_text_scale,
-            w         = frame_w,
+            w         = pos.w,
             h         = buff_text_h,
             layer     = 102,
             alpha     = buff_alpha,
@@ -2317,9 +2332,9 @@ local function paint_cell(panel, view, buff, pos, layout, size, alpha, buff_alph
             color     = HUD_ACCENT_COLOR,
             align     = "center",
             vertical  = "center",
-            x         = frame_x,
+            x         = pos.x - pos.w * 0.5,
             y         = pos.y + buff_size / 2 + buff_text_gap,
-            w         = frame_w,
+            w         = pos.w,
             h         = buff_text_h,
             layer     = 102,
             alpha     = buff_alpha,
@@ -2450,8 +2465,9 @@ function KH:_yield_buffs_to_crew(layout, panel, label_height)
     if not ok or not exclusions then return end
     local positions = layout.positions
     local scale = layout.scale
-    local left = positions[1].x - layout.cell_w * 0.5 - 2
-    local right = positions[layout.slot_count].x + layout.cell_w * 0.5 + 2
+    local last = positions[layout.slot_count]
+    local left = positions[1].x - (positions[1].w or layout.cell_w) * 0.5 - 2
+    local right = last.x + (last.w or layout.cell_w) * 0.5 + 2
     local top_extent = layout.effective_size * 0.5 + layout.frame_pad_y
         + label_height * scale + BUFF_ROW_EDGE_MARGIN
     local bottom_extent = layout.effective_size * 0.5 + 22 * scale + 2
@@ -2490,8 +2506,9 @@ local function buff_offset(hud, list, layout, w, h)
     clearance = clearance or 0
     if not hud.ClassicOffset then return clearance end
     local pos = layout.positions[1]
-    local x = pos.x - layout.cell_w * .5
-    local width = layout.cell_w + layout.pitch * (layout.slot_count - 1)
+    local last = layout.positions[layout.slot_count]
+    local x = pos.x - pos.w * .5
+    local width = last.x + last.w * .5 - x
     local top, timer = 0, false
     for i = 1, layout.visible_count do
         local buff = list[i]
@@ -2570,7 +2587,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
     if offset ~= 0 then
         local cell = layout.immediate or {}
         layout.immediate = cell
-        cell.x, cell.y = pos.x, pos.y + offset
+        cell.x, cell.y, cell.w = pos.x, pos.y + offset, pos.w
         pos = cell
     end
     paint_cell(hud._panel, nil, buff, pos, layout, size, alpha, buff_alpha, font,
@@ -2580,6 +2597,55 @@ end
 -- ══════════════════════════════════════════════════
 -- Dessin du HUD
 -- ═══════════════════════════════════════════════════
+-- Measure a hidden, owned Text only on a real content/typography change.
+local function measure_buff_ink(hud, text, font, em)
+    local panel = hud._panel
+    local probe = panel:text({text=text, font=font, font_size=em, alpha=0,
+        visible=false, wrap=false, word_wrap=false})
+    if not alive(probe) then return end
+    local ok, _, _, width = pcall(probe.text_rect, probe)
+    if panel:remove(probe) == false then hud._transient_dirty = true end
+    if ok and type(width) == "number" and width > 0 and width < math.huge then return width end
+end
+
+local function ink_width(hud, text, font, em)
+    local ok, width = pcall(measure_buff_ink, hud, text, font, em)
+    if not ok then hud._transient_dirty = true end
+    return math.ceil(ok and width or #text * em * 0.75) + 2
+end
+
+-- One record per buff ID, not per changing value or row position. Timers
+-- and short counters never cause measurements on this path.
+local function buff_ink_width(hud, layout, buff, label, value, size, cell_w)
+    local font = (tweak_data.menu and tweak_data.menu.pd2_small_font) or "fonts/font_small_mf"
+    local entry = layout.ink_metrics[buff.id]
+    if not entry or entry.size ~= size or entry.font ~= font then
+        entry = {size = size, font = font}
+        layout.ink_metrics[buff.id] = entry
+    end
+    if entry.label ~= label then
+        entry.label = label
+        entry.label_w = label and ink_width(hud, label, font, label_em(label, size))
+    end
+    if value and entry.text ~= value then
+        local em = clamp(size * 0.38, 11, 15)
+        if buff.value_text_split then
+            entry.bonus, entry.reduction = value:match("^(.+)|(.+)$")
+        end
+        if entry.bonus then
+            entry.bonus_w = ink_width(hud, entry.bonus, font, em)
+            entry.sep_w = entry.sep_w or ink_width(hud, "|", font, em)
+            entry.reduction_w = ink_width(hud, entry.reduction, font, em)
+            entry.width = entry.bonus_w + entry.sep_w + entry.reduction_w
+        else
+            entry.width = ink_width(hud, value, font, em)
+        end
+        entry.text = value
+    end
+    local width = math.max(entry.label_w or 0, value and entry.width or 0)
+    if width > cell_w then return width end
+end
+
 function KH:draw()
     if not (self._panel and alive(self._panel)) then return end
 
@@ -2735,18 +2801,27 @@ function KH:draw()
         -- coexist; once a cell carries both, the top margin becomes two lines. A label placed in the timer remains under
         -- the icon and never consumes this margin.
         local top_label_height = 18
-        for _, buff in ipairs(buff_list) do
-            if buff.value_text and (buff.label_text or buff.title_text) then
-                local label_text, label_placement = KH.BuffLabel(buff)
-                if label_text and label_placement == KH.BUFF_LABEL_TOP then
-                    top_label_height = 35
-                    break
-                end
+        local widths_changed = false
+        for i, buff in ipairs(buff_list) do
+            local width, label_text, placement
+            if buff.label_text or buff.title_text then
+                label_text, placement = KH.BuffLabel(buff)
+                if buff.value_text and label_text and placement == KH.BUFF_LABEL_TOP then top_label_height = 35 end
+            end
+            -- Signed three-digit percentages can exceed the artwork too.
+            local value = buff.value_text
+            if value and not buff.value_text_split and #value < 5 then value = nil end
+            if label_text or value then
+                width = buff_ink_width(self, layout, buff, label_text, value, size, size + 2 * preferred_frame_pad_x)
+            end
+            if layout.value_widths[i] ~= width then
+                layout.value_widths[i] = width
+                widths_changed = true
             end
         end
         local anchor_x = tonumber(s.buff_position_x) or 50
         local anchor_y = tonumber(s.buff_position_y) or 85
-        if layout.count ~= #buff_list or layout.width ~= w or layout.height ~= h
+        if widths_changed or layout.count ~= #buff_list or layout.width ~= w or layout.height ~= h
                 or layout.anchor_x ~= anchor_x or layout.anchor_y ~= anchor_y
                 or layout.size ~= size or layout.top_height ~= top_label_height then
             self.compute_buff_row_layout(#buff_list, anchor_x, anchor_y, w, h, size,
@@ -3124,6 +3199,8 @@ Hooks:PostHook(HUDManager, "init_finalize", "KH_InitHUD", function()
     -- A new HUD corresponds to a new heist: no buff, kill,
     -- score, banner, or weapon streak from the previous heist must survive.
     KH:ResetHeistCombatState(true)
+    if KH.hudlist and KH.hudlist.restore_team_buffs then KH.hudlist:restore_team_buffs() end
+    if KH.hudlist and KH.hudlist.restore_player_passives then KH.hudlist:restore_player_passives() end
     KH:ensure_panel(true)
     KH:TryRegisterGameInfoBridge(true)
     KH:RefreshDetectedBuffs()

@@ -587,11 +587,18 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     end
     KH.TitleForBuff = title_for_buff
 
+    local function localized_caption(key, fallback)
+        local text = KH.localized_text(key, fallback)
+        if type(text) ~= "string" or text == key or not text:find("%S")
+                or text:find("^%s*LOC:") or text:find("^%s*ERROR:") then return fallback end
+        return text
+    end
+
     local function presentation_label_for_buff(buff_id)
         local presentation = KYO_BUFF_PRESENTATION[buff_id]
         local label = presentation and presentation.label
         if not label then return nil, nil end
-        local text = label.id and KH.localized_text(label.id, label.fallback) or label.fallback
+        local text = label.id and localized_caption(label.id, label.fallback) or label.fallback
         return text, label.placement == "timer" and "timer" or "top"
     end
     KH.PresentationLabelForBuff = presentation_label_for_buff
@@ -1117,6 +1124,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
     -- BUFF_VALUE_FORMATTERS: dispatch table for value_format strings
     -- ═══════════════════════════════════════════════════
 
+    local function health_point_scale()
+        return tweak_data.gui and tweak_data.gui.stats_present_multiplier
+    end
+
     local BUFF_VALUE_FORMATTERS = {
         percent = function(sources)
             local value = largest_source_value(sources)
@@ -1155,10 +1166,16 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 end
             end
             if not source or source.value <= 0 or source.interval <= 0 then return nil end
-            local suffix = source.value_kind == "health_points_per_tick" and " HP" or "%"
-            local value = source.value_kind == "health_points_per_tick"
-                and source.value or source.value * 100
-            return compact_number(value) .. suffix .. " / " .. compact_number(source.interval) .. "s"
+            local interval = " / " .. compact_number(source.interval) .. "s"
+            if source.value_kind == "health_points_per_tick" then
+                -- Like the local gauge, convert internal points only for display.
+                -- The aggregate still divides the unscaled heal by native max HP.
+                local ok, scale = pcall(health_point_scale)
+                local points = ok and type(scale) == "number" and scale > 0 and source.value * scale
+                local amount = points and points < math.huge and compact_number(points) or "--"
+                return amount .. " " .. localized_caption("ky_hud_buff_unit_health", "HP") .. interval
+            end
+            return compact_number(source.value * 100) .. "%" .. interval
         end,
         damage_increase = damage_increase_text,
         damage_reduction = damage_reduction_text,
@@ -1220,6 +1237,19 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     local function format_buff_value(buff_id, sources)
         local runtime_definition = KH:GetVanillaHUDBuffDefinition(buff_id)
+        if runtime_definition and runtime_definition.show_team_level then
+            -- The provider has already selected the highest participating card.
+            -- A peer count or a raw upgrade index is not that card's rank.
+            for _, source in pairs(sources) do
+                local rank = source.team_level
+                if source.source_id == buff_id and type(rank) == "number"
+                        and rank >= 1 and rank <= 9 and rank % 2 == 1 then
+                    local prefix = localized_caption("ky_hud_buff_team_level", "Lv")
+                    return prefix .. rank, nil
+                end
+            end
+            return nil, nil
+        end
         local presentation = KYO_BUFF_PRESENTATION[buff_id]
         local value_format = presentation and presentation.value_format
         local formatter = value_format and BUFF_VALUE_FORMATTERS[value_format]

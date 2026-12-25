@@ -231,6 +231,8 @@
   "ky_opt_buff_passive_health_regen": "Régénération passive",
   "ky_opt_buff_passive_health_regen_desc": "Afficher le buff composite de régénération passive de santé",
 
+  "ky_hud_buff_team_level": "Niv",
+  "ky_hud_buff_unit_health": "PV",
   "ky_hud_buff_label_inspire_cooldown": "Boost+",
   "ky_hud_buff_label_inspire_revive": "Revive",
   "ky_hud_buff_label_inspire_received": "[Allié]",

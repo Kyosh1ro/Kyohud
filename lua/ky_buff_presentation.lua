@@ -26,6 +26,13 @@ kyohud.KYO_BUFF_CONFIG = {
         total_dodge_chance = "2FD3B0",
     },
     buffs = {
+        armorer = { color = "team" },
+        bulletproof = { color = "team" },
+        crew_chief = { color = "team" },
+        endurance = { color = "team" },
+        forced_friendship = { color = "team" },
+        close_contact = { value_format = "multiplier_percent" },
+        overdog = { value_format = "multiplier_percent" },
         sixth_sense = {
             color = "sixth_sense",
             frame_color = "sixth_sense",

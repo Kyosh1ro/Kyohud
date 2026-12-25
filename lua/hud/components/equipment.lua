@@ -130,7 +130,8 @@ function Row:_fit(p, key, text, font)
     local w,h = p:w(),p:h()
     if not cached or cached.source ~= text or cached.font ~= font or cached.w ~= w or cached.h ~= h then
         local fitted,size = text,font
-        p:set_text(fitted);p:set_font_size(size)
+        if p:text()~=fitted then p:set_text(fitted) end
+        if p:font_size()~=size then p:set_font_size(size) end
         local tw,th = measure(p)
         if tw and (tw>w or th>h) then
             size=math.max(6,math.min(size,size*math.min(w/math.max(tw,1),h/math.max(th,1))))
@@ -280,12 +281,28 @@ function C.render_timer(row,label,value,progress)
     return row:verify()==true
 end
 
+-- Measurement itself writes Text. Reject a moved leaf before measuring,
+-- not only when checking the final composition for native replacement.
+local function cell_attached(row)
+    local root = row._root
+    return root:parent() == row._parent and root:alpha() == 1
+        and row._value:parent() == root and row._label:parent() == root
+        and (not live(row._icon) or row._icon:parent() == root)
+end
+
+function Row:stock_renderer_current()
+    return self.verify == Row.verify and self._verify_cell == Row._verify_cell
+end
+
 function Row:cell_width(value,e,both)
-    if not live(self._value) then return nil end
+    if not self:_live() then return nil end
+    local bound,attached=pcall(cell_attached,self)
+    if not bound or not attached then return nil end
     local cache=self._cell_width_cache
     if cache and cache.value==value and cache.e==e and cache.both==both then self._cell_value_w=cache.ink;return cache.width end
     local ok,width=pcall(function()
-        self._value:set_text(value);self._value:set_font_size(23*e)
+        if self._value:text()~=value then self._value:set_text(value) end
+        if self._value:font_size()~=23*e then self._value:set_font_size(23*e) end
         local w,h=measure(self._value)
         assert(finite(w) and finite(h),"missing equipment cell measurement")
         self._cell_value_w=math.ceil(w)+.5*e
@@ -685,7 +702,7 @@ local function reveal_piece(self,p,name,r,h,shown,crop)
 end
 
 local function verify_cell_body(self)
-    if not self:_live() or not self._geometry then return false end
+    if not self:_live() or not self._geometry or not cell_attached(self) then return false end
     local g=self._geometry
     local s=self:_cell_shapes(self._icon_descriptor)
     if self._whole_tile~=whole_tile(self,g) then return false end
@@ -757,6 +774,20 @@ end
 function Row:_verify_cell()
     local ok,result=pcall(verify_cell_body,self)
     return ok and result==true
+end
+
+-- A measured quantity can stay in its tile only with the same ink budget.
+-- cell_width sets the new text for measurement; the caller checks all rows
+-- after fitting, and performs a full presentation on any refused write.
+function Row:sync_stock_value(value)
+    if not self._verified or self._cell_layout_seen ~= self._geometry or not self._tile
+        or not self._cell_both or self._progress ~= nil or not self._expected_value
+        or self.verify ~= Row.verify or self._verify_cell ~= Row._verify_cell then return false end
+    local ink = self._cell_value_w
+    local width = self:cell_width(value, self._tile, true)
+    if width ~= self._geometry.w or self._cell_value_w ~= ink then return false end
+    self._expected_value = self:_fit(self._value, "value", value, 23 * self._tile)
+    return true
 end
 
 function Row:destroy()
