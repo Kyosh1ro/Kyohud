@@ -194,17 +194,23 @@ local function attach(c, object, key, original, name, split)
             feed[kind] = bucket(c, "feed_" .. kind)
         end
     end
-    local function completed(start, previous, ...)
+    -- Only the vitals window wraps get_actor. Route by the requested channel,
+    -- not by its return value: an absent source still needs a fresh lookup.
+    local channels
+    if name == "actor_snapshot" then
+        channels = {custom_radial = bucket(c, "actor_dodge"), info_meter = bucket(c, "actor_meter")}
+    end
+    local function completed(start, previous, row, ...)
         if current == c then
             local stop = read_number(c.clock)
             local ms = start and stop and stop >= start and (stop - start) * 1000
-            record(short and object._update_ran_now == false and short or p, ms)
+            record(short and object._update_ran_now == false and short or row, ms)
             if focus then
                 local result = ...
                 if (name == "native_read" and result == nil) or (result == false and (
                     name == "native_write" or name == "native_acquire" or name == "native_release"
                     or name == "assault_light" or name == "assault_full" or name == "pnr_check"
-                    or name == "crew_check" or name == "objective_check" or name == "backdrop_check")) then
+                    or name == "items_carrier" or name == "crew_check" or name == "objective_check" or name == "backdrop_check")) then
                     c.refusals = c.refusals + 1
                     c.first_refusal = c.first_refusal or name
                 end
@@ -220,8 +226,9 @@ local function attach(c, object, key, original, name, split)
     function p.wrapper(...)
         if current ~= c then return original(...) end
         local previous = feed and object._killfeed_row
+        local row = channels and channels[select(3, ...)] or p
         local start = read_number(c.clock)
-        return completed(start, previous, original(...))
+        return completed(start, previous, row, original(...))
     end
     if name == "damage_native" and not c.rt then
         local timed = p.wrapper
@@ -318,6 +325,8 @@ local function watch_focus(c, hud)
         phase("player", "_capture_and_render", "player_capture")
         phase("player", "_create_primitives", "player_create")
         phase("player", "render", "player_render")
+        phase("player", "sync_down_dock", "down_dock")
+        phase("player", "sync_subtitle_condition", "condition_place")
         phase("actors", "refresh", "local_source")
         phase("actors", "refresh_crew", "crew_source")
         phase("actors", "write_crew_native_coverage", "crew_targets")
@@ -326,6 +335,8 @@ local function watch_focus(c, hud)
         phase("crew", "_present_cards", "crew_present")
         phase("crew", "_verify_render", "crew_check")
         phase("crew", "on_vital", "crew_vital")
+        phase("actors", "crew_custody_totals", "custody_totals")
+        phase("crew", "state_targets", "crew_state")
         if focus == "arrival" then
             phase("actors", "project_bot", "bot_projection")
             phase("crew", "on_bot_signal", "bot_signal")
@@ -333,6 +344,7 @@ local function watch_focus(c, hud)
         end
     end
     if focus == "vitals" then
+        phase("actors", "get_actor", "actor_snapshot")
         phase("runtime", "_sync_crew_perkdeck", "crew_deck")
         phase("runtime", "_sync_damage_feedback", "damage")
         phase("runtime", "_sync_delayed_replacement", "delayed")
@@ -361,6 +373,8 @@ local function watch_focus(c, hud)
     if focus == "bag" then
         phase("pickups", "sync", "items_local")
         phase("pickups", "sync_crew", "items_crew")
+        phase("pickups", "_place_peer", "items_carrier")
+        phase("pickups", "_indexed_icon", "items_indexed")
         phase("pickups", "crew_height", "items_layout")
         phase("pickups", "release", "items_release")
         phase("pickups", "release_crew", "items_release_crew")

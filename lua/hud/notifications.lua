@@ -37,6 +37,9 @@ end
 -- and the gradient in the safe script; the two flat ends never cover it.
 local EDGE_NAME = "kyohud_notice_edges"
 local LEFT_ALPHA, RIGHT_ALPHA = .86, .31
+-- Keep the plate, its ends and the retained title on the same RGB byte grid.
+local BG_R, BG_G, BG_B = 8/255, 11/255, 15/255
+local GOLD_G, GOLD_B = 201/255, 87/255
 local function finite(n)
     return type(n)=="number" and n>-math.huge and n<math.huge
 end
@@ -92,7 +95,7 @@ local function side(e,name,x,w,h,opacity)
     if p and not alive(p) then e[name]=nil; p=nil end
     if not p then
         if panel:child(name) then return false end
-        p=panel:rect({name=name,x=x,y=0,w=w,h=h,color=Color(1,.03,.045,.06)})
+        p=panel:rect({name=name,x=x,y=0,w=w,h=h,color=Color(1,BG_R,BG_G,BG_B)})
         if not alive(p) then return false end
         e[name]=p
         p:set_alpha(opacity)
@@ -100,7 +103,7 @@ local function side(e,name,x,w,h,opacity)
     if not alive(p) or panel:child(name)~=p or p:parent()~=panel or not p:visible()
         or not shape(p,x,0,w,h) then return false end
     local c=p:color()
-    return near(c.r,.03) and near(c.g,.045) and near(c.b,.06) and near(c.a,opacity)
+    return near(c.r,BG_R) and near(c.g,BG_G) and near(c.b,BG_B) and near(c.a,opacity)
 end
 
 local function margins(v)
@@ -199,10 +202,12 @@ local function label(panel, name, value, x, y, w, h, size, color, align)
         text:set_font_size(size)
         _, _, tw, th = text:text_rect()
     end
+    local effective = text:font_size()
     assert(tw > 0 and th > 0 and tw <= w+.5 and th <= h+.5 and size >= 9
         and text:text() == value and text:visible() and text:alpha() > 0 and text:parent() == panel
-        and math.abs(text:font_size()-size) < .6 and math.abs(text:w()-w) < .6)
-    return tw,size
+        and math.abs(effective-size) < .6 and math.abs(text:w()-w) < .6)
+    -- Certify subsequent frames against the size that actually fit the ink.
+    return tw,effective
 end
 
 local function strip(p, name, x, y, w, h, color, slant)
@@ -278,6 +283,7 @@ local function gold_band(v, title, body, w, h, e)
     label(p,"body",utf8.to_upper(body),wing+22*e,33*e,inner-32*e,41*e,31*e,white,"center")
     p:set_visible(true)
     assert(attached(v) and p:visible() and p:alpha()>0 and p:w()>0 and p:h()>0)
+    return true
 end
 
 local function announcement_label(v,name,text,value,y,h,size)
@@ -286,8 +292,8 @@ local function announcement_label(v,name,text,value,y,h,size)
         or not near(text:font_size(),size) then return false end
     local color=text:color()
     local title=name=="title"
-    if not near(color.a,1) or not near(color.r,1) or not near(color.g,title and .79 or 1)
-        or not near(color.b,title and .34 or 1) then return false end
+    if not near(color.a,1) or not near(color.r,1) or not near(color.g,title and GOLD_G or 1)
+        or not near(color.b,title and GOLD_B or 1) then return false end
     local w=v.width-2*v.padding
     local _,_,tw,th=text:text_rect()
     return shape(text,v.padding,y,w,h) and finite(tw) and finite(th)
@@ -312,7 +318,7 @@ local function compose(v, title, body)
     local p = parent:panel({name=v.name,x=0,y=h*(hint and .234 or .326)-height/2,
         w=w,h=height,layer=30,visible=false})
     v.panel = p
-    local gold, white = Color(1,1,.79,.34), Color(1,1,1,1)
+    local gold, white = Color(1,1,GOLD_G,GOLD_B), Color(1,1,1,1)
     if hint then
         local tw = label(p,"body",body,w*.05,0,w*.90,height,24*e,white,"center")
         local width = tw+46*e
@@ -323,7 +329,7 @@ local function compose(v, title, body)
         local x = math.max(w*.052,(w-1440*e)/2)
         v.inset=math.min(w*.02,x-24*e)
         v.gradient=p:gradient({name="notice_gradient",x=0,y=0,w=w,h=height,layer=0,orientation="horizontal",
-            gradient_points={0,Color(LEFT_ALPHA,.03,.045,.06),.52,Color(.67,.03,.045,.06),1,Color(RIGHT_ALPHA,.03,.045,.06)}})
+            gradient_points={0,Color(LEFT_ALPHA,BG_R,BG_G,BG_B),.52,Color(.67,BG_R,BG_G,BG_B),1,Color(RIGHT_ALPHA,BG_R,BG_G,BG_B)}})
         strip(p,"notice_band_1",x-19*e,10*e,5*e,50*e,gold,9*e)
         local split = title and title ~= "" and 27*e or 0
         v.padding,v.split,v.scale,v.band_height=x,split,e,height
@@ -342,12 +348,12 @@ local function compose(v, title, body)
     v.body, v.title = assert(p:child("body")), p:child("title")
     v.body_text, v.title_text = body, title
     v.width, v.height = w,h
-    if not hint then assert(announcement_ink(v) and backdrop(v,p:alpha())) end
+    return hint or (announcement_ink(v) and backdrop(v,p:alpha()))
 end
 
 local function build(v, title, body)
-    local ok = pcall(compose, v, title, body)
-    if not ok then release(v); return end
+    local ok, valid = pcall(compose, v, title, body)
+    if not ok or not valid then release(v); return end
     M[v.key] = v
     return v
 end
@@ -381,8 +387,7 @@ local function frame(v, alpha)
             drop_edges(v)
             if v.parent==root then remove(v) end
             v.parent,v.panel,v.alpha=root,nil,alpha
-            compose(v,v.title_text,v.body_text)
-            return true
+            return compose(v,v.title_text,v.body_text)
         end
     end
     if v.parent~=rt._root_panel or not attached(v) then return false end

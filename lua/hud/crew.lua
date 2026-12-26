@@ -497,13 +497,17 @@ local function select_bot_clock(self, actor)
     actor.bot_native_timer = actor.bot_seconds and self:_use_bot_clock(actor)
 end
 
-local function totals(player)
+local function totals(player, actor, entry)
     local weapons = owned_child(player, "weapons_panel")
     local one = owned_child(owned_child(weapons, "secondary_weapon_panel"), "ammo_total")
     local two = owned_child(owned_child(weapons, "primary_weapon_panel"), "ammo_total")
-    if one and two and one ~= two and one:visible() and two:visible() then
-        return one, two, one:text(), two:text()
-    end
+    if not one or not two or one == two or not one:visible() or not two:visible() then return end
+    local a, b = one:text(), two:text()
+    if type(a) ~= "string" or type(b) ~= "string" or not a:match("^%d%d%d%d?$")
+        or not b:match("^%d%d%d%d?$") then return end
+    local actors = kyohud.hud.actors
+    local ok, x, y, left, right = pcall(actors.crew_custody_totals, actors, actor, entry)
+    if ok and tonumber(a) == x and tonumber(b) == y then return one, two, a, b, left, right end
 end
 
 local function revive(player)
@@ -552,12 +556,9 @@ local function read_state(self, card, actor, rt)
     if player and player == entry._player_panel then
         if actor.downs == nil then s.revive, s.downs = revive(player) end
         if s.kind == "mugshot_in_custody" then
-            local one, two, a, b = totals(player)
-            local slots = actor.ammo_slots
-            if slots and slots[1] and slots[2] and type(a) == "string" and type(b) == "string"
-                and a:match("^%d%d%d%d?$") and b:match("^%d%d%d%d?$")
-                and tonumber(a) == slots[1].total_raw and tonumber(b) == slots[2].total_raw then
-                s.one, s.two = one, two
+            local one, two, a, b, left, right = totals(player, actor, entry)
+            if one then
+                s.one, s.two, s.left_warning, s.right_warning = one, two, left, right
                 if a ~= s.a or b ~= s.b then s.a, s.b, s.label = a, b, a .. " / " .. b end
                 s.totals = s.label
             end
@@ -583,10 +584,10 @@ function C:state_targets(card, entry, current, shown)
     if s.one or s.revive then
         local player = owned_child(s.entry_panel, "player")
         if player and player == entry._player_panel then
-            if s.one and current.total1 == tonumber(s.a) and current.total2 == tonumber(s.b)
-                and card:totals_displayed(s) then
-                local first, second, a, b = totals(player)
-                if first == s.one and second == s.two and a == s.a and b == s.b then one, two = first, second end
+            if s.one and card:totals_displayed(s) then
+                local first, second, a, b, left, right = totals(player, current, entry)
+                if first == s.one and second == s.two and a == s.a and b == s.b
+                    and left == s.left_warning and right == s.right_warning then one, two = first, second end
             end
             if s.revive and not current.downs and not shown.downs and card:revive_displayed(s) then
                 local leaf, count = revive(player)
@@ -594,6 +595,7 @@ function C:state_targets(card, entry, current, shown)
             end
         end
     end
+    if s.one and not one then card:yield_totals() end
     return s.icon, clock, one, two, amount
 end
 
@@ -789,6 +791,13 @@ function C:on_bot_signal(manager, slot, unit, stopped)
             end
             return
         end
+    end
+    -- An order may arrive after a unit change but before the next roster poll.
+    -- Never paint the outgoing card or queue the boolean: read the actual
+    -- movement once the caller has committed it, on the next HUD update.
+    if stopped ~= nil then
+        actors._crew_order_manager = manager
+        self._last_present_time = nil
     end
 end
 
@@ -1258,7 +1267,8 @@ function C:update(manager, t, dt)
         return
     end
     local rt = kyohud.hud.runtime
-    if actors and (poll or (mgr ~= nil and actors._crew_human_add_manager == mgr)) and type(actors.refresh_crew) == "function" then
+    if actors and (poll or (mgr ~= nil and (actors._crew_human_add_manager == mgr
+        or actors._crew_order_manager == mgr))) and type(actors.refresh_crew) == "function" then
         actors:refresh_crew(mgr, t, not poll)
         if poll then
             self._last_poll_time = t

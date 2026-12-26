@@ -691,14 +691,16 @@ local function clear_vitals(r)
     r._vital_session, r._vital_criminals = nil, nil
 end
 
-local function clear_slot_metrics(i, keep_vitals)
+local function clear_slot_metrics(i, keep_vitals, keep_custody)
     if _reg[i] then
         if not keep_vitals then clear_vitals(_reg[i]) end
-        _reg[i].condition_icon = nil
-        _reg[i].condition_text = nil
-        _reg[i]._condition_owner = nil
+        if not keep_custody then
+            _reg[i].condition_icon = nil
+            _reg[i].condition_text = nil
+            _reg[i]._condition_owner = nil
+            _reg[i]._condition_leaf = nil
+        end
         _reg[i].local_phase, _reg[i].local_seconds = nil, nil
-        _reg[i]._condition_leaf = nil
         _reg[i]._bot_unit, _reg[i]._bot_session, _reg[i]._bot_criminals = nil, nil, nil
         _reg[i]._condition_inferred = nil
         _reg[i].interaction = nil
@@ -730,7 +732,7 @@ local function bind_vitals(r, panel)
     end
 end
 
-local function _invalidate_crew_slot_metrics(s, incoming)
+local function _invalidate_crew_slot_metrics(s, incoming, lost)
     local pp = player_panel_slot()
     if s == pp then
         local r = _reg[s]
@@ -751,7 +753,16 @@ local function _invalidate_crew_slot_metrics(s, incoming)
     local keep_action = action and join.peer == incoming.identity_key and join.panel == get_panel(_crew_source_mgr, s)
         and join.unit == _unit_tokens[incoming.rec.unit] and r.peer_id == incoming.peer_id
         and safe_get(function() return alive(incoming.rec.unit) end)
-    clear_slot_metrics(s, keep)
+    -- TradeManager may announce custody before the roster loses the unit.
+    -- That status belongs to the same peer and HUD leaf, not to the corpse.
+    local owner = lost and r and r._condition_owner
+    local custody = owner and not incoming.is_ai and r.condition_icon == "mugshot_in_custody"
+        and lost._character == incoming.rec and lost.peer_id == incoming.peer_id
+        and lost._identity_key == incoming.identity_key and r.peer_id == incoming.peer_id
+        and owner == get_panel(_crew_source_mgr, s) and owner._peer_id == r.peer_id and owner._ai == false
+        and r._condition_leaf and r._condition_leaf == owner._condition_icon
+        and safe_get(unit_live, r._condition_leaf) and safe_invoke(r._condition_leaf, "visible") == true
+    clear_slot_metrics(s, keep, custody)
     if keep_action then r.interaction = action end
     if _reg[s] then
         _reg[s].generation = (_reg[s].generation or 0) + 1
@@ -1471,6 +1482,7 @@ local function _refresh_crew_roster(manager)
                     end
                     table.insert(candidates, {
                         rec = rec,
+                        character_index = i,
                         slot = slot,
                         identity_key = identity_key,
                         is_ai = is_ai,
@@ -1495,15 +1507,16 @@ local function _refresh_crew_roster(manager)
                 if not cur or cur.identity_key ~= prev._identity_key then
                     _invalidate_crew_slot_metrics(s, cur)
                 else
-                    local live_token = nil
+                    local live_token, lost = nil, not cur.rec.unit
                     if cur.rec and cur.rec.unit then
                         local unit_alive = safe_get(unit_live, cur.rec.unit)
+                        lost = unit_alive == false
                         if unit_alive then
                             live_token = resolve_unit_token(cur.rec.unit)
                         end
                     end
                     if live_token ~= prev.unit_id then
-                        _invalidate_crew_slot_metrics(s, cur)
+                        _invalidate_crew_slot_metrics(s, cur, lost and prev)
                     end
                 end
             end
@@ -1578,6 +1591,7 @@ local function _refresh_crew_roster(manager)
                 _identity_key = c.identity_key,
                 _unit = c.rec.unit,
                 _character = c.rec,
+                _character_index = c.character_index,
             }
 
             if not c.is_ai then
@@ -1890,11 +1904,11 @@ function ACT:refresh_crew(manager, t, arrival_only)
     if not finite(t) then return end
     local depth = _mgr_txn_depth[manager] or 0
     if depth > 0 then return end
-    local pending = self._crew_human_add_manager == manager
+    local pending = self._crew_human_add_manager == manager or self._crew_order_manager == manager
     if arrival_only and not pending then return end
     if not pending and _crew_poll_deadline and t < _crew_poll_deadline then return end
     if pending or manager ~= self._crew_source_mgr then
-        self._crew_human_add_manager = nil
+        self._crew_human_add_manager, self._crew_order_manager = nil, nil
     end
     _refresh_crew_roster(manager)
     self._crew_arrivals = nil
@@ -1925,15 +1939,42 @@ function ACT:on_heist_start(manager)
     ACT._local_unit = nil
     ACT._local_unit_id = nil
     _reset_crew_roster()
-    self._crew_human_add_manager = nil
+    self._crew_human_add_manager, self._crew_order_manager = nil, nil
     self._crew_arrivals = nil
     _crew_poll_deadline = nil
     ACT._crew_poll_deadline = nil
 end
 
-function ACT:get_actor(slot)
+local function copy_info_meter(im)
+    local copy = {known = im.known == true}
+    if im.current ~= nil then copy.current = im.current end
+    if im.total ~= nil then copy.total = im.total end
+    if im.max ~= nil then copy.max = im.max end
+    return copy
+end
+
+local function copy_custom_radial(cr)
+    local copy = {known = cr.known == true}
+    if cr.current ~= nil then copy.current = cr.current end
+    if cr.total ~= nil then copy.total = cr.total end
+    if cr.ratio ~= nil then copy.ratio = cr.ratio end
+    return copy
+end
+
+function ACT:get_actor(slot, channel)
     local r = _reg[slot]
     if not r then return nil end
+    -- Perk handoffs need one fresh, detached channel even on throttled frames.
+    -- Keep its usual nesting so a full snapshot is also a valid response.
+    if channel == "custom_radial" then
+        local cr = r.health_effects and r.health_effects.custom_radial
+        if not cr then return nil end
+        return {health_effects = {custom_radial = copy_custom_radial(cr)}}
+    elseif channel == "info_meter" then
+        local im = r.health_effects and r.health_effects.info_meter
+        if not im then return nil end
+        return {health_effects = {info_meter = copy_info_meter(im)}}
+    end
     if not r.health and not r.armor and r.revives == nil and r.downs == nil
         and r.condition_icon == nil and r.condition_text == nil and r.local_phase == nil
         and r.health_effects == nil then
@@ -1987,12 +2028,7 @@ function ACT:get_actor(slot)
             copy.absorption = ab_copy
         end
         if effects.info_meter then
-            local im = effects.info_meter
-            local im_copy = {known = im.known == true}
-            if im.current ~= nil then im_copy.current = im.current end
-            if im.total ~= nil then im_copy.total = im.total end
-            if im.max ~= nil then im_copy.max = im.max end
-            copy.info_meter = im_copy
+            copy.info_meter = copy_info_meter(effects.info_meter)
         end
         if effects.copr then
             local cp = effects.copr
@@ -2004,12 +2040,7 @@ function ACT:get_actor(slot)
             copy.copr = cp_copy
         end
         if effects.custom_radial then
-            local cr = effects.custom_radial
-            local cr_copy = {known = cr.known == true}
-            if cr.current ~= nil then cr_copy.current = cr.current end
-            if cr.total ~= nil then cr_copy.total = cr.total end
-            if cr.ratio ~= nil then cr_copy.ratio = cr.ratio end
-            copy.custom_radial = cr_copy
+            copy.custom_radial = copy_custom_radial(effects.custom_radial)
         end
         if effects.ability_radial then
             local ar = effects.ability_radial
@@ -2141,7 +2172,7 @@ local function crew_publication_current(channel, src, selection)
     end
     local record = type(registry) == "table" and registry[src.peer_id]
     if selection then record = type(record) == "table" and record[selection] end
-    return record ~= nil and record == published.record
+    return record ~= nil and record == published.record, record
 end
 
 function ACT:write_crew_native_coverage(out, presented)
@@ -2175,17 +2206,8 @@ function ACT:write_crew_native_coverage(out, presented)
             local w, slots = src.weapon, src.ammo_slots
             local selected = w and w.selection_index
             row.ammo1, row.ammo2 = false, false
-            -- Custody never certifies either normal weapon group. Only the two
-            -- individually matched totals may have an alternate presentation.
-            row.total1, row.total2 = nil, nil
-            if not presented and not src.ai and row.condition == "mugshot_in_custody" and slots then
-                if crew_ammo_known(slots[1]) and crew_publication_current("ammo", live, 1) then
-                    row.total1 = slots[1].total_raw
-                end
-                if crew_ammo_known(slots[2]) and crew_publication_current("ammo", live, 2) then
-                    row.total2 = slots[2].total_raw
-                end
-            end
+            -- Custody never certifies a normal weapon group. Its two totals
+            -- are matched separately against the live peer in crew.lua.
             if not src.ai and (not metrics or metrics.condition_icon ~= "mugshot_in_custody")
                 and (selected == 1 or selected == 2) then
                 local a1, a2 = slots and slots[1], slots and slots[2]
@@ -2676,6 +2698,44 @@ local function _pm_check_turret(peer_id)
         return false, false
     end
     return false, true
+end
+
+-- PlayerManager relays both totals to the HUD even without a weapon unit.
+-- Only use already qualified records, never seed normal ammo or claim an
+-- unobserved tuple on the strength of the text left on a reused panel.
+local function custody_total(src, panel, selection)
+    local current, data = crew_publication_current("ammo", src, selection)
+    if not current or type(data) ~= "table" then return end
+    local capacity, clip, total = data[1], data[2], data[3]
+    if not finite(capacity) or capacity < 0 or not finite(clip) or clip < 0
+        or not finite(total) or total < clip then return end
+    if panel._alt_ammo then
+        local visible = alt_clip_visible(panel, selection)
+        if type(visible) ~= "boolean" then return end
+        if visible then total = total - clip end
+    end
+    return total, ammo_band(total, capacity, 2)
+end
+
+-- Recheck on short frames too: the registry, turret and native clip
+-- visibility can change independently of the card's presentation cadence.
+function ACT:crew_custody_totals(actor, panel)
+    local src = _crew_entries[actor.position]
+    if not src or src.ai or src.occupant_token ~= actor.occupant_token or src.slot ~= actor.slot
+        or src.peer_id ~= actor.peer_id or not crew_owner_current(src)
+        or get_panel(_crew_source_mgr, src.slot) ~= panel then return end
+    -- characters() returns the live array; use the index observed by the
+    -- existing roster poll rather than scanning the roster on every frame.
+    local list = safe_invoke(_crew_source_criminals, "characters")
+    local rec = src._character
+    if not rec or type(list) ~= "table" or list[src._character_index] ~= rec
+        or not rec.taken or rec.peer_id ~= src.peer_id or not rec.data or rec.data.ai ~= false
+        or rec.data.panel_id ~= src.slot or (rec.unit and rec.unit ~= src._unit) then return end
+    local turret, unknown = _pm_check_turret(src.peer_id)
+    if turret or unknown then return end
+    local a, left = custody_total(src, panel, 1)
+    local b, right = custody_total(src, panel, 2)
+    if a and b then return a, b, left, right end
 end
 
 local function _pm_resolve_peer_obj(peer_id)

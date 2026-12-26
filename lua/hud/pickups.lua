@@ -139,8 +139,23 @@ function M:release_crew(c, rebuilding)
     for _, r in pairs(c._pickup_rows) do release_row(c, r, rebuilding) end
 end
 
--- Both stock bitmaps are called "bitmap". Identify the permanent art once,
--- at construction of our own four-child view, never via a native tree scan.
+-- Both stock bitmaps are called "bitmap". Some views keyed by name can
+-- expose only the flash. Check the original four children by index in that
+-- case, once at construction, on our own box only (never the native slot).
+function M:_indexed_icon(box)
+    if type(box.num_children) ~= "function" or box:num_children() ~= 4 then return end
+    local found
+    for i = 0, 3 do
+        local child = box:child(i)
+        if not alive(child) or child:parent() ~= box then return end
+        if child:name() == "bitmap" and child:layer() == 0 then
+            if found then return end
+            found = child
+        end
+    end
+    return found
+end
+
 local function solid_icon(box)
     local found
     for _, child in pairs(box:children()) do
@@ -149,7 +164,7 @@ local function solid_icon(box)
             found = child
         end
     end
-    return found
+    return found or M:_indexed_icon(box)
 end
 
 local function surface(o, parent, x, y, w, h, visible)
@@ -279,7 +294,7 @@ function M:crew_height(c, entry, lc)
     return r.reserve
 end
 
-local function place_peer(c, r)
+function M:_place_peer(c, r)
     local cover = c._native_coverage and c._native_coverage[r.position]
     if not cover or not cover.valid or cover.ai or cover.slot ~= r.index or cover.peer_id ~= r.peer_id
         or cover.occupant_token ~= r.token or not same_carrier(r) then return false end
@@ -291,7 +306,14 @@ local function place_peer(c, r)
         -- Card verification covers its own children, not this sibling row.
         return attached(r) and r._panel:visible() and r._panel:alpha() > 0
     end
-    if not native_attached(r) or not r.native:visible() or not stock_slot(r.slot, true) then return false end
+    if not native_attached(r) or not stock_slot(r.slot, true) then return false end
+    if not r.native:visible() then
+        -- add_panel leaves a waiting teammate hidden. A replay now would
+        -- permanently anchor the first pickup to that slot after reveal.
+        -- Only defer an unpainted record; requalify its carrier next pass.
+        local wait = r.slot._wait_panel
+        return not r._panel and alive(wait) and wait:visible() == true
+    end
     if not paint(r, c._root, x, y, r.cols, r.height) then return false end
     r.lc, r.x, r.top, r.dirty, r.checked = c._layout_cache, x, y, nil, c._last_poll_time
     return true
@@ -299,7 +321,7 @@ end
 
 function M:sync_crew(c)
     for _, r in pairs(c._pickup_rows) do
-        local ok, shown = pcall(place_peer, c, r)
+        local ok, shown = pcall(self._place_peer, self, c, r)
         if not ok or not shown then release_row(c, r) end
     end
 end

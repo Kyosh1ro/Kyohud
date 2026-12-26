@@ -282,6 +282,51 @@ class RealWindow(unittest.TestCase):
                 measured, _ = capture(which, True)
                 self.assertEqual(normal, measured)
 
+    def test_vitals_counts_full_and_channel_reads_without_changing_handoffs(self):
+        import test_hud_perk_native_writes as perks
+
+        def start():
+            # This fixture also reloads actors after installing both HUD relays.
+            # Resolve its module-level constants under mounted()'s named loader.
+            with patch.object(perks, 'ACTORS', (ROOT / 'lua/hud/actors.lua').read_text('utf-8-sig')), \
+                    patch.object(perks, 'SEAM', (ROOT / 'lua/hud/perk_native_writes.lua').read_text('utf-8-sig')):
+                return perks.fixture(native_info_source=True)
+
+        states = []
+        for active in (False, True):
+            with patch.dict(SCENES, vitals=(start, *SCENES['vitals'][1:])):
+                vm = mounted('vitals', active)
+            states.append(vm.execute('''
+                local a, g = kyohud.hud.actors, _P._gauge
+                local get = a.get_actor
+                debug_hud:set_player_health({current=70,total=100})
+                debug_hud:set_player_health({current=60,total=100})
+                pulse(1.21,.01); assert(not _P._update_ran_now)
+                _KY_INFO_CURRENT, _KY_INFO_TOTAL = .4, .7
+                _mgr:set_info_meter(_PP,{current=.4,total=.7,max=1})
+                _mgr:set_teammate_custom_radial(_PP,{current=.4,total=1})
+                assert(_P:verify() and g._dodge_indicator:visible() and g._info_meter_fill:visible())
+                assert(_chain.custom:alpha()==0 and _chain.rim:alpha()==0)
+                local w = g._dodge_indicator:w(); assert(w>0)
+                pulse(1.28,.07); assert(_P._update_ran_now)
+                _mgr:set_teammate_custom_radial(_PP,{current=0,total=1})
+                pulse(1.283,.003); assert(not _P._update_ran_now and _P:verify())
+                assert(not g._dodge_indicator:visible() and not _chain.custom:visible())
+                assert(g._info_meter_fill:visible() and _chain.rim:alpha()==0)
+                local meter = g._info_meter_fill:w(); assert(meter>0)
+                pulse(22,.01); assert(a.get_actor==get and debug_rt.update==saved_update)
+                local n=#lines; pulse(23,.01); assert(#lines==n)
+                return w, meter, g.health_text:text()
+            '''))
+            output = perf(vm)
+            if active:
+                for name, count in [('player_short', 2), ('actor_snapshot', 2), ('actor_dodge', 5), ('actor_meter', 1)]:
+                    self.assertIn(f'phase={name} n={count} ', output)
+                self.assertLessEqual(len(output.splitlines()), 50)
+            else:
+                self.assertFalse(output)
+        self.assertEqual(states[0], states[1])
+
     def test_peer_absorption_ends_between_frames_with_and_without_vitals_capture(self):
         for active in (False, True):
             with self.subTest(active=active):

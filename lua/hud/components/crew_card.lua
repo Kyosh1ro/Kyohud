@@ -1254,6 +1254,16 @@ function Card:yield_timer(clock, conflict)
     if not ok or not cleared then pcall(set_visible, self._status_text, false) end
 end
 
+-- The pair is one presentation. If either native amount is no longer
+-- represented, retire both owned spans before the native leaves return.
+function Card:yield_totals()
+    local s = self._transient
+    if not s or not s.totals then return end
+    set_visible(self._inactive_ammo_text, false)
+    self._exp.inactive_ammo_text_visible = false
+    s.one, s.two, s.totals = nil, nil, nil
+end
+
 -- Yield just the replaced state channels if their native counterpart cannot
 -- be qualified. Keep the card, world marker and unrelated allies untouched.
 function Card:yield_state()
@@ -1265,6 +1275,7 @@ function Card:yield_state()
         if icon:visible() ~= false then return false end
     end
     exp.condition_icon_visible = false
+    if s and s.totals then self:yield_totals() end
     if s and s.clock_targets then self:yield_timer(s.clock_targets[1], false) end
     return true
 end
@@ -1286,8 +1297,11 @@ function Card:state_displayed(parent, s)
 end
 
 function Card:totals_displayed(s)
-    local exp = self._exp
-    return exp.inactive_ammo_text.text == s.totals and exp.inactive_ammo_text_visible
+    local exp, spans = self._exp, self._ammo_spans
+    return spans and spans.item == self._inactive_ammo_text and spans.text == s.totals
+        and spans.left == (AMMO_WARNING[s.left_warning] or DIM)
+        and spans.right == (AMMO_WARNING[s.right_warning] or DIM)
+        and exp.inactive_ammo_text.text == s.totals and exp.inactive_ammo_text_visible
         and displayed_text(self.root, self._inactive_ammo_text, exp.inactive_ammo_text_geo, exp.inactive_ammo_text)
 end
 
@@ -1527,7 +1541,7 @@ end
 
 -- The other weapon is one compact Text. Diesel exposes only a range setter;
 -- refresh both spans on any rebind, text repair, capacity or preference change.
-local function paint_other(self, item, text, split, left, right, changed)
+local function paint_other(self, item, text, split, left, right, changed, separator)
     local last = self._ammo_spans
     local color = item:color()
     if not color or not color_near(color.r, DIM.r) or not color_near(color.g, DIM.g) or not color_near(color.b, DIM.b) then
@@ -1538,7 +1552,7 @@ local function paint_other(self, item, text, split, left, right, changed)
         and last.left == left and last.right == right then return end
     if split and (left ~= DIM or right ~= DIM or (last and last.text == text)) then
         item:set_range_color(0, split, left)
-        item:set_range_color(split + 1, #text, right)
+        item:set_range_color(split + (separator or 1), #text, right)
     end
     last = last or {}
     last.item, last.text, last.left, last.right = item, text, left, right
@@ -1770,6 +1784,10 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
         clip_color, total_color, active_ok = ammo_inks(actor, ammo, wp_sel, WHITE)
         other_clip, other_total, other_ok = ammo_inks(actor, ia_data, other, DIM)
         exp.ammo_unknown = active_ok == false or other_ok == false
+    elseif custody_totals then
+        split = #state.a
+        other_clip = AMMO_WARNING[state.left_warning] or DIM
+        other_total = AMMO_WARNING[state.right_warning] or DIM
     end
 
     local ammo_y = body_offset + 55*e
@@ -1874,7 +1892,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     exp.inactive_ammo_text_visible = ammo_visible or custody_totals ~= nil
     local changed = self._inactive_ammo_text:text() ~= ia_str
     exp.inactive_ammo_text = self:_fit(self._inactive_ammo_text, "iaw", ia_str, common_sz, false, nil, ia_avail, ammo_h)
-    paint_other(self, self._inactive_ammo_text, ia_str, split, other_clip, other_total, changed)
+    paint_other(self, self._inactive_ammo_text, ia_str, split, other_clip, other_total, changed, custody_totals and 3)
     exp.inactive_ammo_text_color = dim_rgb
     local ia_ink_w = exp.inactive_ammo_text.ink_w or ia_avail
     shape(self._inactive_ammo_text, ia_x, ammo_y, ia_ink_w + 0.5 * e, ammo_h)
@@ -2163,7 +2181,14 @@ function Card:sync_vital(actor, r, key, t)
         if self._health_text:visible() then return false end
         exp.health_text_visible = false
     end
-    if not matches_shape(fill, rect) or fill:alpha() ~= 1 or not fill:visible() then return false end
+    if not matches_shape(fill, rect) or fill:alpha() ~= 1 then return false end
+    -- The action owns this rail until completion. Retain the latest HP width
+    -- underneath it, but only while the replacement still verifies.
+    if hp and exp.interaction_text_visible then
+        if fill:visible() or not self:verify() then return false end
+    elseif not fill:visible() then
+        return false
+    end
     actor[key] = bar
     if not hp then exp.armor_known = true end
     exp.impact_source = true

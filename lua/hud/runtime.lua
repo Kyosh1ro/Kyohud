@@ -1832,6 +1832,9 @@ function RT:_apply_native_priority(t)
     local player_root = player and player._root
     local weapons_root = weapons and weapons._root
     local equipment_root = equipment and equipment._root
+    if player_root and player._status_kind == "mugshot_downed" and player.sync_down_dock then
+        player:sync_down_dock()
+    end
     local any_crew = crew_root and panel_alive(crew_root)
     local any_local = (player_root and panel_alive(player_root))
         or (weapons_root and panel_alive(weapons_root))

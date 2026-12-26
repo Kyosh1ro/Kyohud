@@ -745,6 +745,13 @@ local function a_plate_kind(pg)
     if pg.slant_r then return "right" end
 end
 
+-- Diesel can multiply the tint by the primitive opacity. Keep the requested
+-- alpha in the style descriptor, but apply it only on the primitive.
+local function opaque_tint(color)
+    if color.a == 1 then return color end
+    return Color(1, color.r, color.g, color.b)
+end
+
 local function a_new_plate(root, name, layer, pg, color)
     if not root or not pg then return nil end
     local status, child = a_safe_call(root, "child", name)
@@ -753,7 +760,7 @@ local function a_new_plate(root, name, layer, pg, color)
     if kind and rt and rt.mark_bitmap then
         local p, mark = rt:mark_bitmap(root, {
             name=name, layer=layer, x=pg.bx, y=pg.by, w=pg.bw, h=pg.bh,
-            color=color, alpha=color.a, visible=false,
+            color=opaque_tint(color), alpha=color.a, visible=false,
         }, kind, pg.skew * 2)
         if p or mark == false then return p, mark end
     end
@@ -761,7 +768,7 @@ local function a_new_plate(root, name, layer, pg, color)
     -- overlap two opaque rectangles at the title/status separator.
     local made, rect = a_safe_call(root, "rect", {
         name=name, layer=layer, x=pg.x, y=pg.y, w=pg.w, h=pg.h,
-        color=color, alpha=color.a, visible=false,
+        color=opaque_tint(color), alpha=color.a, visible=false,
     })
     if made == a_call_ok and rect then return rect, false end
 end
@@ -1745,7 +1752,7 @@ function A:_sync_bg_rect()
         local r, g, b, alpha = a_read_color(self._status_bg)
         if r and (math.abs(r - CELL_R) > 0.01 or math.abs(g - CELL_G) > 0.01
             or math.abs(b - CELL_B) > 0.01 or math.abs(alpha - CELL_A) > 0.02) then
-            a_safe_call(self._status_bg, "set_color", COLOR_CELL_BG)
+            a_safe_call(self._status_bg, "set_color", opaque_tint(COLOR_CELL_BG))
             a_safe_call(self._status_bg, "set_alpha", CELL_A)
         end
         local ok_v, vis = pcall(function() return self._status_bg:visible() end)
@@ -2067,19 +2074,22 @@ function A:_sync_text_colors()
     local key = endless and "endless" or "normal"
     local palette = self:_banner_palette()
     local exp_tr, exp_tg, exp_tb = palette.r, palette.g, palette.b
-    local ticker_color = a_color(exp_tr, exp_tg, exp_tb)
+    local ticker_color = palette.bg
     local exp_ta = 1
     local in_transition = self._transition_active == true
     local pr, pg, pb, pa = a_read_color(self._ticker_a)
     if in_transition then
         if pr and (math.abs(pr - exp_tr) > 0.01 or math.abs(pg - exp_tg) > 0.01
             or math.abs(pb - exp_tb) > 0.01) then
-            a_safe_call(self._ticker_a, "set_color", Color(pa, exp_tr, exp_tg, exp_tb))
+            -- A zero-alpha tint survives set_alpha(1) at the end of the fade.
+            a_safe_call(self._ticker_a, "set_color", ticker_color)
+            a_safe_call(self._ticker_a, "set_alpha", pa)
         end
         pr, pg, pb, pa = a_read_color(self._ticker_b)
         if pr and (math.abs(pr - exp_tr) > 0.01 or math.abs(pg - exp_tg) > 0.01
             or math.abs(pb - exp_tb) > 0.01) then
-            a_safe_call(self._ticker_b, "set_color", Color(pa, exp_tr, exp_tg, exp_tb))
+            a_safe_call(self._ticker_b, "set_color", ticker_color)
+            a_safe_call(self._ticker_b, "set_alpha", pa)
         end
     else
         if pr and (math.abs(pr - exp_tr) > 0.01 or math.abs(pg - exp_tg) > 0.01
@@ -2145,7 +2155,7 @@ local function restore_style(p, color, layer)
     if not a_panel_alive(p) then return end
     local ok, same = pcall(same_style, p, color, layer)
     if not ok or not same then
-        a_safe_call(p,"set_color",color)
+        a_safe_call(p,"set_color",opaque_tint(color))
         a_safe_call(p,"set_alpha",color.a)
         a_safe_call(p,"set_layer",layer)
         a_safe_call(p,"set_visible",true)
@@ -3317,9 +3327,15 @@ local function resolve_targets(self, held)
     -- In quiet play the ticker can be absent. Never acquire its frame or
     -- the assault icon: only the seven already-qualified hostage leaves.
     if not self._state.presenting then
-        if self._wave or self._vip or corner._assault or ap:visible() ~= false
+        if self._wave or self._vip or corner._assault
             or hostages_panel:visible() ~= true or hostages_panel:alpha() <= 0
             or hb:visible() ~= true or hb:alpha() <= 0 then return end
+        -- _close_assault_box leaves its outer panel visible. Wait through the
+        -- icon blink and the pending hostage offset; never hide that panel.
+        local open = ap:visible()
+        if open ~= false and (open ~= true or corner._assault ~= false
+            or corner._remove_hostage_offset or corner._start_assault_after_hostage_offset
+            or bg:visible() ~= false or bg:w() ~= 0 or icon:alpha() ~= 0) then return end
         if held and held.idle and held.corner == corner and held.hud_panel == hp
             and held.hostage_icon == hi and held.hostage_bg == hb and held.num == num
             and held.hostage_bg_leaves == hostage_bg_leaves then return held end

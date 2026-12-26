@@ -736,7 +736,7 @@ local function fresh_dodge_source()
     local A = H.actors
     local slot = HUDManager and HUDManager.PLAYER_PANEL
     if type(A) ~= "table" or type(A.get_actor) ~= "function" or slot == nil then return nil end
-    local ok, actor = pcall(A.get_actor, A, slot)
+    local ok, actor = pcall(A.get_actor, A, slot, "custom_radial")
     if not ok or type(actor) ~= "table" then return nil end
     local effects = actor.health_effects
     local cr = type(effects) == "table" and effects.custom_radial or nil
@@ -761,7 +761,7 @@ end
 local function fresh_maniac_source(slot)
     local A = H.actors
     if type(A) ~= "table" or type(A.get_actor) ~= "function" or slot == nil then return nil end
-    local ok, actor = pcall(A.get_actor, A, slot)
+    local ok, actor = pcall(A.get_actor, A, slot, "info_meter")
     if not ok or type(actor) ~= "table" then return nil end
     local effects = actor.health_effects
     local im = type(effects) == "table" and effects.info_meter or nil
