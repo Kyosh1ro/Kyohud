@@ -13,6 +13,16 @@ local function cell(p, key, x, y, w, h, size, color, align, wrap)
     return {p = text, size = size}
 end
 
+local function member(parent, key, p)
+    return alive(parent) and alive(p) and parent:child(key) == p and p:parent() == parent
+end
+
+local function wave_cell(parent, key, ...)
+    local c = cell(parent, key, ...)
+    c.parent, c.key = parent, key
+    return c
+end
+
 local function measured_fit(p)
     local _, _, w, h = p:text_rect()
     return w > 0 and h > 0 and w <= p:w()+0.5 and h <= p:h()+0.5, w, h
@@ -53,15 +63,20 @@ function V:put(c, value, allow_excerpt)
     if c.value == value then return end
     local p, size = c.p, c.size
     local str = value ~= nil and tostring(value) or DASH
+    if c.parent and not member(c.parent, c.key, p) then self.fits = false; return end
     p:set_text(str)
     c.value = value
+    if c.parent and not member(c.parent, c.key, p) then self.fits = false; return end
     if p:text() ~= str then self.fits = false; return end
     if str == "" then return end
     local minimum = math.min(size, 13)
     while true do
         -- Cells start at nominal size. Repair drift and shrink as needed,
         -- but don't invalidate the text layout just to reapply that size.
-        if size ~= c.size or p:font_size() ~= size then p:set_font_size(size) end
+        if size ~= c.size or p:font_size() ~= size then
+            if c.parent and not member(c.parent, c.key, p) then self.fits = false; return end
+            p:set_font_size(size)
+        end
         local fits, w, h = measured_fit(p)
         if fits then return w end
         if size == minimum then
@@ -198,6 +213,116 @@ local function fit_footer(view)
     return false
 end
 
+-- Match the assault corner's two finite-wave modes even when that custom
+-- block is disabled. Clients can receive the HUD relay before Skirmish sync;
+-- drop-ins can have GroupAI state before either has a positive number.
+local function wave_number(v)
+    local corner = v.hud._hud_assault_corner
+    local total = managers.job:current_level_wave_count()
+    if not corner or corner._max_waves ~= total or not (total >= 1 and total % 1 == 0) then return end
+    local n
+    if not Network:is_server() then
+        n = corner._wave_number
+        if n == 0 and v.holdout then n = managers.skirmish:current_wave_number() end
+        if n == nil then return end
+    end
+    if not n or n == 0 then n = managers.groupai:state():get_assault_number() end
+    if type(n) ~= "number" or n < 0 or n > total or n % 1 ~= 0 then return end
+    return n, total
+end
+
+local function valid_label(s)
+    return type(s) == "string" and s:find("%S") ~= nil and not s:find("ERROR:", 1, true)
+end
+
+local function wave_ink(c, parent)
+    local p = c.p
+    return c.parent == parent and member(parent, c.key, p)
+        and p:visible() and p:alpha() > 0 and p:text() == c.value
+end
+
+local function wave_header(self)
+    local header = self.header_panel
+    return member(self.canvas, "header", header) and header:visible() and header:alpha() > 0
+        and member(header, "loot", self.loot_panel) and self.loot_panel:visible() and self.loot_panel:alpha() > 0
+end
+
+-- Visible stock Skirmish uses current ransom, not a potential payout.
+-- The same read serves the synchronous loot relay and the slow refresh.
+function V:ransom()
+    if not wave_header(self) then return false end
+    local amount = managers.skirmish:current_ransom_amount()
+    if type(amount) ~= "number" or not (amount >= 0 and amount < math.huge) then return false end
+    if self.ransom_amount ~= amount then
+        local value = cash(amount)
+        if not valid_label(value) then return false end
+        self:put(self.payout, value)
+        self.ransom_amount = amount
+    end
+    return self.fits and wave_ink(self.payout, self.header_panel) and wave_ink(self.instant, self.header_panel)
+end
+
+-- Keep objective rows above the team board. Retain the cells on the press,
+-- not the source: the game mutates and retires entries without a TAB event.
+function V:wave_objectives()
+    local rows, count = self.objectives, 0
+    for _, data in pairs(managers.objectives:get_active_objectives()) do
+        count = count + 1
+        local y = self.board_top - count * 64
+        if y < 4 or not valid_label(data.text) then return false end
+        local row = rows[count]
+        if not row then
+            local w, key = self.board_width, "objective_" .. count
+            if self.canvas:child(key) then return false end
+            local p = self.canvas:panel({name=key, x=self.board_x, y=y, w=w, h=60})
+            if not member(self.canvas, key, p) then return false end
+            p:rect({x=0, y=0, w=w, h=60, color=Color(.88,.04,.065,.08), layer=0})
+            row = {panel=p, key=key, title=wave_cell(p,"title",12,1,w-24,21,18,self.accent),
+                detail=wave_cell(p,"detail",12,22,w-24,37,16,self.ink,nil,true)}
+            rows[count] = row
+        end
+        if not member(self.canvas, row.key, row.panel) or not alive(row.title.p) or not alive(row.detail.p) then return false end
+        self:put(row.title, data.text)
+        self:put(row.detail, data.description or "")
+        if not self.fits or not member(self.canvas, row.key, row.panel) then return false end
+        if not row.panel:visible() then row.panel:show() end
+        if row.panel:parent() ~= self.canvas or not row.panel:visible() or not (row.panel:alpha() > 0)
+            or not wave_ink(row.title, row.panel) or not wave_ink(row.detail, row.panel) then return false end
+    end
+    for i = count + 1, #rows do
+        local p = rows[i].panel
+        if not member(self.canvas, rows[i].key, p) then return false end
+        if p:visible() then p:hide(); if p:visible() then return false end end
+    end
+    return true
+end
+
+function V:waves(level, changed)
+    local skirmish = managers.skirmish
+    if self.holdout then
+        if level.group_ai_state ~= "skirmish" then return false end
+        local key = skirmish:is_weekly_skirmish() and "hud_weekly_skirmish" or "hud_skirmish"
+        if changed or self.mode_key ~= key then
+            local mode, ransom = upper(key), upper("hud_skirmish_ransom")
+            if not valid_label(mode) or not valid_label(ransom) then return false end
+            self:put(self.mode, mode)
+            self:put(self.instant, ransom)
+            self.mode_key, self.ransom_amount = key, nil
+        end
+        if not alive(self.loot_panel) or not self.loot_panel:visible() or not (self.loot_panel:alpha() > 0)
+            or not wave_ink(self.mode, self.loot_panel) or not self:ransom() then return false end
+    elseif level.group_ai_state ~= "safehouse" or managers.job:current_level_id() ~= "chill_combat" then
+        return false
+    end
+    local n, total = wave_number(self)
+    if not n then return false end
+    if changed or n ~= self.number or total ~= self.total then
+        self.wave = upper("ky_tab_wave") .. " " .. n .. "/" .. total
+        self.number, self.total = n, total
+    end
+    return self:wave_objectives()
+end
+
 function V:header()
     local job = managers.job
     local level = job:current_level_data()
@@ -208,28 +333,36 @@ function V:header()
     local difficulty_id, one_down = tweak_data.difficulty_name_ids[id], Global.game_settings.one_down
     local stage, days = job:current_stage(), #job:current_job_chain_data()
     local changed = self.localization ~= managers.localization
+    local old_wave = self.wave
+    if self.objectives and (not wave_header(self) or not self:waves(level, changed)) then return false end
     if changed or self.level_name ~= level.name_id then
         local title = self.title
+        if title.parent and not member(title.parent, title.key, title.p) then return false end
         title.p:set_w(self.title_width)
         title.value = nil
         local width = self:put(title, loc(level.name_id))
         if width then
+            if title.parent and not member(title.parent, title.key, title.p) then return false end
             title.p:set_w(math.min(self.title_width, math.ceil(width) + 1))
             self.ghost:set_x(title.p:right() + 5)
         end
         self.level_name = level.name_id
     end
-    if changed or self.stage ~= stage or self.days ~= days or self.difficulty_id ~= difficulty_id or self.one_down ~= one_down then
+    if self.objectives and not wave_ink(self.title, self.header_panel) then return false end
+    if changed or old_wave ~= self.wave or self.stage ~= stage or self.days ~= days or self.difficulty_id ~= difficulty_id or self.one_down ~= one_down then
         local difficulty = upper(difficulty_id)
         if one_down then difficulty = difficulty .. " · " .. loc("menu_one_down") end
-        local day = loc("hud_days_title", {DAY = stage, DAYS = days})
+        local day = self.wave or loc("hud_days_title", {DAY = stage, DAYS = days})
         local prefix = day .. "   /   "
-        self:put(self.meta, prefix .. difficulty)
-        if self.meta.p.set_range_color and tweak_data.screen_colors.risk then
+        self:put(self.meta, self.holdout and day or prefix .. difficulty)
+        if not self.fits then return false end
+        if not self.holdout and self.meta.p.set_range_color and tweak_data.screen_colors.risk then
+            if self.objectives and not member(self.header_panel, self.meta.key, self.meta.p) then return false end
             self.meta.p:set_range_color(utf8.len(prefix), utf8.len(self.meta.value), tweak_data.screen_colors.risk)
         end
         self.stage, self.days, self.difficulty_id, self.one_down = stage, days, difficulty_id, one_down
     end
+    if self.objectives and not wave_ink(self.meta, self.header_panel) then return false end
     self.localization = managers.localization
     local state = managers.groupai:state()
     local shadow = state:whisper_mode()
@@ -266,6 +399,7 @@ function V:header()
 end
 
 function V:refresh_loot(defer)
+    if self.holdout then return defer or self:ransom() end -- first read in header()
     local loot = managers.loot
     local req, bonus = loot:get_mandatory_bags_data(), loot:get_secured_bonus_bags_amount()
     local bags = req and req.amount and req.amount > 0 and (loot:get_secured_mandatory_bags_amount() .. "/" .. req.amount
@@ -513,7 +647,7 @@ function V:update(t, dt)
     self.elapsed = 0
     if managers.mutators:are_mutators_active() then return false, true end
     if managers.crime_spree:is_active() then return false, true end
-    if managers.skirmish:is_skirmish() then return false, true end
+    if self.holdout ~= (managers.skirmish:is_skirmish() == true) then return false, true end
     if not paid and self.xp_elapsed >= 1 then
         if self.recheck_payout then
             self:read_payout()
@@ -736,9 +870,16 @@ function V.create(root, hud, data, build)
     local b = build(root, #tracked, preferred)
     if not b then return end
     local w = b.header:w()
+    local job = managers.job
+    self.holdout = managers.skirmish:is_skirmish() == true
+    if self.holdout or job:current_level_id() == "chill_combat" then
+        self.objectives, self.header_panel, self.loot_panel = {}, b.header, b.loot
+        self.canvas, self.board_x, self.board_top, self.board_width = root, b.header:x(), b.header:y(), w
+    end
     local mid, pay = math.floor(w*.27), b.loot:right()+6
-    self.title = cell(b.header,"heist",12,2,mid-18,28,25,self.ink,nil,true)
-    self.meta = cell(b.header,"day_risk",12,30,mid-18,19,16,self.accent)
+    local header_cell = self.objectives and wave_cell or cell
+    self.title = header_cell(b.header,"heist",12,2,mid-18,28,25,self.ink,nil,true)
+    self.meta = header_cell(b.header,"day_risk",12,30,mid-18,19,16,self.accent)
     self.title_width = self.title.p:w()
     self.ghost = icon(b.header,"stealth",mid,8,16,"guis/textures/pd2/cn_minighost")
     local symbol_y, symbol_size = 25, 16
@@ -751,8 +892,8 @@ function V.create(root, hud, data, build)
     self.pager_icon = context_icon("pager_icon", pager.texture, pager.rect)
     self.joker_icon = context_icon("joker_icon", kyohud.get_icon_data({skill_id="joker",skills_new={6,8}}))
     self.context_count = cell(b.header,"context_count",cx+20,b.loot:y()+20,cw-20,26,21,self.ink)
-    self.payout = cell(b.header,"payout",pay,3,w-pay-12,25,21,self.ink,"right")
-    self.instant = cell(b.header,"instant_cash",pay,28,w-pay-12,20,16,self.soft,"right")
+    self.payout = header_cell(b.header,"payout",pay,3,w-pay-12,25,21,self.ink,"right")
+    self.instant = header_cell(b.header,"instant_cash",pay,28,w-pay-12,20,16,self.soft,"right")
 
     local panel = b.summary
     local width, text_h = panel:w(), panel:h() - 2
@@ -771,15 +912,19 @@ function V.create(root, hud, data, build)
     x.track = panel:rect({name="xp_track",x=0,y=text_h,w=0,h=2,color=self.muted,layer=1})
     x.bar = panel:rect({name="xp_fill",x=0,y=text_h,w=0,h=2,color=self.accent,layer=2})
 
-    local keys = {"hud_stats_bags_secured", "hud_body_bags"}
-    local cw = math.floor(b.loot:w()/2)
-    for i, key in ipairs(keys) do
-        local lx = (i-1)*cw
-        self:put(cell(b.loot,"label"..i,lx,2,cw-4,18,15,self.soft),upper(key))
-        if not icon(b.loot,"symbol"..i,lx,symbol_y,symbol_size,tweak_data.hud_icons:get_icon_data(i==1 and "bag_icon" or "equipment_body_bag")) then
-            return
+    if self.holdout then
+        self.mode = wave_cell(b.loot,"mode",0,0,b.loot:w()-4,b.loot:h(),19,self.accent,"center",true)
+    else
+        local keys = {"hud_stats_bags_secured", "hud_body_bags"}
+        local cw = math.floor(b.loot:w()/2)
+        for i, key in ipairs(keys) do
+            local lx = (i-1)*cw
+            self:put(cell(b.loot,"label"..i,lx,2,cw-4,18,15,self.soft),upper(key))
+            if not icon(b.loot,"symbol"..i,lx,symbol_y,symbol_size,tweak_data.hud_icons:get_icon_data(i==1 and "bag_icon" or "equipment_body_bag")) then
+                return
+            end
+            self.loot[i] = cell(b.loot,"value"..i,lx+20,20,cw-24,26,21,self.ink)
         end
-        self.loot[i] = cell(b.loot,"value"..i,lx+20,20,cw-24,26,21,self.ink)
     end
     -- Construct the cells at their final widths on the first live roster
     -- read instead of painting a provisional grid and immediately refitting it.

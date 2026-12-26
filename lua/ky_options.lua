@@ -82,6 +82,13 @@ KH._defaults = {
     passive_health_regen = true,
     enable_hud_foundation = false,
     enable_interaction_bar = true,
+    enable_subtitles = true,
+    subtitle_size = 24,
+    subtitle_offset = 0,
+    subtitle_opacity = 80,
+    subtitle_shadow = true,
+    enable_suspicion = true,
+    suspicion_percent = true,
     enable_player = false,
     enable_weapons = false,
     enable_equipment = false,
@@ -193,6 +200,18 @@ local function combat_style(value)
     return KH._defaults.combat_style
 end
 
+local overlay_limits = {
+    subtitle_size = {18, 30}, subtitle_offset = {-40, 80}, subtitle_opacity = {0, 100}
+}
+
+local function overlay_number(key, value)
+    local bounds = overlay_limits[key]
+    if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then
+        return KH._defaults[key]
+    end
+    return math.max(bounds[1], math.min(bounds[2], math.floor(value + 0.5)))
+end
+
 function KH.Load()
     local f = io.open(KH._settings_path, "r")
     local loaded_legacy_settings = false
@@ -216,6 +235,13 @@ function KH.Load()
                 else
                     KH.settings[k] = dv
                 end
+            end
+
+            for key in pairs(overlay_limits) do
+                KH.settings[key] = overlay_number(key, KH.settings[key])
+            end
+            for _, key in ipairs({"enable_subtitles", "subtitle_shadow", "enable_suspicion", "suspicion_percent"}) do
+                if type(KH.settings[key]) ~= "boolean" then KH.settings[key] = KH._defaults[key] end
             end
 
             -- Pre-R8 saves keep the original look, including backup and legacy imports.
@@ -380,6 +406,29 @@ MenuCallbackHandler.KY_ToggleInteractionBar = function(self, item)
         KH.hud.runtime:refresh_settings(managers.hud)
     end
 end
+
+local function overlay_callback(key)
+    return function(self, item)
+        if overlay_limits[key] then
+            KH.settings[key] = overlay_number(key, tonumber(item:value()))
+        else
+            KH.settings[key] = item:value() == "on"
+        end
+        KH.Save()
+        local runtime = KH.hud and KH.hud.runtime
+        if managers and managers.hud and runtime and runtime.refresh_settings then
+            runtime:refresh_settings(managers.hud)
+        end
+    end
+end
+
+MenuCallbackHandler.KY_ToggleSubtitles = overlay_callback("enable_subtitles")
+MenuCallbackHandler.KY_SetSubtitleSize = overlay_callback("subtitle_size")
+MenuCallbackHandler.KY_SetSubtitleOffset = overlay_callback("subtitle_offset")
+MenuCallbackHandler.KY_SetSubtitleOpacity = overlay_callback("subtitle_opacity")
+MenuCallbackHandler.KY_ToggleSubtitleShadow = overlay_callback("subtitle_shadow")
+MenuCallbackHandler.KY_ToggleSuspicion = overlay_callback("enable_suspicion")
+MenuCallbackHandler.KY_ToggleSuspicionPercent = overlay_callback("suspicion_percent")
 
 MenuCallbackHandler.KY_TogglePlayer = function(self, item)
     KH.settings.enable_player = (item:value() == "on")

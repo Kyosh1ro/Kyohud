@@ -5,6 +5,59 @@ from test_hud_notifications import fixture, portable
 
 
 class AnnouncementReadback(unittest.TestCase):
+    def test_fractional_metrics_do_not_abandon_an_announcement_during_fade(self):
+        for fault in ('font', 'opacity', 'both'):
+            for title, body in (('NOUVEL OBJECTIF :', 'DÉSACTIVEZ LE VERROUILLAGE'),
+                                ('RAPPEL :', 'EMPRUNTEZ L’ASCENSEUR'),
+                                ('ÉQUIPEMENT DE MISSION OBTENU :', 'PIED-DE-BICHE'),
+                                ('', 'RANÇON : $1,200,000')):
+                with self.subTest(fault=fault, body=body):
+                    lua = portable()
+                    lua.execute('root:set_shape(0,0,1198,673.875)')
+                    fixture.notice_spaces(lua)
+                    lua.globals().fault = fault
+                    lua.globals().heading = title
+                    lua.globals().message = body
+                    lua.execute('''
+                        local P=getmetatable(root).__index
+                        local alpha,size=P.alpha,P.font_size
+                        if fault~='font' then
+                            function P:alpha() return math.floor(alpha(self)*255+.5)/255 end
+                        end
+                        if fault~='opacity' then
+                            function P:font_size() return math.floor(size(self)) end
+                        end
+                        n.title:set_text(heading); n.body:set_text(message)
+                        announce(1)
+                        local first=assert(root:child('kyohud_announce'),'initial composition refused')
+                        for i=1,178 do
+                            notice_gui.advance(1/120)
+                            local msg=continuous()
+                            assert(msg==first and not hud._hud_presenter.stock and not finished)
+                            assert(msg:child('body'):text()==message and msg:alpha()>0)
+                            if i==40 then assert(msg:alpha()==1) end
+                        end
+                        n.ticks(5)
+                        assert(finished==1 and not alive(first) and not hud._hud_presenter.stock)
+                    ''')
+
+    def test_mid_fade_loss_has_a_reason_and_preserves_remaining_time(self):
+        vm = portable()
+        vm.execute('''
+            local m=kyohud.hud.notifications
+            assert(m.presenter_installed and m.advance_announcement)
+            local step=m.advance_announcement
+            function m:advance_announcement(...)
+                local ok,reason=step(self,...)
+                if not ok then first=reason end
+                return ok,reason
+            end
+            announce(4); n.tick(); assert(not first)
+            root:child('kyohud_announce'):child('body'):set_alpha(0)
+            n.tick(); assert(first=='body' and not finished)
+            assert(hud._hud_presenter.stock.seconds>0 and hud._hud_presenter.stock.seconds<4)
+        ''')
+
     def test_title_plate_and_margins_survive_native_precision(self):
         for rgb, font in ((True, False), (False, True), (True, True)):
             with self.subTest(rgb=rgb, font=font):

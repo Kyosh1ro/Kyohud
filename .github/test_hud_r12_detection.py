@@ -1,0 +1,263 @@
+"""Closing In: real HUD feeds (including the offset), network and native fallback."""
+import unittest
+
+import test_hud_suspicion_native as native
+
+
+API = """
+function Hooks:GetFunction(c,name) return c[name] end
+function Hooks:OverrideFunction(c,name,f) c[name]=f end
+"""
+
+
+def scene(*,host=True,enabled=True,size=(1198,674),before=''):
+    def sources():
+        for name,src in native.game_chunks():
+            if name==native.HUD or name.startswith('HUDManager:') and name!='HUDManager:script':
+                path='lib/'+native.HUD if name==native.HUD else 'lib/managers/hudmanagerpd2'
+                src='assert(loadstring([==['+src+']==],"@'+path+'.lua"))()'
+            yield name,src
+        yield 'setup',API+before
+    vm=native.boot(True,chunks=tuple(sources()),host=host,size=size)
+    vm.globals().kyohud.settings.enable_suspicion=enabled
+    vm.execute("""
+        r=kyohud.hud.runtime; settings=kyohud.settings
+        function meter() return r._root_panel:child('kyohud_suspicion') end
+        function shown() local box=meter();return box and box:visible() and box:alpha()>0 end
+        function events() return table.concat(k.sounds,',') end
+        function close(x,y) return math.abs(x-y)<.01 end
+        function check(text,ratio,band)
+            local p=assert(meter(),'no KyoHUD meter')
+            assert(shown() and not k.panel:visible() and not k.owner._eye_animation,'missing or duplicate')
+            local a,b=p:child('left'),p:child('right'); local label=p:child('value')
+            local l,h=p:child('left_track'),p:child('right_track')
+            assert(a:visible() and b:visible() and a:alpha()>0 and b:alpha()>0)
+            assert(l:visible() and h:visible() and l:w()==h:w() and l:layer()<a:layer() and h:layer()<b:layer())
+            assert(close(p:center_x(),r._root_panel:w()/2) and p:y()>0 and p:bottom()<r._root_panel:h()/2-35)
+            assert(p:x()>=0 and p:x()+p:w()<=r._root_panel:w())
+            assert(close(a:x(),l:x()) and close(b:x()+b:w(),h:x()+h:w()))
+            assert(close(a:w(),l:w()*ratio) and close(b:w(),h:w()*ratio))
+            assert(close(a:x(),p:w()-b:w()-b:x()) and a:y()==b:y() and a:h()==b:h())
+            assert(a:x()+a:w()<=p:w()/2 and b:x()>=p:w()/2)
+            if text then
+                assert(label:text()==text and label:visible() and label:alpha()>0,label:text())
+                assert(close(label:center_x(),p:w()/2) and label:align()=='center')
+                local _,_,w,th=label:text_rect();assert(w<=label:w() and th<=label:h())
+                assert(label:x()>=l:x()+l:w() and label:x()+label:w()<=h:x())
+            else assert(not label:visible()) end
+            for _,part in ipairs({a,b,label}) do
+                local c=part:color()
+                if band=='blue' then assert(c.b>c.g and c.g>c.r)
+                elseif band=='yellow' then assert(c.r>=c.g and c.g>.77 and c.b<.5)
+                elseif band=='orange' then assert(c.r>c.g and c.g>.35 and c.g<.7 and c.b<.4)
+                else assert(band=='red' and c.r>.85 and c.g<.35 and c.b<.4) end
+            end
+            return p
+        end
+    """)
+    return vm
+
+
+class SuspicionMeter(unittest.TestCase):
+    def test_real_host_and_client_feeds_match_stock_wire_and_sound(self):
+        for host,steps in ((True,native.HOST),(False,native.CLIENT)):
+            vm=scene(host=host)
+            reference=native.boot(False,chunks=tuple(native.game_chunks()),host=host)
+            for name,action in steps:
+                with self.subTest(host=host,phase=name):
+                    for lua in (vm,reference): lua.execute(action)
+                    for key in ('wire','sounds','source','remote'):
+                        self.assertEqual(vm.eval('k.snapshot().'+key),reference.eval('k.snapshot().'+key),key)
+                    self.assertFalse(vm.eval('k.panel:visible()'))
+                    if name in ('low','lower_remains'): vm.execute("check('40%',.4,'blue')")
+                    if name in ('high','unchanged'): vm.execute("check('80%',.8,'orange')")
+                    if name in ('partial','restarted'): vm.execute("check('60%',.6,'yellow')")
+                    if name=='numeric_full': vm.execute("check('100%',1,'orange')")
+                    if name in ('detected','clearing') and not host: vm.execute("check('!',1,'red')")
+                    if name in ('idle','other','alarm','clear'): self.assertFalse(vm.eval('shown()'))
+            vm.execute('assert(#k.writes==0 and #s.mod_writes==0)')
+
+    def test_thresholds_percentage_toggle_resize_and_timeout(self):
+        for scale in (.95,1,1.05):
+            vm=scene(size=(800,600));vm.globals().settings.hud_scale=scale
+            with self.subTest(scale=scale):
+                vm.execute("""
+                    hud:set_suspicion(0);k.ticks(1);assert(not shown())
+                    hud:set_suspicion(.001);local panel=check('1%',.001,'blue')
+                    hud:set_suspicion(.49);check('49%',.49,'blue')
+                    hud:set_suspicion(.50);check('50%',.50,'yellow')
+                    hud:set_suspicion(.79);check('79%',.79,'yellow')
+                    hud:set_suspicion(.80);check('80%',.8,'orange')
+                    settings.suspicion_percent=false;r:refresh_settings(hud)
+                    check(nil,.80,'orange')
+                    s.player.panel:set_shape(0,0,1600,900);r:refresh_settings(hud);k.ticks(1)
+                    assert(check(nil,.8,'orange')==panel)
+                    hud:set_suspicion(true);k.ticks(1);check('!',1,'red')
+                    hud:set_suspicion(true);k.ticks(32);assert(not shown() and not k.panel:visible())
+                    assert(events()=='hud_suspicion_start,hud_suspicion_discovered')
+                    hud:set_suspicion(.55);k.ticks(39);check(nil,.55,'yellow')
+                    k.ticks(19);assert(not shown() and not k.panel:visible())
+                    assert(events()=='hud_suspicion_start,hud_suspicion_discovered,hud_suspicion_start')
+                """)
+
+    def test_disabled_native_cycle_not_stolen_then_fresh_acquisition(self):
+        vm=scene(enabled=False)
+        vm.execute("""
+            hud:set_suspicion(.6);k.ticks(3);assert(k.panel:visible() and not shown())
+            settings.enable_suspicion=true;r:refresh_settings(hud)
+            hud:set_suspicion(.8);k.ticks(2);assert(k.panel:visible() and not shown())
+            hud:set_suspicion(false);k.ticks(20);assert(not k.panel:visible())
+            hud:set_suspicion(.4);check('40%',.4,'blue')
+            settings.enable_suspicion=false;r:refresh_settings(hud)
+            assert(k.panel:visible() and not shown() and k.owner._suspicion_value==.4)
+            assert(events()=='hud_suspicion_start,hud_suspicion_start')
+            hud:set_suspicion(true);k.ticks(4);assert(k.label:alpha()>0)
+            assert(events()=='hud_suspicion_start,hud_suspicion_start,hud_suspicion_discovered')
+        """)
+
+    def test_render_loss_on_throttled_frame_returns_stock_without_repeating_sounds(self):
+        for key in ('value','left','right','left_track','right_track'):
+            with self.subTest(key=key):
+                vm=scene();vm.globals().part=key
+                vm.execute("""
+                    hud:set_suspicion(true);k.ticks(3);local p=check('!',1,'red')
+                    p:child(part):set_visible(false);s.frame(.001)
+                    assert(not shown() and k.panel:visible() and k.owner._eye_animation)
+                    k.ticks(4);assert(k.label:alpha()>0 and not shown())
+                    assert(events()=='hud_suspicion_start,hud_suspicion_discovered')
+                    hud:set_suspicion(false);k.ticks(40);assert(not k.panel:visible())
+                    hud:set_suspicion(.52);check('52%',.52,'yellow')
+                """)
+
+    def test_lost_foundation_during_publication_hands_off_the_new_reading(self):
+        vm=scene()
+        vm.execute("""
+            hud:set_suspicion(.25);check('25%',.25,'blue')
+            r._root_panel:hide();hud:set_suspicion(.9)
+            assert(not shown() and k.panel:visible() and k.owner._suspicion_value==.9,'stale target')
+            assert(events()=='hud_suspicion_start')
+        """)
+
+    def test_changed_signal_does_not_write_detached_children_before_fallback(self):
+        for part in ('left','right','value','left_track','right_track'):
+            with self.subTest(part=part):
+                vm=scene();vm.globals().part=part
+                vm.execute("""
+                    hud:set_suspicion(.52);local box=check('52%',.52,'yellow')
+                    local node=box:child(part);local writes=0
+                    assert(alive(node) and node:parent()==box)
+                    node.parent=function() return k.panel end
+                    for _,key in ipairs({'set_shape','set_color','set_visible','set_text','set_font_size'}) do
+                        local fn=node[key]
+                        node[key]=function(...) writes=writes+1;return fn(...) end
+                    end
+                    settings.hud_scale=.95;hud:set_suspicion(.83)
+                    assert(not shown() and k.panel:visible() and k.owner._suspicion_value==.83)
+                    assert(events()=='hud_suspicion_start')
+                    assert(writes==0,'writes on detached '..part..': '..writes)
+                    hud:set_suspicion(false);k.ticks(24);hud:set_suspicion(.4);check('40%',.4,'blue')
+                """)
+
+    def test_lost_label_during_resize_hands_back_the_new_signal_once(self):
+        scene().execute("""
+            hud:set_suspicion(.52);local box=check('52%',.52,'yellow');local p=box:child('value')
+            local resize=p.set_shape;local n,foreign=0,0
+            p.set_shape=function(self,...)
+                resize(self,...);n=n+1;self.parent=function() return k.panel end
+            end
+            for _,key in ipairs({'set_text','set_color','set_visible','set_font_size','text_rect'}) do
+                local fn=p[key]
+                p[key]=function(...) foreign=foreign+1;return fn(...) end
+            end
+            settings.hud_scale=.95;hud:set_suspicion(.83)
+            assert(n==1 and not shown() and k.panel:visible() and k.owner._suspicion_value==.83)
+            assert(events()=='hud_suspicion_start')
+            assert(foreign==0,'label accessed after detach: '..foreign)
+            hud:set_suspicion(false);k.ticks(24);hud:set_suspicion(.4);check('40%',.4,'blue')
+        """)
+
+    def test_malformed_surface_during_active_publication_never_escapes(self):
+        vm=scene()
+        vm.execute("""
+            hud:set_suspicion(.4);check('40%',.4,'blue')
+            local original=k.panel.visible
+            k.panel.visible=function() error('unreadable') end
+            hud:set_suspicion(.65);k.panel.visible=original
+            assert(k.panel:visible() and not shown() and k.owner._suspicion_value==.65)
+        """)
+
+    def test_foreign_manager_and_replaced_factory_keep_separate_episodes(self):
+        vm=scene()
+        vm.execute("""
+            hud:set_suspicion(.4);local box=check('40%',.4,'blue')
+            local other=setmetatable({_sound_source=hud._sound_source},{__index=HUDManager})
+            other:_create_suspicion(s.full);other:set_suspicion(.84)
+            assert(other._hud_suspicion._suspicion_panel:visible())
+            assert(check('40%',.4,'blue')==box)
+            hud:_create_suspicion(s.player);k.remember();s.frame(.001)
+            assert(not shown() and not k.panel:visible())
+            hud:set_suspicion(.52);check('52%',.52,'yellow')
+        """)
+
+    def test_notice_does_not_cover_meter_or_drive_it_into_reticle(self):
+        for h in (899,673.875,511,456):
+            with self.subTest(height=h):
+                vm=scene(size=(1198,h))
+                vm.execute("""
+                    local P=getmetatable(panel_double).__index
+                    function P:gradient(opt) local p=self:rect(opt); p._kind='gradient';return p end
+                    local parent=r._parent_panel
+                    local surface=parent:panel({name='present_panel',visible=false});surface:hide()
+                    local box=surface:panel({name='bg_box'})
+                    box:text({name='title',text='NOUVEL OBJECTIF :'})
+                    box:text({name='text',text='PRENEZ LA CARTE'})
+                    local owner={_hud_panel=parent,_bg_box=box}
+                    hud._hud_presenter=owner
+                    local m=kyohud.hud.notifications
+                    hud:set_suspicion(.8);local gauge=check('80%',.8,'orange')
+                    local v,reason=m:open_announcement(owner,surface,true)
+                    assert(v,reason);assert(m:advance_announcement(v,1))
+                    assert(v.panel:visible() and v.panel:alpha()==1 and v.panel:parent()==gauge:parent())
+                    assert(v.panel:bottom()+3<=gauge:y(),'announcement covers the meter')
+                    hud:set_suspicion(true);s.frame(.001)
+                    assert(check('!',1,'red')==gauge and v.panel:bottom()+3<=gauge:y())
+                """)
+
+    def test_failed_hide_does_not_leave_the_dial_with_the_meter(self):
+        for failure in ("error('write failed')",'return'):
+            with self.subTest(failure=failure):
+                vm=scene()
+                vm.execute("""
+                    hud:set_suspicion(.64);q=check('64%',.64,'yellow')
+                    q.set_visible=function() """+failure+""" end
+                    settings.enable_suspicion=false;r:refresh_settings(hud)
+                    assert(k.panel:visible() and not shown() and events()=='hud_suspicion_start')
+                """)
+
+    def test_stationary_measurement_and_paint_are_write_free(self):
+        scene().execute("""
+            hud:set_suspicion(.4);local box=check('40%',.4,'blue');local n=0
+            for _,q in pairs({box,box:child('left'),box:child('right'),box:child('value'),
+                        box:child('left_track'),box:child('right_track')}) do
+                for _,name in ipairs({'text_rect','set_shape','set_visible','set_text','set_color','set_alpha'}) do
+                    local orig=q[name];q[name]=function(...) n=n+1;return orig(...) end
+                end
+            end
+            for i=1,20 do hud:set_suspicion(.4);s.frame(.004) end
+            assert(n==0 and shown() and events()=='hud_suspicion_start')
+            hud:set_suspicion(.64);assert(n>0);check('64%',.64,'yellow')
+        """)
+
+    def test_foreign_or_unavailable_surface_delegates_once(self):
+        competing='local old=HUDSuspicion.show; function HUDSuspicion:show(...) other=true;return old(self,...) end'
+        vm=scene(before=competing);vm.execute('hud:set_suspicion(.3);k.ticks(1)')
+        self.assertTrue(vm.eval('other and k.panel:visible() and not meter()'))
+        for fault in ('IS_VR=true','settings.enable_hud_foundation=false',
+                      "r._root_panel:panel({name='kyohud_suspicion',visible=false});foreign=meter();foreign:hide()",
+                      'local mt=getmetatable(panel_double).__index;local old=mt.rect;'
+                      'mt.rect=function(p,cfg) if p~=meter() then return old(p,cfg) end end'):
+            with self.subTest(fault=fault):
+                scene().execute(fault+""";hud:set_suspicion(.5);k.ticks(1)
+                    assert(k.panel:visible() and not shown() and (not foreign or meter()==foreign))
+                    assert(events()=='hud_suspicion_start')
+                """)

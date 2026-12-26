@@ -298,7 +298,8 @@ class RealWindow(unittest.TestCase):
                 vm = mounted('vitals', active)
             states.append(vm.execute('''
                 local a, g = kyohud.hud.actors, _P._gauge
-                local get = a.get_actor
+                local get, apply, meter_apply = a.get_actor, g.apply_dodge, g.apply_info_meter
+                assert(not rawget(g, 'apply_dodge') and not rawget(g, 'apply_info_meter'))
                 debug_hud:set_player_health({current=70,total=100})
                 debug_hud:set_player_health({current=60,total=100})
                 pulse(1.21,.01); assert(not _P._update_ran_now)
@@ -314,13 +315,24 @@ class RealWindow(unittest.TestCase):
                 assert(not g._dodge_indicator:visible() and not _chain.custom:visible())
                 assert(g._info_meter_fill:visible() and _chain.rim:alpha()==0)
                 local meter = g._info_meter_fill:w(); assert(meter>0)
+                _mgr:set_teammate_custom_radial(_PP,{current=.51,total=1})
+                assert(_chain.custom:alpha()==1 and _chain.custom:visible() and not g._dodge_indicator:visible())
+                pulse(1.285,.002); assert(not _P._update_ran_now and _P:verify())
+                assert(_chain.custom:alpha()==0 and g._dodge_indicator:visible())
+                assert(math.abs(g._dodge_indicator:w()-.51*g._armor_bg:w())<.001)
                 pulse(22,.01); assert(a.get_actor==get and debug_rt.update==saved_update)
+                assert(g == _P._gauge and g.apply_dodge == apply and g.apply_info_meter == meter_apply)
+                assert(not rawget(g, 'apply_dodge') and not rawget(g, 'apply_info_meter'))
                 local n=#lines; pulse(23,.01); assert(#lines==n)
                 return w, meter, g.health_text:text()
             '''))
             output = perf(vm)
             if active:
-                for name, count in [('player_short', 2), ('actor_snapshot', 2), ('actor_dodge', 5), ('actor_meter', 1)]:
+                # The restart adds one short sync and two radial source reads,
+                # but no managed commit until the previous lease is renewed.
+                for name, count in [('player_short', 3), ('actor_snapshot', 2), ('actor_dodge', 7), ('actor_meter', 1),
+                                    ('meter_commit', 1), ('dodge_commit', 2), ('meter_apply', 1),
+                                    ('dodge_apply', 3), ('dodge_start', 1), ('dodge_clear', 1), ('dodge_idle', 1)]:
                     self.assertIn(f'phase={name} n={count} ', output)
                 self.assertLessEqual(len(output.splitlines()), 50)
             else:
@@ -342,6 +354,7 @@ class RealWindow(unittest.TestCase):
                 if active:
                     self.assertIn('triggers=vitals stop=elapsed frames=255 ', output)
                     self.assertRegex(output, r'phase=crew_short n=[1-9]')
+                    self.assertRegex(output, r'phase=crew_occupant n=[1-9]')
                     # At least one synchronous sync outside the 255 update calls.
                     count = re.search(r'phase=crew_deck n=(\d+)', output)
                     self.assertIsNotNone(count)

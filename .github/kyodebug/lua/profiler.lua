@@ -196,9 +196,11 @@ local function attach(c, object, key, original, name, split)
     end
     -- Only the vitals window wraps get_actor. Route by the requested channel,
     -- not by its return value: an absent source still needs a fresh lookup.
-    local channels
+    local channels, edges
     if name == "actor_snapshot" then
         channels = {custom_radial = bucket(c, "actor_dodge"), info_meter = bucket(c, "actor_meter")}
+    elseif name == "dodge_apply" then
+        edges = {start = bucket(c, "dodge_start"), clear = bucket(c, "dodge_clear"), idle = bucket(c, "dodge_idle")}
     end
     local function completed(start, previous, row, ...)
         if current == c then
@@ -207,6 +209,9 @@ local function attach(c, object, key, original, name, split)
             record(short and object._update_ran_now == false and short or row, ms)
             if focus then
                 local result = ...
+                if not result and (name == "announcement_open" or name == "announcement_frame") then
+                    c.notice = c.notice or select(2, ...) or name
+                end
                 if (name == "native_read" and result == nil) or (result == false and (
                     name == "native_write" or name == "native_acquire" or name == "native_release"
                     or name == "assault_light" or name == "assault_full" or name == "pnr_check"
@@ -227,6 +232,13 @@ local function attach(c, object, key, original, name, split)
         if current ~= c then return original(...) end
         local previous = feed and object._killfeed_row
         local row = channels and channels[select(3, ...)] or p
+        if edges then
+            -- Classify the requested transition, not its eventual success.
+            local ratio = select(2, ...)
+            local shown = rawget(object, "_rendered_dodge_ratio") ~= nil
+            if not finite(ratio) or ratio <= 0 then row = shown and edges.clear or edges.idle
+            elseif not shown then row = edges.start end
+        end
         local start = read_number(c.clock)
         return completed(start, previous, row, original(...))
     end
@@ -345,11 +357,27 @@ local function watch_focus(c, hud)
     end
     if focus == "vitals" then
         phase("actors", "get_actor", "actor_snapshot")
+        phase("actors", "crew_native_occupant", "crew_occupant")
         phase("runtime", "_sync_crew_perkdeck", "crew_deck")
         phase("runtime", "_sync_damage_feedback", "damage")
         phase("runtime", "_sync_delayed_replacement", "delayed")
         phase("runtime", "_sync_reserve_replacement", "reserve")
         phase("runtime", "_sync_local_maniac", "maniac")
+        -- Managed publications can repaint between two runtime updates.
+        phase("runtime", "_perk_maniac_commit", "meter_commit")
+        phase("runtime", "_perk_dodge_commit", "dodge_commit")
+        -- The live gauge also runs on short updates outside the two commits.
+        -- Shadow only this Lua instance, never its class or a verifier slot.
+        local gauge = type(hud.player) == "table" and rawget(hud.player, "_gauge")
+        if type(gauge) == "table" then
+            for key, label in pairs({apply_dodge = "dodge_apply", apply_info_meter = "meter_apply"}) do
+                local fn = method(gauge, key)
+                if owned(fn, "hud/components/gauge") then
+                    c.gauge = gauge
+                    attach(c, gauge, key, fn, label)
+                end
+            end
+        end
         phase("runtime", "_sync_copr_replacement", "copr")
         phase("actors", "_on_absorb", "absorb_event")
         phase("actors", "_on_info_meter", "meter_event")
@@ -420,6 +448,10 @@ local function watch_focus(c, hud)
         phase("objectives", "_verify_render", "objective_check")
         phase("objectives", "_sync_native_visibility", "objective_cover")
         phase("objectives", "_release_native", "objective_release")
+        local notices = hud.notifications
+        if not notices or not notices.presenter_installed then c.notice = "no_hook" end
+        phase("notifications", "open_announcement", "announcement_open")
+        phase("notifications", "advance_announcement", "announcement_frame")
         phase("notifications", "layout_announcement", "announcement_layout")
         phase("notifications", "retry_edges", "announcement_edges")
     end
@@ -430,6 +462,10 @@ local function finish(reason)
     if not c then return end
     current = nil
     if focus then focus_done = true end
+    if c.gauge then
+        local player = c.kh.hud and c.kh.hud.player
+        if type(player) ~= "table" or rawget(player, "_gauge") ~= c.gauge then c.stats = "partial" end
+    end
     for _, p in ipairs(c.phases) do
         -- Never undo a subsequent redefinition or overwrite someone else's wrapper.
         if p.object then
@@ -447,6 +483,7 @@ local function finish(reason)
     local sources = ""
     if focus then
         sources = string.format(" first_refusal=%s refusals=%d", c.first_refusal or "none", c.refusals)
+        if focus == "reminder" then sources = " notice=" .. (c.notice or "none") .. sources end
     end
     if c.sources then
         local ok, tags = pcall(source_summary, c.sources)
@@ -518,7 +555,15 @@ local function start(kh, t, trigger)
             c.update = watch(c, rt, "update", "hud/runtime", "runtime")
             watch(c, kh.hud.player, "update", "hud/player", "player", true)
             watch(c, kh.hud.crew, "update", "hud/crew", "crew", true)
+            watch(c, kh.hud.subtitles, "publish", "hud/subtitles", "subtitle_page")
+            watch(c, kh.hud.subtitles, "layout", "hud/subtitles", "subtitle_layout")
+            watch(c, kh.hud.subtitles, "step", "hud/subtitles", "subtitle_step")
+            watch(c, kh.hud.suspicion, "feed", "hud/suspicion", "suspicion_feed")
+            watch(c, kh.hud.suspicion, "paint", "hud/suspicion", "suspicion_paint")
+            watch(c, kh.hud.suspicion, "step", "hud/suspicion", "suspicion_step")
             watch(c, kh.team_tab_view, "create", "hud/team_tab_view", "tab_build")
+            watch(c, kh.team_tab_view, "waves", "hud/team_tab_view", "tab_waves")
+            watch(c, kh.team_tab_view, "ransom", "hud/team_tab_view", "tab_ransom")
             watch(c, kh.team_tab_view, "update", "hud/team_tab_view", "tab_update")
             watch(c, kh.team_tab_data, "close", "hud/team_tab_data", "tab_data_close")
         end

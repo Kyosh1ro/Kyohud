@@ -34,6 +34,60 @@ class LocalTargetsCost(unittest.TestCase):
             end
         ''')
 
+    def test_builtin_exposure_reuses_empty_rows_and_rechecks_after_nested_reads(self):
+        _local_runtime().execute(r'''
+            local p=kyohud.hud.player._root
+            local parent=p:parent()
+            local original=parent.visible
+            local exposed
+            for i=1,100 do
+                local name,fn=debug.getupvalue(R._coordinate_h5_native_duplicates,i)
+                if name=='h5_root_exposed' then exposed=fn;break end
+            end
+            assert(exposed)
+            local passes,rows={},{}
+            local function watch()
+                if debug.getinfo(2,'f').func~=exposed then return end
+                local _,root=debug.getlocal(2,1)
+                local _,memo=debug.getlocal(2,2)
+                if root==p and memo then passes[#passes+1]=memo end
+            end
+            local reads,mode=0,'open'
+            parent.visible=function(self)
+                reads=reads+1
+                local memo=passes[#passes]
+                rows[memo[p]]=true
+                if mode=='nested' then
+                    mode='open'
+                    R:_coordinate_h5_native_duplicates()
+                    inner_held=_LOCAL_NAME:alpha()==0
+                    return false
+                end
+                if mode=='error' then error('unreadable') end
+                return original(self)
+            end
+            local function step()
+                local enabled=jit.status();jit.off();jit.flush()
+                debug.sethook(watch,'c')
+                local ok,msg=pcall(R._coordinate_h5_native_duplicates,R)
+                debug.sethook();if enabled then jit.on() end;assert(ok,msg)
+            end
+            step();step()
+            assert(reads==2 and #passes==2 and _LOCAL_NAME:alpha()==0)
+            assert(passes[1]==passes[2],'fresh H5 workspace')
+            local n=0
+            for row in pairs(rows) do n=n+1;assert(next(row)==nil) end
+            assert(n==1 and not passes[1][p] and not passes[1][parent])
+            mode='nested';step()
+            assert(reads==4 and #passes==4 and passes[3]~=passes[4])
+            assert(inner_held and _LOCAL_NAME:alpha()==.7)
+            mode='open';step();assert(reads==5 and _LOCAL_NAME:alpha()==0)
+            mode='error';step();assert(reads==6 and _LOCAL_NAME:alpha()==.7)
+            mode='open';step();assert(reads==7 and _LOCAL_NAME:alpha()==0)
+            for row in pairs(rows) do assert(next(row)==nil) end
+            R:_release_all_h5();assert(not R._h5_exposure_scratch)
+        ''')
+
     def test_exposure_memo_is_compact_and_does_not_survive_writes(self):
         _local_runtime().execute(r'''
             local coord=R._coordinate_h5_native_duplicates

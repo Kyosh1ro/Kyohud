@@ -27,6 +27,40 @@ def dispatcher():
 
 @unittest.skipUnless(os.getenv('BLT28') and os.getenv('KYOHUD_PD2_LUA'), 'SuperBLT and PAYDAY 2 sources')
 class NativeBoundaries(unittest.TestCase):
+    def test_overlay_dispatch_preserves_existing_observers_and_single_handoffs(self):
+        from test_hud_r12_detection import scene as meter
+        from test_hud_r12_subtitles import scene as subtitles
+
+        # Replace the collecting double, not the native game methods. Unrelated
+        # classes in these partial hosts are intentionally not implemented.
+        setup = dispatcher() + """
+            s.bind_hooks=function() end
+            LogLevel={ERROR=1}; BLT={Log=function(_,level,msg)
+                if msg:find('uspicion') or msg:find('Subtitle') or msg:find('FadeWorkspace')
+                    or msg:find('show_text') then error(msg) end
+            end}
+            count=0
+        """
+        meter(before=setup+"""
+            Hooks:PostHook(HUDManager,'set_suspicion','observer',function() count=count+1 end)
+        """).execute("""
+            hud:set_suspicion(.8);k.ticks(1);check('80%',.8,'orange')
+            hud:set_suspicion(true);k.ticks(1);check('!',1,'red')
+            settings.enable_suspicion=false;r:refresh_settings(hud);k.ticks(2)
+            assert(count==2 and k.panel:visible() and not shown())
+            assert(events()=='hud_suspicion_start,hud_suspicion_discovered')
+        """)
+        subtitles(before=setup+"""
+            Hooks:PostHook(CoreSubtitlePresenter.OverlayPresenter,'show_text','observer',
+                function() count=count+1 end)
+        """).execute("""
+            local prior=count
+            u.mission();u.frame(.1);check(short);assert(kyohud._subtitle_bounds)
+            u.marker('next');u.frame(.016);check(second);assert(count==prior+2)
+            kyohud.settings.enable_subtitles=false;r:refresh_settings(hud)
+            assert(count==prior+2 and native_text()==second and shown()=='')
+        """)
+
     def test_bullet_storm_follows_final_property_not_each_nested_argument(self):
         vm = runtime()
         vm.execute(dispatcher() + 'TemporaryPropertyManager={}\nPlayerManager={}\n')

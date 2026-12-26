@@ -39,11 +39,6 @@ local INK_NUMERIC_BG = Color(18/255, 26/255, 34/255)
 local INK_NUMERIC_FRAME = Color(1, 0.35, 0.38, 0.42)
 local OUTLINE_EDGES = {"top", "bottom", "left", "right"}
 
-local function safe_get(fn)
-    local ok, val = pcall(fn)
-    if ok then return val end
-    return nil
-end
 
 local function isfinite(v)
     if type(v) ~= "number" then return false end
@@ -193,6 +188,15 @@ local function strips(root, prefix, count)
         parts[i] = root:rect({name = prefix .. i, layer = 5})
     end
     return parts
+end
+
+-- The four rails keep their roles for the lifetime of a mounted gauge.
+-- An index hit alone could otherwise certify the fill in place of its track.
+local PERK_RAILS = {"_armor_bg", "armor_fill", "_health_bg", "health_fill"}
+local function rails_match(self)
+    local rails = self._rails
+    return rails and rails[1] == self._armor_bg and rails[2] == self.armor_fill
+        and rails[3] == self._health_bg and rails[4] == self.health_fill
 end
 
 function M.new(parent, name, value_surface, split, fallback)
@@ -418,6 +422,7 @@ function M.new(parent, name, value_surface, split, fallback)
         return nil
     end
 
+    self._rails = {self._armor_bg, self.armor_fill, self._health_bg, self.health_fill}
     return self
 end
 
@@ -443,16 +448,36 @@ function G:_layout()
     self:render(self._health, self._armor, self._mode, self._multiplier, self._peer_color, self._health_effects)
 end
 
-local function apply_primitive(p, prior, x, y, w, h, visible, color, alpha, layer)
+local function perk_part_owned(root, p)
+    return p and alive(p) and alive(root) and p:parent() == root
+end
+
+local function apply_primitive(p, prior, x, y, w, h, visible, color, alpha, layer, owner)
+    -- Managed perk pairs can change hands during a read or a setter.
+    -- Never use the ownership check for one write to authorize the next.
     if not prior or prior.x ~= x or prior.y ~= y or prior.w ~= w or prior.h ~= h then
+        if owner and not perk_part_owned(owner, p) then return false end
         p:set_shape(x, y, w, h)
     end
-    if not prior or prior.visible ~= visible then p:set_visible(visible) end
+    if not prior or prior.visible ~= visible then
+        if owner and not perk_part_owned(owner, p) then return false end
+        p:set_visible(visible)
+    end
     local recolor = color and (not prior or prior.color ~= color)
-    if recolor then p:set_color(color) end
+    if recolor then
+        if owner and not perk_part_owned(owner, p) then return false end
+        p:set_color(color)
+    end
     -- Diesel may reset alpha when the tint changes.
-    if recolor or not prior or prior.alpha ~= alpha then p:set_alpha(alpha) end
-    if layer and (not prior or prior.layer ~= layer) then p:set_layer(layer) end
+    if recolor or not prior or prior.alpha ~= alpha then
+        if owner and not perk_part_owned(owner, p) then return false end
+        p:set_alpha(alpha)
+    end
+    if layer and (not prior or prior.layer ~= layer) then
+        if owner and not perk_part_owned(owner, p) then return false end
+        p:set_layer(layer)
+    end
+    return true
 end
 
 local function read_rgb(c) return c.r, c.g, c.b end
@@ -539,12 +564,21 @@ local function number_width(self, cache, p, text, other, e, delta, metric, suffi
     return cache.width
 end
 
+local full_gauge_verify
+
 function G:render(health, armor, mode, multiplier, peer_color, health_effects, checked_gauge)
     if not self.root then return end
-    local delta = checked_gauge == self and self.verify == G.verify and self._render_ok == true
+    if not rails_match(self) then
+        self._primitive_lost, self._render_ok = true, false
+        return
+    end
+    local delta = checked_gauge == self and self.verify == full_gauge_verify and self._render_ok == true
     self._health, self._armor = health, armor
     self._mode, self._multiplier = mode, multiplier
     self._peer_color = peer_color
+    -- _layout reuses the last snapshot, including after a failed handoff.
+    -- Only a fresh actor capture or a new publication may revive the meter.
+    if self._info_meter_withdrawn and health_effects ~= self._health_effects then self._info_meter_withdrawn = nil end
     self._health_effects = health_effects
     local e = self._reference_scale or math.min(self._w / 440, self._h / 42)
     self._expected = self._expected or {}
@@ -574,7 +608,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     end
     local expected, expected_index = self._expected, 0
     local reindex = self._perk_expected_source ~= expected or not self._perk_expected_index
-    local function place(p, x, y, w, h, color, text, fs, layer, alpha, visible)
+    local function place(p, x, y, w, h, color, text, fs, layer, alpha, visible, owner)
         expected_index = expected_index + 1
         local d = expected[expected_index] or {}
         if d.p ~= p then reindex = true end
@@ -587,9 +621,8 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             if prior and d.x == x and d.y == y and d.w == w and d.h == h
                 and d.visible == visible and d.color == color and d.alpha == alpha
                 and d.layer == layer and d.text == text and d.fs == fs then return end
-            if not pcall(apply_primitive, p, prior, x, y, w, h, visible, color, alpha, layer) then
-                self._render_ok = false
-            end
+            local ok, applied = pcall(apply_primitive, p, prior, x, y, w, h, visible, color, alpha, layer, owner)
+            if not ok or not applied then self._render_ok = false end
         end
         d.p, d.x, d.y, d.w, d.h = p, x, y, w, h
         d.color, d.text, d.fs = color, text, fs
@@ -684,7 +717,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         or (health_effects and health_effects.info_meter)
     local im_bg_w, im_fill_w = 0, 0
     local show_im = false
-    if im ~= nil and im.known == true
+    if not self._info_meter_withdrawn and im ~= nil and im.known == true
         and isfinite(im.current) and im.current >= 0
         and isfinite(im.total) and im.total >= 0
         and isfinite(im.max) and im.max > 0 then
@@ -802,9 +835,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     place_outline(self._absorb_armor_outline, bx, by,
         armor_absorb_box_w, ah, 2, show_armor_absorb, self._absorb_pulse_armor)
     place(self._info_meter_bg, bx, by, im_bg_w, ah,
-        INK_INFO_BG, nil, nil, 2, 0.3, show_im)
+        INK_INFO_BG, nil, nil, 2, 0.3, show_im, self.root)
     place(self._info_meter_fill, bx, by, im_fill_w, ah,
-        INK_INFO_FILL, nil, nil, 2, 0.65, show_im)
+        INK_INFO_FILL, nil, nil, 2, 0.65, show_im, self.root)
     if u and self._armor_track_poly then
         place(self._health_bg, bx + inset, hy, iw, ih, INK_DARK, nil, nil, nil, nil, false)
         place_quad(self._health_track_poly, bx + inset, hy, iw, ih, INK_DARK, 2, nil, true, 0)
@@ -852,9 +885,9 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     local show_dodge = dodge_ratio ~= nil and dodge_ratio > 0
     local dodge_w = show_dodge and bw * clamp01(dodge_ratio) or 0
     place(self._dodge_bg, bx, by, bw, ah,
-        INK_OUTER_TRACK, nil, nil, 2, 0.35, show_dodge)
+        INK_OUTER_TRACK, nil, nil, 2, 0.35, show_dodge, self.root)
     place(self._dodge_indicator, bx, by, dodge_w, ah,
-        INK_DODGE, nil, nil, 2, 0.55, show_dodge)
+        INK_DODGE, nil, nil, 2, 0.55, show_dodge, self.root)
     self._rendered_dodge_ratio = show_dodge and clamp01(dodge_ratio) or nil
     local x, lo = 0, 0
     for i = 1, 4 do
@@ -1053,53 +1086,110 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     self._perk_expected_source = expected
 end
 
-local function hide_if_visible(p)
-    if p:visible() ~= false then p:set_visible(false) end
+-- Try each owned rectangle independently: a geometry failure must not stop
+-- the visibility write, nor prevent withdrawal of the other half. Alpha is
+-- only an emergency stop; a rejected hide still invalidates the render.
+local function hide_perk_part(root, p)
+    if not p or not alive(p) then return false end
+    if p:visible() == false then return true end
+    if p:parent() ~= root then return false end
+    p:set_visible(false)
+    return p:visible() == false
 end
 
--- Runtime-driven dodge bar. The local dodge sync reads the native radial_custom
--- leaf, supplies its ratio here, and only then leases the native leaf. Routing
--- the owned geometry through the ordinary layout keeps the certification table
--- coherent; the second return value lets the caller demand a fresh readback
--- before the lease. A nil ratio hides the owned bar and fails closed.
+local function mute_perk_part(root, p)
+    if p and alive(p) and p:parent() == root then p:set_alpha(0) end
+end
+
+local function withdraw_perk_part(root, p)
+    local ok, hidden = pcall(hide_perk_part, root, p)
+    if ok and hidden then return true end
+    pcall(mute_perk_part, root, p)
+    return false
+end
+
+local function perk_pair_owned(root, bg, fill)
+    return perk_part_owned(root, bg) and perk_part_owned(root, fill)
+end
+
+-- A managed publication only changes the blue pair. The full readback is
+-- also required at both edges: drift or a replaced verifier needs a layout.
+-- A lost owner or rejected write is a refusal, never a request to repaint.
+local function resize_dodge(self, bg, fill, wanted)
+    local expected, index, root = self._expected, self._perk_expected_index, self.root
+    if self.verify ~= full_gauge_verify or not index or self._perk_expected_source ~= expected
+        or not self:verify() then return nil end
+    if self.root ~= root or self._dodge_bg ~= bg or self._dodge_indicator ~= fill
+        or self._expected ~= expected or self._perk_expected_index ~= index
+        or not perk_pair_owned(root, bg, fill) then return false end
+    local base, d = expected[index[bg]], expected[index[fill]]
+    if not base or base.p ~= bg or not d or d.p ~= fill or base.visible ~= d.visible
+        or base.visible ~= (self._rendered_dodge_ratio ~= nil)
+        or d.x ~= base.x or d.y ~= base.y or d.h ~= base.h or not isfinite(base.w) or base.w <= 0 then
+        return nil
+    end
+    local visible = wanted ~= nil
+    local width = visible and base.w * wanted or 0
+    if fill:set_shape(base.x, base.y, width, base.h) == false then return false end
+    if visible ~= base.visible then
+        -- Keep the track at full width on retirement, as in a full layout.
+        -- Both visibility writes are retried independently on withdrawal.
+        if not visible and (not perk_part_owned(root, bg)
+            or bg:set_shape(base.x, base.y, base.w, base.h) == false) then return false end
+        if not perk_part_owned(root, bg) or bg:set_visible(visible) == false
+            or not perk_part_owned(root, fill) or fill:set_visible(visible) == false then return false end
+        base.visible, d.visible = visible, visible
+    end
+    d.w = width
+    -- Zero has no subsequent lease check. Detect a silent shape refusal here.
+    if not visible and not full_gauge_verify(self) then return false end
+    self._rendered_dodge_ratio = wanted
+    return true
+end
+
+local function both_visible(bg, fill)
+    return bg:visible() == true and fill:visible() == true
+end
+
+-- The second return asks the caller for a fresh readback before leasing.
 function G:apply_dodge(ratio, fresh_authoritative)
     if not self.root or not alive(self.root) then return false, false end
-    local bg = self._dodge_bg
-    local fill = self._dodge_indicator
-    if not bg or not alive(bg) or not fill or not alive(fill) then return false, false end
+    local bg, fill = self._dodge_bg, self._dodge_indicator
     local wanted = nil
     if isfinite(ratio) and ratio > 0 then wanted = clamp01(ratio) end
-    -- Only a strictly true, already validated fresh source may take precedence
-    -- over the captured health-effects channel. Any release (nil/zero) or a
-    -- legacy one-arg caller clears the authority so the old precedence returns.
     local authoritative = fresh_authoritative == true and wanted ~= nil
-    self._dodge_fresh_authoritative = authoritative
     local current = self._rendered_dodge_ratio
     local same = (wanted == nil and current == nil)
         or (wanted ~= nil and current ~= nil and math.abs(wanted - current) <= 1e-6)
+    self._dodge_fresh_authoritative = authoritative
     self._dodge_override = wanted
     self._dodge_hidden = (wanted == nil)
-    if same then
-        if wanted == nil then
-            if not pcall(hide_if_visible, bg) then pcall(function() bg:set_visible(false) end) end
-            if not pcall(hide_if_visible, fill) then pcall(function() fill:set_visible(false) end) end
+    if wanted or not same then
+        local ok, owned = pcall(perk_pair_owned, self.root, bg, fill)
+        if not ok or not owned then
+            self._render_ok = false
+        elseif same then
+            return true, false
+        else
+            local resized
+            if authoritative or not wanted then
+                ok, resized = pcall(resize_dodge, self, bg, fill, wanted)
+            end
+            if ok and resized == nil then ok = pcall(self._layout, self) end
+            if not ok or resized == false then self._render_ok = false end
         end
-        return true, false
     end
-    self:_layout()
     local now = self._rendered_dodge_ratio
-    local accepted = (wanted == nil and now == nil)
-        or (wanted ~= nil and now ~= nil and math.abs(wanted - now) <= 1e-6)
-    if not accepted or self._render_ok ~= true then return false, true end
-    local v1 = safe_get(function() return bg:visible() end)
-    local v2 = safe_get(function() return fill:visible() end)
-    local visible_ok
-    if wanted == nil then
-        visible_ok = v1 == false and v2 == false
-    else
-        visible_ok = v1 == true and v2 == true
+    if not wanted then
+        local back_hidden = withdraw_perk_part(self.root, bg)
+        local fill_hidden = withdraw_perk_part(self.root, fill)
+        self._rendered_dodge_ratio = nil
+        if not back_hidden or not fill_hidden or now ~= nil then self._render_ok = false end
+        return self._render_ok == true, not same
     end
-    return visible_ok == true, true
+    if not self._render_ok or not now or math.abs(wanted - now) > 1e-6 then return false, true end
+    local ok, visible = pcall(both_visible, bg, fill)
+    return ok and visible == true, true
 end
 
 local function dimension_matches(d, key, value)
@@ -1166,6 +1256,7 @@ local function expected_entry_valid(d, full)
 end
 
 local function verify_expected(self)
+    if not rails_match(self) then self._primitive_lost = true; return false end
     if self._skin and not self._skin:valid() then self._primitive_lost = true; return false end
     if self._value_surface and not value_bitmaps_valid(self) then return false end
     for _, d in ipairs(self._expected) do
@@ -1180,6 +1271,7 @@ function G:verify()
     local ok, result = pcall(verify_expected, self)
     return ok and result == true
 end
+full_gauge_verify = G.verify
 
 -- HUDTeammate's Leech notches follow the current radial animation, not
 -- necessarily the (unrounded) number printed beside the health gauge.
@@ -1256,38 +1348,37 @@ function G:apply_absorption_pulse(armor_alpha, health_alpha)
     return true
 end
 
--- File-scope helpers for the runtime-driven info-meter republish path so no
--- closures are allocated per publication. The parent probe is a protected
--- method call and the setter block is one protected function reached with
--- explicit arguments.
-local function info_meter_parent(p)
-    return p:parent()
-end
-
-local function info_meter_setters(p, x, y, w, h, visible, color, alpha, layer)
-    p:set_shape(x, y, w, h)
-    p:set_visible(visible)
-    if color then p:set_color(color) end
-    p:set_alpha(alpha)
-    if layer then p:set_layer(layer) end
-end
-
-local function republish_info_meter(d, p, root, base_x, base_y, base_h, w, visible)
-    if not p or not alive(p) then return false end
-    local ok_parent, parent = pcall(info_meter_parent, p)
-    if not ok_parent or parent ~= root then return false end
-    if d.x == base_x and d.y == base_y and d.w == w and d.h == base_h
-        and d.visible == visible then
-        local ok_valid, valid = pcall(expected_entry_valid, d)
-        if not ok_valid then return false end
-        if valid == true then return true end
+-- Read the old entry before using it as a delta. A repeated value still
+-- repairs drift; a changed width does not recolor a valid rectangle. Check
+-- the new geometry as well: Diesel setters can fail without throwing.
+local function apply_meter_part(d, p, root, x, y, h, w, visible)
+    if not perk_part_owned(root, p) then return false end
+    local prior = expected_entry_valid(d) and d or nil
+    if prior and d.x == x and d.y == y and d.w == w and d.h == h and d.visible == visible then
+        return perk_part_owned(root, p)
     end
-    local ok = pcall(info_meter_setters, p, base_x, base_y, w, base_h,
-        visible, d.color, d.alpha, d.layer)
-    if not ok then return false end
-    d.x, d.y, d.w, d.h = base_x, base_y, w, base_h
-    d.visible = visible
-    return true
+    if not apply_primitive(p, prior, x, y, w, h, visible, d.color, d.alpha, d.layer, root) then return false end
+    d.x, d.y, d.w, d.h, d.visible = x, y, w, h, visible
+    return expected_entry_valid(d) and perk_part_owned(root, p)
+end
+
+local function republish_info_meter(...)
+    local ok, applied = pcall(apply_meter_part, ...)
+    return ok and applied == true
+end
+
+-- A failed publication must also withdraw a half-painted pair. Keep the
+-- retained geometry: an ordinary capture can republish on these same parts.
+local function withdraw_meter_part(self, p)
+    local hidden = withdraw_perk_part(self.root, p)
+    local index = self._perk_expected_index
+    local pos = index and index[p]
+    local d = pos and self._expected and self._expected[pos]
+    if hidden and d and d.p == p and self._perk_expected_source == self._expected then
+        d.visible = false
+    else
+        self._render_ok = false
+    end
 end
 
 -- Runtime-driven manager publication for the cocaine info meter. The source is
@@ -1298,14 +1389,19 @@ end
 -- updating only the two owned shapes/visibility and their descriptor geometry
 -- while preserving RGB/layer/alpha and original identities. A nil source
 -- explicitly clears the publication without inventing data.
-function G:apply_info_meter(source)
+function G:apply_info_meter(source, withdraw)
     if source == nil then
         -- A clear is unconditional: a released lease must never leave a stale
         -- owned publication behind, even with a broken render state.
         self._info_meter_publication = nil
+        if withdraw and self.root and alive(self.root) then
+            self._info_meter_withdrawn = true
+            withdraw_meter_part(self, self._info_meter_bg)
+            withdraw_meter_part(self, self._info_meter_fill)
+        end
         return true
     end
-    if not self.root or not alive(self.root) then return false end
+    if not self.root or not alive(self.root) or not rails_match(self) then return false end
     if self._render_ok ~= true or type(self._expected) ~= "table" then return false end
     local index = self._perk_expected_index
     if self._perk_expected_source ~= self._expected or type(index) ~= "table" then return false end
@@ -1317,20 +1413,7 @@ function G:apply_info_meter(source)
     local total_ratio = source.total / source.max
     local fill_ratio = source.current / source.max
     if not isfinite(total_ratio) or not isfinite(fill_ratio) then return false end
-    local publication = self._info_meter_publication
-    if type(publication) ~= "table"
-        or publication.known ~= true
-        or publication.current ~= source.current
-        or publication.total ~= source.total
-        or publication.max ~= source.max then
-        publication = {
-            known = true,
-            current = source.current,
-            total = source.total,
-            max = source.max,
-        }
-        self._info_meter_publication = publication
-    end
+
     local e = self._reference_scale or math.min(self._w / 440, self._h / 42)
     if not isfinite(e) or e <= 0 then return false end
     local bg_pos = index[self._info_meter_bg]
@@ -1354,7 +1437,23 @@ function G:apply_info_meter(source)
         base_x, base_y, base_h, im_bg_w, show_im)
     local ok_fill = republish_info_meter(fd, self._info_meter_fill, self.root,
         base_x, base_y, base_h, im_fill_w, show_im)
-    return ok_bg and ok_fill
+    if not ok_bg or not ok_fill then return false end
+    self._info_meter_withdrawn = nil
+    local publication = self._info_meter_publication
+    if type(publication) ~= "table"
+        or publication.known ~= true
+        or publication.current ~= source.current
+        or publication.total ~= source.total
+        or publication.max ~= source.max then
+        publication = {
+            known = true,
+            current = source.current,
+            total = source.total,
+            max = source.max,
+        }
+        self._info_meter_publication = publication
+    end
+    return true
 end
 
 local function verify_perk_primitive(self, expected, index, p, parent)
@@ -1377,10 +1476,12 @@ end
 local function verify_perk_expected(self, kind, expected, index)
     if self._skin and not self._skin:valid() then return false end
     if not verify_perk_primitive(self, expected, index, self.root, self._parent) then return false end
-    if not verify_perk_primitive(self, expected, index, self._armor_bg) then return false end
-    if not verify_perk_primitive(self, expected, index, self.armor_fill) then return false end
-    if not verify_perk_primitive(self, expected, index, self._health_bg) then return false end
-    if not verify_perk_primitive(self, expected, index, self.health_fill) then return false end
+    local rails = self._rails
+    if not rails then return false end
+    for i = 1, #PERK_RAILS do
+        local p = self[PERK_RAILS[i]]
+        if p ~= rails[i] or not verify_perk_primitive(self, expected, index, p) then return false end
+    end
     local segments = self.health_segments
     if type(segments) ~= "table" then
         return false
@@ -1487,6 +1588,7 @@ function G:destroy()
     self._armor_cut, self._shield, self._cross = nil, nil, nil
     self.health_segments = nil
     self._expected = nil
+    self._rails = nil
     self._hp_measure, self._ar_measure = nil, nil
     self._perk_expected_index = nil
     self._perk_expected_source = nil
@@ -1508,6 +1610,7 @@ function G:destroy()
     self._info_meter_bg = nil
     self._info_meter_fill = nil
     self._info_meter_publication = nil
+    self._info_meter_withdrawn = nil
     self._dodge_bg = nil
     self._dodge_indicator = nil
     self._dodge_override = nil

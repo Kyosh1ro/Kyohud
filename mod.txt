@@ -77,6 +77,8 @@
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/pickups.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/interaction.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/notifications.lua" },
+    { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/subtitles.lua" },
+    { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/suspicion.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/actors.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/components/gauge.lua" },
     { "hook_id": "lib/managers/hudmanagerpd2",       "script_path": "lua/hud/player.lua" },

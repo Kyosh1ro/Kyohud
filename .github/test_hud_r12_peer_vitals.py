@@ -230,9 +230,9 @@ class PeerSignals(unittest.TestCase):
             with self.subTest(lang=lang):
                 boot(lang).execute(r'''
                     local t=P._condition_text
-                    damage._downed_timer=6.01;p.state='incapacitated';tick();tile('downed',words.ky_hud_alert_down..' 7s')
-                    p.state='fatal';tick();tile('downed',words.ky_hud_alert_down)
-                    p.state='standard';publish('in_custody','Custody');tick();tile('in_custody',words.ky_hud_alert_jail)
-                    assert(native:alpha()==0);publish('normal','');tick();tile('normal','')
+                    damage._downed_timer=6.01;p.state='incapacitated';tick();tile('downed','7s')
+                    p.state='fatal';tick();tile('downed','--')
+                    p.state='standard';publish('in_custody','Custody');tick();tile('in_custody','--')
+                    assert(native:alpha()==0);publish('normal','');tick();tile('normal','3')
                     assert(native:alpha()==.72 and not native:visible() and t==P._condition_text)
                 ''')

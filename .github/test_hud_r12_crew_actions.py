@@ -70,6 +70,36 @@ class CrewActionTests(unittest.TestCase):
 
 
 class CrewOrderTests(unittest.TestCase):
+    def test_third_order_uses_its_own_name_ink_and_leaves_world_marker_alone(self):
+        for host in (True, False):
+            for scale in (.95, 1, 1.05):
+                with self.subTest(host=host, scale=scale):
+                    vm = scene('french', f'server={str(host).lower()};kyohud.settings.hud_scale={scale}')
+                    vm.execute('''
+                        local slot=stock2._id
+                        local three=C._cards[3]
+                        assert(slot==3 and three._presented_actor.slot==slot)
+                        local name,hand=three._name_text,three._stop_icon
+                        local function check()
+                            local dot=three._peer_dot
+                            assert(three:verify() and C:_verify_render() and hand:visible() and world[slot])
+                            assert(not C._cards[1]._stop_icon:visible() and not C._cards[2]._stop_icon:visible())
+                            local _,y,_,h=name:text_rect()
+                            assert(math.abs(hand:y()+hand:h()/2-name:y()-y-h/2)<.01,'detached from actual glyphs')
+                            assert(dot:x()+dot:w()<hand:x() and hand:x()+hand:w()<name:x())
+                            assert(hand:y()>=three._backdrop:y() and hand:y()+hand:h()<three._hp_bg:y())
+                            assert(hand:parent()==three.root and hand==three._stop_icon)
+                        end
+                        local rect=name.text_rect
+                        function name:text_rect() local x,y,w,h=rect(self);return x,y+2.75,w,h end
+                        mgr:set_ai_stopped(slot,true);mv2._should_stay=true;check()
+                        step(.006);check();publish('mugshot_cuffed',slot);check()
+                        hand:set_shape(hand:x(),hand:y()+4,hand:w(),hand:h())
+                        assert(not three:verify());step(.6);check()
+                        mgr:set_ai_stopped(slot,false);mv2._should_stay=false
+                        assert(not hand:visible() and world[slot]==false and orders==2)
+                    ''')
+
     def test_orders_on_replacement_units_refresh_once_without_poll_drift(self):
         for host in (True, False):
             with self.subTest(host=host):

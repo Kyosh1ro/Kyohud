@@ -117,10 +117,10 @@ def replay(*, mod, originals=None, inject=None):
             # a deliberately broken original must still fail at the first divergence.
             seconds=trace[phase].get('remaining') if phase not in ('confirmed','exited') else None
             text, ink=lua.execute("""
-                local p=kyohud.hud.player; local label=p._condition_text
+                local p=kyohud.hud.player; local label=p._downs_text
                 return label:text(), p._root:visible() and p._root:alpha()>0 and label:visible() and label:alpha()==1
             """)
-            if not ink or (seconds and text != f'DOWN {seconds}s') or (not seconds and 'DOWN' in text):
+            if not ink or (seconds is not None and text != f'{seconds}s') or (seconds is None and text.endswith('s')):
                 raise AssertionError(f'{phase}: incorrect local phase ink {text!r}, visible={ink}')
         if mod and phase == 'downed':
             lua.execute('assert(s.calls.KH_ResetWeaponStreaks_on_downed==1 and not kyohud._weapon_streaks.test_sentinel)')

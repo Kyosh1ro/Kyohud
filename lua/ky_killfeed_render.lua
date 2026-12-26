@@ -744,6 +744,19 @@ do
         local root = source:panel()
         if not alive(root) or box:parent() ~= root or not root:visible() or not (root:alpha() > 0)
             or not box:visible() or not (box:alpha() > 0) then return end
+        local captions = KH.hud and KH.hud.subtitles
+        local v = captions and captions.active
+        if v and v.presenter == p and v.parent == root and alive(v.panel) and v.panel:parent() == root
+            and v.panel:visible() and v.panel:alpha() > 0 then
+            -- The gradient and its two rules occupy the entire rectangle,
+            -- including the side margins of a shorter second line.
+            local script = hud:script(PlayerBase.PLAYER_INFO_HUD_PD2)
+            if not (script and alive(script.panel)) then script = hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2) end
+            local parent = script and script.panel
+            local x, y = v.panel:world_position()
+            local l, t, r, b = project_screen_box(hud, parent, parent, source, x, y, v.panel:w(), v.panel:h(), true)
+            return l, t, r, b, parent
+        end
         local label = box:child("label")
         if not alive(label) or label:parent() ~= box or not label:visible() or not (label:alpha() > 0)
             or label:align() ~= "center" or label:vertical() ~= "bottom" then return end
@@ -802,6 +815,7 @@ do
                 or getmetatable(p) ~= overlay then return end
             KH._pending_subtitle_layout = refresh
         end
+        KH._subtitle_changed = changed
         for _, name in ipairs({"show_text", "show", "hide", "_on_resolution_changed", "destroy"}) do
             if type(overlay[name]) == "function" then Hooks:PostHook(overlay, name, "KH_Subtitle_" .. name, changed) end
         end

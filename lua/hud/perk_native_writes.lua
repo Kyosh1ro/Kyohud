@@ -262,12 +262,12 @@ end
 -- Drop the managed Maniac publication binding and the gauge's owned
 -- publication with it, so a stale applied source can never outlive the
 -- identity it was proven against.
-local function clear_maniac_publication(rt)
-    if rt._maniac_publication == nil then return end
+local function clear_maniac_publication(rt, withdraw)
+    if rt._maniac_publication == nil and not withdraw then return end
     rt._maniac_publication = nil
     local gauge = H.player and H.player._gauge
     if gauge and type(gauge.apply_info_meter) == "function" then
-        pcall(gauge.apply_info_meter, gauge, nil)
+        pcall(gauge.apply_info_meter, gauge, nil, withdraw)
     end
 end
 local function context(rt, entry, radial, kind)
@@ -295,13 +295,30 @@ local function context(rt, entry, radial, kind)
     end
     return rec
 end
+-- The manager can fail a final proof or lose the lease *after* applying
+-- the new ratio. Never leave a duplicate behind on this same publication;
+-- an obsolete transaction must not retire another player's replacement.
+local function withdraw_publication(rt, rec)
+    if not rt._perk_native_records or rt._perk_native_records[rec.kind] ~= rec
+        or rt._generation ~= rec.generation or rt._manager ~= rec.manager then return end
+    if rec.kind == "maniac" then
+        rec._maniac_source_unconfirmed = true
+        clear_maniac_publication(rt, true)
+    elseif rec.kind == "dodge" then
+        local gauge = H.player and H.player._gauge
+        if gauge and type(gauge.apply_dodge) == "function" then
+            pcall(gauge.apply_dodge, gauge, nil)
+        end
+        rec._dodge_ratio = nil
+    end
+end
 local function invalidate(rt, rec)
     rec.blocked = true
     rec.pending = nil
     rec.txn = nil
     rec.stable = nil
     rt:_h5_release_group(GROUPS[rec.kind])
-    if rec.kind == "maniac" then clear_maniac_publication(rt) end
+    withdraw_publication(rt, rec)
     local binding = rec.kind == "maniac" and rt._maniac_binding or nil
     if rec.kind == "absorption" then binding = rt._absorption_binding end
     if rec.kind == "dodge" then binding = rt._dodge_binding end
@@ -474,13 +491,7 @@ local function exit_txn(rt, rec, succeeded)
                 binding.leased = false
                 binding.certified = false
             end
-            if outcome == "fallback" then
-                local P = H.player
-                local gauge = P and P._gauge
-                if gauge and type(gauge.apply_dodge) == "function" then
-                    pcall(gauge.apply_dodge, gauge, nil)
-                end
-            end
+            if outcome == "fallback" then withdraw_publication(rt, rec) end
             rec.pending = nil
             rec.stable = nil
             rec._dodge_ratio = nil
@@ -503,7 +514,7 @@ local function exit_txn(rt, rec, succeeded)
                 binding.leased = false
                 binding.certified = false
             end
-            clear_maniac_publication(rt)
+            withdraw_publication(rt, rec)
             rec.pending = nil
             rec.stable = nil
             return
@@ -544,6 +555,7 @@ local function exit_txn(rt, rec, succeeded)
     end
     if not verify_ok or verify_value ~= true then
         clear_binding(rt, rec)
+        withdraw_publication(rt, rec)
         rec.pending = nil
         rec.stable = nil
         return
@@ -553,7 +565,7 @@ local function exit_txn(rt, rec, succeeded)
             -- The lease was returned before the native write. Until a fresh
             -- source agrees again, ordinary sync must not re-mask using the
             -- last player snapshot (including updates without a new capture).
-            rec._maniac_source_unconfirmed = true
+            withdraw_publication(rt, rec)
             rt:_release_local_maniac()
         else
             clear_binding(rt, rec)
@@ -1022,6 +1034,12 @@ local function maniac_manager_call(rt, current, mgr, peer, data, ...)
                     rt:_sync_local_maniac()
                 end
             end
+        end
+        -- No prior lease: a failed first paint or acquisition never reaches
+        -- exit_txn. Retire only this record's owned rectangles here as well.
+        local state = rt._h5_groups and rt._h5_groups[GROUPS.maniac]
+        if entry_now == entry and radial_now == radial and (not state or state._release_pending) then
+            withdraw_publication(rt, rec)
         end
         return unpack(result, 2, result.n)
     end

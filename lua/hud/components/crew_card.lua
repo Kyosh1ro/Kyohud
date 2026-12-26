@@ -1595,23 +1595,13 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     local rank_str = is_bot and localized("ky_hud_crew_ai", "AI") or fmt_rank_level(actor)
     local stay = is_bot and actor.stopped and resolve_icon("ai_stopped")
     local hand = self._stop_icon
-    if stay and stay.ok and _bind_icon(self, hand, "_stop_ic", stay, true) then
-        local sx, sy = middle + 14*e, identity_y + 2*e
-        shape(hand, sx, sy, 10*e, 20*e)
-        write_color(hand, WHITE)
-        set_alpha(hand, 1)
-        set_visible(hand, true)
-        expect_rect(exp, "stop_geo", sx, sy, 10*e, 20*e)
-        exp.stop_texture, exp.stop_color = stay.texture, store_color(WHITE)
-    else
-        set_visible(hand, false)
-    end
+    local show_hand = stay and stay.ok and _bind_icon(self, hand, "_stop_ic", stay, true)
     if is_bot and alert then
         rank_str = localized("ky_hud_alert_" .. alert[1], alert[2])
         if actor.bot_seconds and not actor.bot_native_timer then rank_str = rank_str .. " " .. actor.bot_seconds end
         exp.bot_alert = true
     end
-    if is_bot and actor.stopped and not exp.stop_geo then
+    if is_bot and actor.stopped and not show_hand then
         rank_str = localized("ky_hud_ai_stay", "HOLD") .. " " .. rank_str
     end
 
@@ -1643,7 +1633,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     exp.rank_text = {text = rank_str, fsize = rank_sz}
     exp.rank_text_color = store_color(rank_clr)
 
-    local name_x = dot_x + dot_size + (exp.stop_geo and 18 or 8)*e
+    local name_x = dot_x + dot_size + (show_hand and 18 or 8)*e
     if exp.bot_alert and column then
         exp.bot_icon_x = rank_x - 24*e
         rank_x = exp.bot_icon_x
@@ -1662,6 +1652,19 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     local nm_tr_x, nm_tr_y, nm_tr_w, nm_tr_h = self._name_text:text_rect()
     if not (finite(nm_tr_y) and finite(nm_tr_h)) then nm_tr_y, nm_tr_h = 0, r0.h end
     local name_ink_cy = identity_y + nm_tr_y + nm_tr_h * 0.5
+    -- Keep the order in this card's gutter, centered on the measured name
+    -- (not the nominal line box, the slot index or a world-space label).
+    if show_hand then
+        local sx, sy = dot_x + dot_size + 4*e, name_ink_cy - 10*e
+        shape(hand, sx, sy, 10*e, 20*e)
+        write_color(hand, WHITE)
+        set_alpha(hand, 1)
+        set_visible(hand, true)
+        expect_rect(exp, "stop_geo", sx, sy, 10*e, 20*e)
+        exp.stop_texture, exp.stop_color = stay.texture, store_color(WHITE)
+    else
+        set_visible(hand, false)
+    end
     local dot_y = name_ink_cy - dot_size * 0.5
     shape(self._peer_dot, dot_x, dot_y, dot_size, dot_size)
     set_visible(self._peer_dot, true)

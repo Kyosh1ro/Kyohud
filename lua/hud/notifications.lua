@@ -36,7 +36,12 @@ end
 -- HUDManager loads the two scripts on different workspaces. Keep all ink
 -- and the gradient in the safe script; the two flat ends never cover it.
 local EDGE_NAME = "kyohud_notice_edges"
-local LEFT_ALPHA, RIGHT_ALPHA = .86, .31
+-- Choose representable values up front, including the first animation sample.
+-- Keep strict readback: an ignored setter still fails, even during a fade.
+local function opacity(value)
+    return math.floor(value*255+.5)/255
+end
+local LEFT_ALPHA, RIGHT_ALPHA = opacity(.86), opacity(.31)
 -- Keep the plate, its ends and the retained title on the same RGB byte grid.
 local BG_R, BG_G, BG_B = 8/255, 11/255, 15/255
 local GOLD_G, GOLD_B = 201/255, 87/255
@@ -194,11 +199,12 @@ end
 
 local function label(panel, name, value, x, y, w, h, size, color, align)
     local font = tweak_data.hud.medium_font_noshadow or tweak_data.hud_present.text_font
+    size = math.floor(size+.5)
     local text = panel:text({name=name, text=value, font=font, font_size=size, color=color,
         align=align, vertical="center", x=x, y=y, w=w, h=h, layer=3, wrap=false})
     local _, _, tw, th = text:text_rect()
     if tw > w or th > h then
-        size = size * math.min(w/tw, h/th) * .98
+        size = math.floor(size * math.min(w/tw, h/th) * .98)
         text:set_font_size(size)
         _, _, tw, th = text:text_rect()
     end
@@ -300,11 +306,21 @@ local function announcement_label(v,name,text,value,y,h,size)
         and tw>0 and th>0 and tw<=w+.5 and th<=h+.5
 end
 
+-- Reserve the same band for the detection meter even between announcements.
+-- A new objective should not move the meter while the player is watching it.
+local ANNOUNCE_Y, ANNOUNCE_HEIGHT = .326, 70
+function M:announcement_bottom(w,h)
+    return h*ANNOUNCE_Y + ANNOUNCE_HEIGHT*math.min(w/1280,h/900)*.5
+end
+
 local function announcement_ink(v)
     local h,split=v.band_height,v.split
-    return v.panel:layer()==30 and shape(v.panel,0,v.height*.326-h/2,v.width,h)
-        and announcement_label(v,"body",v.body,v.body_text,split,h-split,v.body_size)
-        and (split==0 or announcement_label(v,"title",v.title,v.title_text,2*v.scale,split,v.title_size))
+    if v.panel:layer()~=30 or not shape(v.panel,0,v.height*ANNOUNCE_Y-h/2,v.width,h) then return false,"panel" end
+    if not announcement_label(v,"body",v.body,v.body_text,split,h-split,v.body_size) then return false,"body" end
+    if split~=0 and not announcement_label(v,"title",v.title,v.title_text,2*v.scale,split,v.title_size) then
+        return false,"title"
+    end
+    return true
 end
 
 local function compose(v, title, body)
@@ -314,8 +330,8 @@ local function compose(v, title, body)
     assert(e > 0 and not parent:child(v.name) and parent:visible() and parent:alpha() > 0)
     if key == "wave" or key == "challenge" then return gold_band(v,title,body,w,h,e) end
     local hint = key == "hint"
-    local height = (hint and 44 or 70)*e
-    local p = parent:panel({name=v.name,x=0,y=h*(hint and .234 or .326)-height/2,
+    local height = (hint and 44 or ANNOUNCE_HEIGHT)*e
+    local p = parent:panel({name=v.name,x=0,y=h*(hint and .234 or ANNOUNCE_Y)-height/2,
         w=w,h=height,layer=30,visible=false})
     v.panel = p
     local gold, white = Color(1,1,GOLD_G,GOLD_B), Color(1,1,1,1)
@@ -338,7 +354,7 @@ local function compose(v, title, body)
         ignored,v.body_size=label(p,"body",body,x,split,w-2*x,height-split,30*e,white,"left")
         -- The coroutine starts immediately, before its first dt. A graphical
         -- reflow keeps the existing fade rather than restarting the message.
-        v.alpha = v.alpha or .01
+        v.alpha = v.alpha or opacity(.01)
         p:set_alpha(v.alpha)
         assert(near(p:alpha(),v.alpha))
     end
@@ -348,27 +364,32 @@ local function compose(v, title, body)
     v.body, v.title = assert(p:child("body")), p:child("title")
     v.body_text, v.title_text = body, title
     v.width, v.height = w,h
-    return hint or (announcement_ink(v) and backdrop(v,p:alpha()))
+    if hint then return true end
+    local valid,reason=announcement_ink(v)
+    if not valid then return false,reason end
+    if not backdrop(v,p:alpha()) then return false,"backdrop" end
+    return true
 end
 
 local function build(v, title, body)
-    local ok, valid = pcall(compose, v, title, body)
-    if not ok or not valid then release(v); return end
+    local ok, valid, reason = pcall(compose, v, title, body)
+    if not ok or not valid then release(v); return nil,reason or "compose" end
     M[v.key] = v
     return v
 end
 local function start(owner, surface, key, has_title, hint)
     -- show() stops the preceding hint animation without invoking show_done.
     if key == "hint" and M.hint and M.hint.owner == owner then release(M.hint) end
-    if not enabled() or surface:visible() or owner._hud_panel ~= rt._parent_panel then return end
+    if not enabled() then return nil,"inactive" end
+    if surface:visible() or owner._hud_panel ~= rt._parent_panel then return nil,"surface" end
     if M[key] and M[key].owner ~= owner then release(M[key]) end
-    if M[key] then return end
+    if M[key] then return nil,"busy" end
     local title, body
     if key == "hint" then
         if owner ~= managers.hud._hud_hint or surface ~= owner._hint_panel then return end
         body = hint
     else
-        if owner ~= managers.hud._hud_presenter or owner._hud_panel:child("present_panel") ~= surface then return end
+        if owner ~= managers.hud._hud_presenter or owner._hud_panel:child("present_panel") ~= surface then return nil,"owner" end
         title = has_title and owner._bg_box:child("title"):text() or nil
         body = owner._bg_box:child("text"):text()
     end
@@ -392,7 +413,8 @@ local function frame(v, alpha)
     end
     if v.parent~=rt._root_panel or not attached(v) then return false end
     if v.key=="announce" then
-        if not announcement_ink(v) then return false end
+        local valid,reason=announcement_ink(v)
+        if not valid then return false,reason end
     elseif v.width ~= v.parent:w() or v.height ~= v.parent:h() or not readable(v.body,v.body_text) then
         return false
     end
@@ -404,8 +426,9 @@ local function frame(v, alpha)
         v.panel:set_alpha(alpha)
         v.alpha=alpha
     end
-    return v.panel:visible() and v.parent:visible() and near(v.panel:alpha(),alpha)
-        and (v.key=="hint" or backdrop(v,alpha))
+    if not v.panel:visible() or not v.parent:visible() or not near(v.panel:alpha(),alpha) then return false,"fade" end
+    if v.key~="hint" and not backdrop(v,alpha) then return false,"backdrop" end
+    return true
 end
 
 -- Runtime layout/visibility can change without the animation receiving dt.
@@ -421,6 +444,18 @@ function M:layout_announcement(show)
     drop_edges(v)
 end
 
+-- Synchronous boundaries only: opt-in timing must not include coroutine suspension.
+function M:open_announcement(owner,panel,has_title)
+    local ok,v,reason=pcall(start,owner,panel,"announce",has_title)
+    if not ok then return nil,"source" end
+    return v,reason
+end
+function M:advance_announcement(v,alpha)
+    local ok,shown,reason=pcall(frame,v,alpha)
+    if not ok or not shown then return false,reason or "frame" end
+    return true
+end
+
 local function playback(v, seconds, hint)
     local elapsed, closing = 0, nil
     while true do
@@ -433,8 +468,15 @@ local function playback(v, seconds, hint)
             closing = closing-dt
             if closing <= 0 then release(v); return end
         end
-        local ok, valid = pcall(frame,v,math.min(1,math.max(.01,elapsed/.12),closing and closing/.18 or 1))
-        if not ok or not valid then
+        local alpha=math.min(1,math.max(.01,elapsed/.12),closing and closing/.18 or 1)
+        local valid
+        if hint then
+            local ok,shown=pcall(frame,v,opacity(alpha))
+            valid=ok and shown
+        else
+            valid=M:advance_announcement(v,opacity(alpha))
+        end
+        if not valid then
             release(v)
             if not closing then return seconds == -1 and -1 or math.max(.01,seconds-elapsed) end
             return
@@ -445,8 +487,8 @@ end
 local present = stock(HUDPresenter,"_animate_present_information","hudpresenter")
 if present then
     Hooks:OverrideFunction(HUDPresenter,"_animate_present_information",function(owner,panel,params)
-        local ok,v = pcall(start,owner,panel,"announce",params.has_title)
-        if not ok or not v then return present(owner,panel,params) end
+        local v = M:open_announcement(owner,panel,params.has_title)
+        if not v then return present(owner,panel,params) end
         local left,cancelled = playback(v,params.seconds,false)
         if cancelled then return end
         if left then
@@ -455,6 +497,7 @@ if present then
         end
         params.done_cb()
     end)
+    M.presenter_installed = true
 end
 local show = stock(HUDHint,"_animate_show","hudhint")
 if show then

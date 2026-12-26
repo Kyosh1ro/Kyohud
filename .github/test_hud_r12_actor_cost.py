@@ -1,8 +1,71 @@
-"""Perk relays must reread the live channel, not clone the whole actor every frame."""
+"""Reread actor data without cloning the actor or making a reader per field."""
 import unittest
 
+from test_hud_crew_transient import mounted
 from test_hud_local_stoic import combat
 from test_hud_perk_native_writes import fixture
+
+
+class ActorReaderCost(unittest.TestCase):
+    def test_crew_coverage_ammo_and_local_color_keep_readers_but_not_answers(self):
+        vm = mounted()
+        counts = vm.execute(r'''
+            local a=kyohud.hud.actors
+            local m,pm,net=managers.hud,managers.player,managers.network
+            local session=net:session()
+            local slot,id=2,2
+            local pos,token=a:crew_native_occupant(slot,id)
+            assert(pos==2 and token and card._name_text:text()=='AlPhA' and R._h5_groups.crew_2)
+            local reads,base=0,net.session
+            net.session=function(s) reads=reads+1;return base(s) end
+            -- Count distinct protected readers created *after* initial dispatch.
+            local function track(run)
+                local raw,seen,first,count=pcall,{},0,0
+                pcall=function(f,...)
+                    if not seen[f] then seen[f]=true;count=count+1 end
+                    return raw(f,...)
+                end
+                for i=1,10 do run(i); if i==1 then first=count end end
+                pcall=raw
+                assert(first>0)
+                return count-first
+            end
+            local out={}
+            local targets=track(function()
+                a:write_crew_native_coverage(out)
+                local row=out[pos]
+                assert(row.valid and row.occupant_token==token and row.ammo1 and row.ammo2)
+                assert(row.cables and row.deployable and row.projectile)
+            end)
+            -- Three occupants plus two ammo and three equipment channels per call.
+            assert(reads==80,reads)
+            local who=session:local_peer():id()
+            local palette={[who]=Color(.2,.3,.4)}
+            tweak_data.chat_colors=palette
+            local owner=track(function(i)
+                palette[who]=Color(i/10,.3,.4)
+                assert(a:get_local_peer_color().r==i/10 and a._is_active_manager(m))
+            end)
+            local ammo=track(function(i) pm:set_synced_ammo_info(id,1,30,i,90+i,150) end)
+            local reg=pm._global.synced_ammo_info
+            local peer=reg[id]
+            reg[id]={[1]={30,18,40,67},[2]=peer[2]}
+            a:write_crew_native_coverage(out);assert(out[pos].valid and not out[pos].ammo1 and out[pos].ammo2)
+            reg[id]=peer
+            net.session=function() error('session unavailable') end
+            assert(not a:crew_native_occupant(slot,id));a:write_crew_native_coverage(out);assert(not out[pos].valid)
+            net.session=base
+            local realpeer=session._peers[id];session._peers[id]={}
+            assert(not a:crew_native_occupant(slot,id));session._peers[id]=realpeer
+            local criminals=managers.criminals;managers.criminals={}
+            assert(not a:crew_native_occupant(slot,id));managers.criminals=criminals
+            managers.hud={};assert(not a:crew_native_occupant(slot,id) and not a._is_active_manager(m));managers.hud=m
+            a:write_crew_native_coverage(out);assert(out[pos].valid and out[pos].ammo1)
+            update(2.07);assert(C._cards[pos]==card and card.root:visible() and C:_verify_render() and R._h5_groups.crew_2)
+            assert(card._weapon_text:text()=='010' and card._reserve_text:text()=='/090')
+            return targets,owner,ammo
+        ''')
+        self.assertEqual(counts, (0, 0, 0))
 
 
 WATCH = '''

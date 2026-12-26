@@ -4,8 +4,8 @@ Tests the downs icon (heart) using guis/dlcs/chico/textures/pd2/specialization/i
 with crop {64,0,64,64} from hudlist_catalog line 446 (passive_health_regen perk_icon(1,0,chico)).
 
 Owned P._downs_icon Bitmap; visible capsule backing, number retained native fitting.
-Heart geometry: x=24*rootw, y=206*rootw, size=16*rootw where rootw=player_root_w/380, ge=(360/440)*rootw.
-Downs number at x=42*rootw, w=32*rootw, same font size 24*ge center preserved.
+Heart geometry: x=38*rootw, y=192*rootw, size=16*rootw where rootw=player_root_w/380, ge=(360/440)*rootw.
+Downs number at x=30*rootw, w=32*rootw, same font size 24*ge center preserved.
 
 Both resource APIs Bitmap:texture_name/set_image actual. Native getter texture_rect unavailable,
 use fixture observations only.
@@ -83,7 +83,7 @@ class DownsHeartIconTests(unittest.TestCase):
         ''')
 
     def test_heart_count_visible_on_owned_background(self):
-        """The compact horizontal variant has the same backing as the joined tile."""
+        """The compact vertical variant has the same backing as the joined tile."""
         lua, ok = mounted_with_heart_texture()
         self.assertTrue(ok, "crew+weapons+equipment must load")
         lua.execute(SETUP)
@@ -106,7 +106,7 @@ class DownsHeartIconTests(unittest.TestCase):
         ''')
 
     def test_heart_geometry_scalar_snapshots(self):
-        """Heart geometry x=24*rootw, y=206*rootw, size=16*rootw preserves gauge font colors."""
+        """Heart geometry x=38*rootw, y=192*rootw, size=16*rootw preserves gauge font colors."""
         lua, ok = mounted_with_heart_texture()
         self.assertTrue(ok, "crew+weapons+equipment must load")
         lua.execute(SETUP)
@@ -117,8 +117,8 @@ class DownsHeartIconTests(unittest.TestCase):
             local ge = (360/440) * rootw
             
             -- Expected heart geometry
-            local exp_x = 24 * rootw
-            local exp_y = (187 + 27 - 8) * rootw
+            local exp_x = 38 * rootw
+            local exp_y = 192 * rootw
             local exp_size = 16 * rootw
             
             -- Verify heart icon geometry
@@ -127,15 +127,15 @@ class DownsHeartIconTests(unittest.TestCase):
             local hw = P._downs_icon:w()
             local hh = P._downs_icon:h()
             
-            assert(math.abs(hx - exp_x) < 0.05, 'RED: heart x must be 24*rootw')
-            assert(math.abs(hy - exp_y) < 0.05, 'RED: heart y must be 206*rootw')
+            assert(math.abs(hx - exp_x) < 0.05, 'RED: heart x must be 38*rootw')
+            assert(math.abs(hy - exp_y) < 0.05, 'RED: heart y must be 192*rootw')
             assert(math.abs(hw - exp_size) < 0.05, 'RED: heart w must be 16*rootw')
             assert(math.abs(hh - exp_size) < 0.05, 'RED: heart h must be 16*rootw')
             
-            -- Verify downs number geometry: x=42*rootw, w=32*rootw
+            -- Verify downs number geometry: x=30*rootw, w=32*rootw
             local nx = P._downs_text:x()
             local nw = P._downs_text:w()
-            assert(math.abs(nx - 42*rootw) < 0.05, 'RED: number x must be 42*rootw')
+            assert(math.abs(nx - 30*rootw) < 0.05, 'RED: number x must be 30*rootw')
             assert(math.abs(nw - 32*rootw) < 0.05, 'RED: number w must be 32*rootw')
             
             -- Verify font size 24*ge preserved

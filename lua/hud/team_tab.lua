@@ -45,12 +45,13 @@ local function repaint_cards(hud)
     return ok
 end
 
-local function ordinary()
+local function supported(screen)
     if _G.IS_VR then return false end
     if not KH.settings or KH.settings.enable_team_tab ~= true then return false end
     if not managers.job:has_active_job() then return false end
     if managers.job:current_job_id() == "safehouse" then return false end
-    if managers.skirmish:is_skirmish() then return false end
+    local holdout = getmetatable(screen) == HUDStatsScreenSkirmish
+    if holdout ~= (managers.skirmish:is_skirmish() == true) then return false end
     if managers.crime_spree:is_active() then return false end
     if managers.mutators:are_mutators_active() then return false end
     return true
@@ -99,7 +100,7 @@ end
 
 local function build(a)
     local screen, hud = a.screen, a.hud
-    if not ordinary() then return end
+    if not supported(screen) then return end
     if hud ~= managers.hud then return false end
     if hud._hud_statsscreen ~= screen then return false end
     local native = hud:script(hud.STATS_SCREEN_FULLSCREEN)
@@ -158,7 +159,10 @@ end
 -- A HUD overriding the stock presentation owns it. Do not bypass BLT hooks or
 -- a foreign replacement, even if it happens to leave the same native children.
 local function native_methods(screen)
-    if not HUDStatsScreen or getmetatable(screen) ~= HUDStatsScreen then return nil end
+    local class = getmetatable(screen)
+    local holdout = HUDStatsScreenSkirmish and class == HUDStatsScreenSkirmish
+    if not HUDStatsScreen or (class ~= HUDStatsScreen and not holdout) then return nil end
+    if holdout and class.super ~= HUDStatsScreen then return nil end
     if not debug or not debug.getinfo then return nil end
     local original = {}
     for _, key in ipairs({"init", "show", "hide", "update", "loot_value_updated", "on_ext_inventory_changed", "recreate_left",
@@ -168,7 +172,8 @@ local function native_methods(screen)
         if type(fn) ~= "function" then return nil end
         local info = debug.getinfo(fn, "S")
         local src = info and info.source and info.source:lower():gsub("\\", "/"):gsub("%.lua$", "") or ""
-        if not src:match("lib/managers/hud/newhudstatsscreen$") or src:find("/mods/",1,true) then
+        local source = holdout and key == "recreate_left" and "hudstatsscreenskirmish" or "newhudstatsscreen"
+        if not src:match("lib/managers/hud/" .. source .. "$") or src:find("/mods/",1,true) then
             return nil
         end
         original[key] = fn
@@ -209,8 +214,9 @@ function routes:hide(...)
 end
 
 local function same_writers(a)
+    if a.class ~= getmetatable(a.screen) or a.class ~= HUDStatsScreen and a.class ~= HUDStatsScreenSkirmish then return false end
     for key, fn in pairs(a.original) do
-        if HUDStatsScreen[key] ~= fn then return false end
+        if a.class[key] ~= fn then return false end
         if rawget(a.screen, key) ~= routes[key] then return false end
     end
     return true
@@ -234,7 +240,7 @@ local function arm(hud)
     disarm()
     local ok, original = pcall(native_methods, screen)
     if ok and original then
-        armed = {hud = hud, screen = screen, original = original}
+        armed = {hud = hud, screen = screen, class = getmetatable(screen), original = original}
         screen.show = routes.show
     end
 end

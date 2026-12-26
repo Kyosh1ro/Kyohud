@@ -33,7 +33,6 @@ local PLAYER_ROOT_NAME = "kyohud_player_panel"
 local GAUGE_NAME = "kyohud_player_gauge"
 local DOWNS_NAME = "kyohud_player_downs"
 local CONDITION_NAME = "kyohud_player_condition"
-local DOWN_PLATE = "kyohud_down_plate"
 
 local DOWNS_LABEL_NAME = "kyohud_player_downs_label"
 local DOWNS_ICON_NAME = "kyohud_player_downs_icon"
@@ -216,64 +215,29 @@ local PLAYER_FONT = "fonts/font_medium_mf"
 local VERIFY_LAYOUT_TOKEN = {}
 local retained_verify_layout = nil
 
--- Only siblings on this canvas can reserve space above the gauge. Equipment
--- publishes a new top when a temporary recharge/activity row appears or ends.
-local function down_top(self, lc)
-    local w, e = kyohud.hud.weapons, kyohud.hud.equipment
-    local top = lc.h - 54*lc.e
-    if w and w._mounted and w._parent == self._parent_panel and w._layout_cache and is_finite(w._layout_cache.y) then
-        top = math.min(top, w._layout_cache.y - lc.y)
-    end
-    if e and e._mounted and e._parent == self._parent_panel and e._layout and is_finite(e._layout.y) then
-        top = math.min(top, e._layout.y - lc.y)
-    end
-    return top
-end
-
+-- Only captions without a usable symbol require a separate text lane.
+-- The end cell and its timer never move with equipment or subtitle pages.
 local function condition_box(lc)
-    local e = lc.e
-    if lc.down_top then
-        return lc.w + lc.left + (lc.joined and 2*e or 0) - 176*e, lc.condition_y, 176*e, 30*e
-    end
-    return lc.left + DOWNS_RESERVE*e, lc.condition_y or 0, REF_W*e, 26*e
+    return lc.left + DOWNS_RESERVE*lc.e, lc.condition_y or 0, REF_W*lc.e, 26*lc.e
 end
 
--- The background and caption share one footprint, including subtitle avoidance.
 function P:sync_subtitle_condition(apply)
     local lc = self._layout_cache
     if not lc then return end
-    local old = lc.down_top
-    local top = self._status_kind == "mugshot_downed" and down_top(self, lc) or nil
-    local e, region = lc.e, kyohud._subtitle_bounds
-    local y = top and top-32*e or 0
-    lc.down_top = top
+    local region, y = kyohud._subtitle_bounds, 0
     local x, _, w, h = condition_box(lc)
     if region and panel_alive(self._parent_panel) then
         local status, parent = safe_call(self._parent_panel, "parent")
         if status == CALL_OK and parent == region.parent then
-            local limit = top and top-2*e or 92*e
-            y = region:place(lc.x-lc.left+x, lc.y+y, w, h, lc.y, lc.y+limit, not top) - lc.y
+            y = region:place(lc.x-lc.left+x, lc.y, w, h, lc.y, lc.y+92*lc.e, true) - lc.y
         end
     end
-    if y == (lc.condition_y or 0) and old == top then return end
+    if y == (lc.condition_y or 0) then return end
     lc.condition_y = y
     self._carry_stack = nil
     if self._pickup_row then self._pickup_row.dirty = true end
     if apply and panel_alive(self._condition_text) then
         safe_call(self._condition_text, "set_shape", x, y, w, h)
-        if top and panel_alive(self._down_plate) then safe_call(self._down_plate, "set_shape", x, y, w, h) end
-        if top or old then
-            safe_call(self._condition_text, "set_align", top and "center" or "left")
-            if not self:verify() and panel_alive(self._root) then safe_call(self._root, "set_visible", false) end
-        end
-    end
-end
-
--- Called after the loadout has rendered and before priority/lease decisions.
-function P:sync_down_dock()
-    local lc = self._layout_cache
-    if lc and self._render_verified and lc.down_top ~= down_top(self, lc) then
-        self:sync_subtitle_condition(true)
     end
 end
 
@@ -289,41 +253,44 @@ function P:_desired_layout(purpose)
     local ge = (360 / 440) * e
     local box_h = 54 * e
     local joined = lc.joined
-    local text_h = 24*ge
+    local text_fs, text_h = 24*ge, 24*ge
     local metrics = self._downs_metrics
     if metrics and metrics.primitive==self._downs_text and metrics.text==self._exp_downs_text
-        and metrics.fs==24*ge then text_h=math.max(text_h,metrics.height) end
+        and metrics.fs==24*ge then
+        text_fs = metrics.effective
+        text_h = math.max(text_fs, metrics.height)
+    end
     if purpose == VERIFY_LAYOUT_TOKEN and retained_verify_layout then
         local rr = retained_verify_layout.root
         local rdt = retained_verify_layout.downs_text
         if rr.x == x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h
-            and retained_verify_layout.joined == joined
+            and retained_verify_layout.joined == joined and retained_verify_layout.downs_text_fs == text_fs
             and retained_verify_layout.condition_text.x == cx and retained_verify_layout.condition_text.y == cy then
             return retained_verify_layout
         end
     end
     -- Joined cell origin y=106+8; centers at 16.5 and 43.
-    local center_y = joined and 157*e or h-box_h/2
+    local center_y = joined and 157*e or h-16*e
     -- Downs content sits 12e from the right edge of the owned canvas.
     local downs_right = w - 12*e
-    local center_x = downs_right - 16*e
+    local center_x = joined and downs_right - 16*e or 46*e
     local text_y = center_y-text_h/2
-    local text_x = joined and center_x-16*e or 42*e
+    local text_x = center_x-16*e
     local dl = {
         joined = joined,
         root = { x = x, y = lc.y, w = w, h = h },
         gauge = { x = joined and 0 or DOWNS_RESERVE * e, y = h-box_h, w = joined and w or gauge_w, h = box_h },
         gauge_scale = ge,
-        downs_box = { x = joined and text_x or 14*e, y = joined and 114*e or center_y-13*ge,
-                      w = (joined and 32 or 64)*e, h = joined and 60*e or 26*ge },
+        downs_box = { x = text_x, y = joined and 114*e or h-box_h,
+                      w = 32*e, h = joined and 60*e or box_h },
         downs_label = { x = text_x, y = text_y, w = 32*e, h = text_h },
-        downs_icon = { x = joined and center_x-8*e or 24*e, y = joined and 122.5*e or center_y-8*e, w = 16*e, h = 16*e },
+        downs_icon = { x = center_x-8*e, y = joined and 122.5*e or h-49*e, w = 16*e, h = 16*e },
         downs_text = { x = text_x, y = text_y, w = 32*e, h = text_h },
         condition_text = {x=cx, y=cy, w=cw, h=ch},
         font = PLAYER_FONT,
 
         downs_label_fs = 24*ge,
-        downs_text_fs = 24*ge,
+        downs_text_fs = text_fs,
         condition_text_fs = 22*e,
     }
     if purpose == VERIFY_LAYOUT_TOKEN then retained_verify_layout = dl end
@@ -336,7 +303,7 @@ function P:_apply_layout()
     local dl = self:_desired_layout()
     if not dl then return end
     -- Retain the localized label primitive hidden for lifecycle compatibility.
-    -- The visible badge contains only the native remaining-count number.
+    -- Only the live count or the matching status clock occupies the value line.
     self._downs_measure_valid = false
     if self._downs_text and panel_alive(self._downs_text) then
         local ok, measured = pcall(function()
@@ -403,10 +370,9 @@ end
 function P:_resolve_condition_str(snapshot, checked)
     local hud = kyohud.hud
     local live = hud.actors and hud.actors._local_unit
-    local kind = live and snapshot and (snapshot.local_phase or snapshot.condition_icon)
+    local kind = snapshot and (snapshot.local_phase or live and snapshot.condition_icon)
     local caption = live and snapshot and snapshot.condition_text
-    local seconds = kind and snapshot.local_seconds
-    if checked and kind == self._status_kind and caption == self._status_source and seconds == self._status_seconds then
+    if checked and kind == self._status_kind and caption == self._status_source then
         return self._exp_condition_text, true
     end
     local style = hud.crew_card and hud.crew_card.condition_style
@@ -418,14 +384,14 @@ function P:_resolve_condition_str(snapshot, checked)
         text = usable_caption(caption) and caption or loc_text("ky_hud_player_unknown_condition")
         if not usable_caption(text) then text = "UNKNOWN" end
     end
-    if seconds then text = text .. " " .. seconds .. "s" end
-    return text, false, kind, caption, seconds, tint, art
+    -- Keep the localized fallback when an atlas or a third-party state is unknown.
+    return art and "" or text, false, kind, caption, tint, art
 end
 
 local function present_status(self, snapshot, checked)
-    local text, unchanged, kind, caption, seconds, tint, art = self:_resolve_condition_str(snapshot, checked)
-    if unchanged then return end
-    self._status_kind, self._status_source, self._status_seconds = kind, caption, seconds
+    local text, unchanged, kind, caption, tint, art = self:_resolve_condition_str(snapshot, checked)
+    if unchanged then return true end
+    self._status_kind, self._status_source = kind, caption
     self._exp_condition_text = text
     self._tile_color = tint or Color(18/255,26/255,34/255)
     self._tile_alpha = tint and .48 or .91
@@ -443,39 +409,12 @@ local function present_status(self, snapshot, checked)
         label:set_alpha(1)
         label:set_visible(true)
     end
-    local lc = self._layout_cache
-    local down = kind == "mugshot_downed"
-    if lc and (down or lc.down_top or self._down_plate) then
-        local changed = down ~= (lc.down_top ~= nil)
-        if changed or not checked then
-            self:sync_subtitle_condition(false)
-            local x,y,w,h = condition_box(lc)
-            if panel_alive(label) then
-                label:set_shape(x,y,w,h)
-                safe_call(label, "set_align", down and "center" or "left")
-            end
-            local plate = self._down_plate
-            if down then
-                if not plate and not self._root:child(DOWN_PLATE) then
-                    plate = self._root:rect({name=DOWN_PLATE,layer=0,visible=false})
-                    self._down_plate = plate
-                end
-                if panel_alive(plate) then
-                    plate:set_shape(x,y,w,h)
-                    self._plate_color = self._plate_color or Color(18/255,26/255,34/255)
-                    plate:set_color(self._plate_color)
-                    plate:set_alpha(.91)
-                end
-            end
-            if panel_alive(plate) then plate:set_visible(down) end
-        end
-    end
     -- Keep the count readable even if the status atlas is unavailable.
     -- Never use a heart in place of a missing emergency symbol.
     local icon = self._downs_icon
     self._status_art = art or (not tint and self._heart_available and heart_art or nil)
     if art and not icon then
-        if self._root:child(DOWNS_ICON_NAME) then return end
+        if self._root:child(DOWNS_ICON_NAME) then return false end
         icon = self._root:bitmap({name=DOWNS_ICON_NAME, layer=1, visible=false, texture=art.texture, texture_rect=art.rect})
         self._downs_icon, self._downs_icon_available = icon, true
         local box = self:_desired_layout().downs_icon
@@ -493,6 +432,12 @@ local function present_status(self, snapshot, checked)
             icon:set_visible(true)
         end
     end
+    return not art or panel_alive(icon)
+end
+
+local function number_ink(p)
+    local _,_,w,h = p:text_rect()
+    return w,h
 end
 
 -- A native font's line height is not necessarily its requested font size.
@@ -502,21 +447,28 @@ function P:_fit_downs_text()
     local p=self._downs_text
     local dl=self:_desired_layout()
     if not dl or not panel_alive(p) then return end
-    local fs=dl.downs_text_fs
-    safe_call(p,"set_font_size",fs)
-    local source=self._exp_downs_text
+    local fs,source=dl.downs_label_fs,self._exp_downs_text
     local metrics=self._downs_metrics
     if not metrics or metrics.primitive~=p or metrics.text~=source or metrics.fs~=fs then
-        local ok,w,h=pcall(function()
-            local _,_,iw,ih=p:text_rect()
-            return iw,ih
-        end)
-        if not ok or not is_finite(w) or not is_finite(h) or w<0 or h<0 or w>dl.downs_text.w+.5 then return end
-        local height=math.max(fs,math.ceil(h))
+        safe_call(p,"set_font_size",fs)
+        local ok,w,h=pcall(number_ink,p)
+        if not ok or not is_finite(w) or not is_finite(h) or w<0 or h<0 then return end
+        local effective=fs
+        if w>dl.downs_text.w+.5 and self._status_seconds~=nil then
+            effective=math.floor(fs*dl.downs_text.w/w*.98)
+            if effective < 12*self._layout_cache.e then return end
+            safe_call(p,"set_font_size",effective)
+            ok,w,h=pcall(number_ink,p)
+            if not ok or not is_finite(w) or not is_finite(h) or w<=0 or h<=0 then return end
+        end
+        if w>dl.downs_text.w+.5 then return end
+        local height=math.max(effective,math.ceil(h))
         local center=dl.downs_text.y+dl.downs_text.h/2
-        if center-height/2<0 or center+height/2>dl.root.h then return end
-        self._downs_metrics={primitive=p,text=source,fs=fs,height=height}
+        if center-height/2<dl.downs_icon.y+dl.downs_icon.h or center+height/2>dl.downs_box.y+dl.downs_box.h+.01 then return end
+        self._downs_metrics={primitive=p,text=source,fs=fs,effective=effective,height=height}
         dl=self:_desired_layout()
+    else
+        safe_call(p,"set_font_size",metrics.effective)
     end
     local r=dl.downs_text
     safe_call(p,"set_shape",r.x,r.y,r.w,r.h)
@@ -526,6 +478,43 @@ function P:_fit_downs_text()
     end
     -- Setter failures and actual ink bounds are still checked by verify().
     self._downs_measure_valid=true
+end
+
+-- The timer denotes a duration (including zero), never proof that the
+-- native revive counter is covered. No estimate when the clock is missing.
+local normal_value, last_value, zero_value
+function P:sync_down_dock(snapshot, checked)
+    if not normal_value then
+        normal_value,last_value,zero_value=Color(1,1,1),Color(1,.65,.25),Color(1,.32,.25)
+    end
+    local kind=self._status_kind
+    local down, cuff = kind=="mugshot_downed", kind=="mugshot_cuffed"
+    local seconds = snapshot and snapshot.local_seconds
+    local text, color
+    if down or cuff or kind=="mugshot_in_custody" then
+        if not (down or cuff) or not is_finite(seconds) or seconds<0 then seconds=nil end
+        if seconds~=nil then
+            text = self._status_seconds==seconds and self._exp_downs_text or seconds.."s"
+        else text="--" end
+        color = down and zero_value or cuff and last_value or self._status_color
+    else
+        seconds=nil
+        text=self:_resolve_downs_str(snapshot)
+        color=text=="0" and zero_value or text=="1" and last_value or normal_value
+    end
+    self._status_seconds=seconds
+    local n=self._downs_text
+    if not checked or text~=self._exp_downs_text then
+        safe_call(n,"set_text",text)
+        self._exp_downs_text=text
+        self:_fit_downs_text()
+    end
+    if not checked or color~=self._value_color then
+        self._value_color=color
+        safe_call(n,"set_color",color)
+        safe_call(n,"set_alpha",1)
+        safe_call(n,"set_visible",true)
+    end
 end
 
 function P:render(snapshot, multiplier, checked_gauge)
@@ -545,13 +534,9 @@ function P:render(snapshot, multiplier, checked_gauge)
         self._gauge:render(health, armor, mode, multiplier, peer_color, snapshot and snapshot.health_effects or nil, checked_gauge)
     end
     local checked = checked_gauge and checked_gauge == self._gauge
-    local downs_str = self:_resolve_downs_str(snapshot)
-    if (not checked or downs_str ~= self._exp_downs_text) and panel_alive(self._downs_text) then
-        safe_call(self._downs_text, "set_text", downs_str)
-        self._exp_downs_text = downs_str
-        self:_fit_downs_text()
-    end
-    self._status_valid = pcall(present_status, self, snapshot, checked)
+    local ok, valid = pcall(present_status, self, snapshot, checked)
+    self._status_valid = ok and valid == true and panel_alive(self._downs_text)
+    if self._status_valid then self:sync_down_dock(snapshot, checked) end
     -- The loadout renders after the player. Place the local badge once those
     -- bounds and native priority are known, not against last frame's equipment.
     self._carry_text = carry_text
@@ -569,13 +554,7 @@ local function verify_downs_style(self, dl)
         or bg:parent() ~= self._root or self._root:child("kyohud_downs_bg") ~= bg
         or not same_rgb(bg:color(),self._tile_color) or not (math.abs(bg:alpha()-self._tile_alpha)<.001)
         or bg:layer() ~= 0 or n:layer() <= bg:layer() or n:parent() ~= self._root or n:alpha() ~= 1 then return false end
-    local plate = self._down_plate
-    if self._status_kind == "mugshot_downed" then
-        if not self._layout_cache.down_top or not panel_alive(plate) or plate:parent() ~= self._root
-            or self._root:child(DOWN_PLATE) ~= plate or not plate:visible() or plate:layer() ~= 0
-            or label:layer() <= plate:layer() or not (math.abs(plate:alpha()-.91)<.001)
-            or dl.condition_text.y < 0 or not same_rgb(plate:color(), self._plate_color) then return false end
-    elseif plate and (not panel_alive(plate) or plate:visible()) then return false end
+    if not same_rgb(n:color(),self._value_color) or self._root:child(DOWNS_NAME) ~= n then return false end
     if self._exp_condition_text ~= "" then
         if label:parent() ~= self._root or not label:visible() or label:alpha() ~= 1
             or not same_rgb(label:color(),self._status_color) then return false end
@@ -723,7 +702,7 @@ function P:verify()
         end
     end
     local style_ok,style_valid=pcall(verify_downs_style, self, dl)
-    if not style_ok or not style_valid or (self._layout_cache.down_top and not chk_geom(self._down_plate, dl.condition_text)) then
+    if not style_ok or not style_valid then
         self._render_verified = false; return false
     end
     if not self._gauge then
@@ -1013,7 +992,11 @@ function P:_capture_and_render(mgr, checked_gauge)
     -- certification succeeded. Do not expose that failed frame until next tick.
     if not self:verify() then
         safe_call(self._root, "set_visible", false)
+        return nil
     end
+    -- A managed handoff must distinguish a real refresh from an early
+    -- return or a valid placeholder rendered without an actor.
+    return snapshot
 end
 
 local function refresh_phase(self, manager, rt)
@@ -1074,7 +1057,7 @@ function P:mount(manager)
         self._root = nil
         self._gauge = nil
         self._downs_text = nil
-        self._condition_text, self._down_plate, self._status_kind = nil, nil, nil
+        self._condition_text, self._status_kind, self._status_seconds = nil, nil, nil
         self._downs_label, self._downs_bg = nil, nil
         self._downs_icon = nil
         self._downs_icon_available = nil
@@ -1139,7 +1122,7 @@ function P:unmount(manager, rebuilding)
         self._root = nil
     end
     self._downs_text = nil
-    self._condition_text, self._down_plate, self._status_kind = nil, nil, nil
+    self._condition_text, self._status_kind, self._status_seconds = nil, nil, nil
     self._downs_label = nil
     self._downs_label_width = nil
     self._downs_bg = nil
@@ -1223,7 +1206,7 @@ function P:update(manager, t, dt)
         self._root = nil
         self._gauge = nil
         self._downs_text = nil
-        self._condition_text, self._down_plate, self._status_kind = nil, nil, nil
+        self._condition_text, self._status_kind, self._status_seconds = nil, nil, nil
         self._downs_label, self._downs_bg = nil, nil
         self._downs_icon = nil
         self._downs_icon_available = nil
@@ -1256,7 +1239,6 @@ function P:update(manager, t, dt)
         -- A recoverable no-op/throwing setter is not a reason to discard all
         -- live primitives. Keep the owned block hidden and retry next update.
         local lost = not self._gauge or self._gauge._primitive_lost == true
-        if self._down_plate and not panel_alive(self._down_plate) then lost = true end
         for _, key in ipairs({"_downs_label", "_downs_text", "_condition_text", "_downs_bg"}) do
             if not panel_alive(self[key]) then lost = true end
         end

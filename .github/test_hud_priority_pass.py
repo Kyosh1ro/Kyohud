@@ -5,6 +5,59 @@ from test_hud_local_h5_lifecycle import _local_runtime
 
 
 class PriorityPass(unittest.TestCase):
+    def test_priority_reuses_only_empty_workspaces_including_short_frames(self):
+        _local_runtime().execute(r'''
+            local r,h=kyohud.hud.runtime,kyohud.hud
+            local inspect,slot
+            for i=1,100 do
+                local k,f=debug.getupvalue(r._apply_native_priority,i)
+                if k=='inspect_priority' then inspect,slot=f,i;break end
+            end
+            assert(inspect)
+            local first,second,outer,inner,visits,reads=nil,nil,nil,nil,0,0
+            local p=panel_double:panel({name='priority_scratch'})
+            p:set_shape(0,0,200,80);p:set_visible(true)
+            local text=p:text({name='msg',text='TEST',font='f'})
+            local root=h.crew._root
+            text:set_shape(root:x(),root:y(),100,40);text:set_visible(false)
+            mgr._hud_interaction={_hud_panel=p,_child_name_text='msg'}
+            local visible=text.visible
+            local nested=false
+            text.visible=function(self)
+                reads=reads+1
+                if nested then
+                    nested=false
+                    r:_apply_native_priority(nil)
+                    assert(root:visible(),'inner call reused the outer verdict')
+                    return true
+                end
+                return visible(self)
+            end
+            debug.setupvalue(r._apply_native_priority,slot,function(s)
+                visits=visits+1
+                assert(s.runtime==r and s.manager==mgr and s.crew_root==root)
+                assert(not s.hide_local and not s.hide_crew and next(s.reads)==nil)
+                if visits==1 then first=s elseif visits==2 then second=s
+                elseif visits==3 then outer=s elseif visits==4 then inner=s end
+                inspect(s)
+            end)
+            r:update(mgr,10,.06);assert(h.crew._update_ran_now)
+            r:update(mgr,10.008,.008);assert(not h.crew._update_ran_now)
+            assert(reads==2 and visits==2 and first and second and root:visible())
+            assert(first==second,'new priority context on a short frame')
+            nested=true;r:_apply_native_priority(nil)
+            assert(reads==4 and inner~=outer and not root:visible())
+            for _,s in ipairs({inner,outer}) do
+                for k,v in pairs(s) do
+                    assert(k=='reads' and next(v)==nil,'retained decision, bound or HUD object: '..k)
+                end
+            end
+            debug.setupvalue(r._apply_native_priority,slot,inspect)
+            r:update(mgr,10.09,.082)
+            assert(root:visible() and root==h.crew._root and reads==5)
+            r:unmount();assert(not r._priority_scratch)
+        ''')
+
     def test_priority_reuses_functions_but_not_lookups_between_calls(self):
         lua = _local_runtime()
         lua.execute(r'''

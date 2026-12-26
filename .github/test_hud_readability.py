@@ -26,7 +26,9 @@ class ReadabilityTests(unittest.TestCase):
             end
             assert(handled)
             RT:update(m,2,.1)
-            assert(P:verify() and P._condition_text:text()=='TASED','short localized condition')
+            assert(P:verify() and P._condition_text:text()=='' and not P._root:child('kyohud_down_plate'))
+            local tint=P._downs_icon:color()
+            assert(tint.r==1 and math.abs(tint.g-.88)<.01 and math.abs(tint.b-.25)<.01,'yellow lightning')
             assert(P._downs_icon:visible() and P._downs_icon:texture_name()=='atlas')
             assert(icon:alpha()==0 and sibling:alpha()==1 and e._panel:alpha()==1,'duplicate')
             icon:set_image('foreign',8,4,32,32);RT:update(m,2.1,.1)

@@ -84,6 +84,58 @@ def boot(mode, path='@mods/kyodev/'):
 
 
 class FocusTests(unittest.TestCase):
+    def test_vitals_times_the_live_gauge_only_and_reports_lost_coverage(self):
+        vm = boot('vitals')
+        vm.execute('''
+            methods = {}
+            function methods:apply_dodge(x) cpu=cpu+.002;return true,false end
+            function methods:apply_info_meter(x) cpu=cpu+.001;return false,nil,2,nil end
+            g = setmetatable({}, {__index=methods})
+            h.player._gauge=g
+        ''', name='@mods/kyodev/lua/hud/components/gauge.lua')
+        vm.execute('''
+            local d,m = g.apply_dodge,g.apply_info_meter
+            frame(1); event('set_player_health',{current=9,total=10})
+            assert(g.apply_dodge==d and g.apply_info_meter==m and clocks==0)
+            event('set_player_health',{current=6,total=10})
+            assert(methods.apply_dodge==d and methods.apply_info_meter==m)
+            local ok,changed=g:apply_dodge(.42,true);assert(ok and changed==false)
+            local function check(...) assert(select('#',...)==4 and (...)==false and select(3,...)==2) end
+            check(g:apply_info_meter({}))
+            local replacement=setmetatable({}, {__index=methods})
+            h.player._gauge=replacement
+            frame(22)
+            assert(not rawget(g,'apply_dodge') and not rawget(g,'apply_info_meter'))
+            assert(replacement.apply_dodge==d and replacement.apply_info_meter==m)
+            local n=clocks;g:apply_dodge(.41,true);replacement:apply_info_meter({});assert(clocks==n)
+        ''')
+        report = perf(vm)
+        self.assertIn('phase=dodge_start n=1 valid=1 avg_ms=2.000', report)
+        self.assertIn('phase=meter_apply n=1 valid=1 avg_ms=1.000', report)
+        self.assertIn('stats=partial', report)
+
+    def test_reminder_reports_first_rejected_announcement_without_message_text(self):
+        vm = boot('reminder')
+        vm.execute('''
+            h.notifications={presenter_installed=true}
+            function h.notifications:open_announcement() return {},nil end
+            function h.notifications:advance_announcement() return false,'body',nil end
+            saved=h.notifications.advance_announcement
+        ''', name='@mods/kyodev/lua/hud/notifications.lua')
+        vm.execute('''
+            frame(1);frame(10);event('remind_objective','live')
+            local n=h.notifications
+            assert(n:open_announcement())
+            local function observed(...) assert(select('#',...)==3 and select(2,...)=='body') end
+            observed(n:advance_announcement('secret'));frame(11);frame(35)
+            assert(n.advance_announcement==saved)
+        ''')
+        report = perf(vm)
+        self.assertIn('phase=announcement_open n=1 ', report)
+        self.assertIn('phase=announcement_frame n=1 ', report)
+        self.assertIn('notice=body ', report)
+        self.assertNotIn('secret', report)
+
     def test_selected_dispatch_only_then_one_bounded_window(self):
         cases = {
             'arrival': ("'add_teammate_panel','x','secret',true,3", "'add_teammate_panel','x','secret',false,3"),

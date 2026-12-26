@@ -110,6 +110,29 @@ local function read_field(obj, key)
     return obj[key]
 end
 
+-- Only the functions are shared. Always resolve the live globals inside
+-- the protected call, including between two crew presentations.
+local function read_tweak(key)
+    return tweak_data[key]
+end
+
+local function read_manager(key)
+    return managers[key]
+end
+
+local function read_session()
+    return managers.network:session()
+end
+
+local function table_session()
+    if type(managers) ~= "table" or type(managers.network) ~= "table" then return nil end
+    return managers.network:session()
+end
+
+local function current_player_manager()
+    if type(managers) == "table" then return managers.player end
+end
+
 -- Keep lookup and invocation inside a single guard. An actual nil result
 -- is distinct from a missing method or a failed engine call.
 local function invoke(obj, key, ...)
@@ -190,9 +213,7 @@ end
 local function resolve_native_color(color_id)
     if not finite(color_id) then return nil end
     if color_id < 1 or color_id ~= math.floor(color_id) then return nil end
-    local colors = safe_get(function()
-        return tweak_data.chat_colors
-    end)
+    local colors = safe_get(read_tweak, "chat_colors")
     if type(colors) ~= "table" then return nil end
     local col = colors[color_id]
     if col == nil then
@@ -204,9 +225,7 @@ end
 
 local function resolve_color_for_id(peer_id, is_ai)
     if is_ai then
-        local mp = safe_get(function()
-            return tweak_data.max_players
-        end)
+        local mp = safe_get(read_tweak, "max_players")
         if type(mp) == "number" and finite(mp) then
             return resolve_native_color(mp + 1)
         end
@@ -344,16 +363,8 @@ local function read_registry(pm, key)
 end
 
 local function _resolve_pm_context(channel)
-    local session = safe_get(function()
-        if type(managers) ~= "table" or type(managers.network) ~= "table" then
-            return nil
-        end
-        return managers.network:session()
-    end)
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local session = safe_get(table_session)
+    local pm = safe_get(current_player_manager)
     local registry_source = nil
     if type(pm) == "table" or type(pm) == "userdata" then
         if channel == "deployable" then
@@ -461,10 +472,7 @@ local function collect_human_ammo(peer_id, selection_index, ammo_unknown, peer_o
     if type(selection_index) ~= "number" then return nil end
     if selection_index ~= 1 and selection_index ~= 2 then return nil end
 
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if type(pm) ~= "table" and type(pm) ~= "userdata" then return nil end
 
     local synced = safe_invoke(pm, "get_synced_ammo_info", peer_id)
@@ -581,10 +589,7 @@ end
 
 local function collect_human_equipment(peer_id, peer_obj, certified)
     if type(peer_id) ~= "number" then return nil end
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if type(pm) ~= "table" and type(pm) ~= "userdata" then return nil end
 
     local result = nil
@@ -1038,12 +1043,13 @@ local function on_condition(self, i, icon, text)
     end
 end
 
+local function current_hud_manager()
+    if type(managers) == "table" then return managers.hud end
+end
+
 function ACT._is_active_manager(mgr)
     if mgr == nil then return false end
-    local active = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.hud
-    end)
+    local active = safe_get(current_hud_manager)
     return active ~= nil and active == mgr
 end
 
@@ -1078,10 +1084,6 @@ function ACT._read_local_maniac_ratios(pm)
     if ok and finite(current) and current >= 0 and finite(total) and total >= 0 then
         return current, total
     end
-end
-
-local function current_player_manager()
-    if type(managers) == "table" then return managers.player end
 end
 
 function ACT._seed_health_effects(cd, max_health, effects)
@@ -1359,12 +1361,7 @@ local function take_early_vitals(manager, session, criminals, candidate)
 end
 
 local function _refresh_crew_roster(manager)
-    local session = safe_get(function()
-        if type(managers) ~= "table" or type(managers.network) ~= "table" then
-            return nil
-        end
-        return managers.network:session()
-    end)
+    local session = safe_get(table_session)
     local criminals = safe_get(function()
         if type(managers) ~= "table" or type(managers.criminals) ~= "table" then
             return nil
@@ -1826,7 +1823,17 @@ function ACT:refresh(manager)
     reconcile_unit_at_slot(slot)
 
     local unit = resolve_local_unit()
-    if not unit then return end
+    if not unit then
+        -- IngameWaitingForRespawnState outlives the player's unit. Never
+        -- carry a corpse's timers or a detached condition into the next life.
+        local custody = safe_invoke(game_state_machine, "current_state_name") == "ingame_waiting_for_respawn"
+        local entry = _reg[slot] or (custody and ensure_entry(slot))
+        if entry then
+            entry.local_phase = custody and "mugshot_in_custody" or nil
+            entry.local_seconds = nil
+        end
+        return
+    end
 
     local entry = ensure_entry(slot)
 
@@ -2073,10 +2080,10 @@ function ACT:get_local_peer_color()
 end
 
 local function crew_owner_current(src)
-    local session = safe_get(function() return managers.network:session() end)
+    local session = safe_get(read_session)
     if session ~= ACT._crew_source_session then return false end
-    if safe_get(function() return managers.criminals end) ~= ACT._crew_source_criminals then return false end
-    if safe_get(function() return managers.hud end) ~= ACT._crew_source_mgr then return false end
+    if safe_get(read_manager, "criminals") ~= ACT._crew_source_criminals then return false end
+    if safe_get(read_manager, "hud") ~= ACT._crew_source_mgr then return false end
     if not src.ai then
         return safe_invoke(session, "peer", src.peer_id) == src._identity_key
     end
@@ -2651,35 +2658,26 @@ end
 
 local REQUIRED_CONTEXT_PM = "lib/managers/playermanager"
 
+local function read_peer_id(peer)
+    return peer:id()
+end
+
+local function session_owns_peer(peer)
+    local session = table_session()
+    if type(session) ~= "table" then return false end
+    local id = safe_get(read_peer_id, peer)
+    return type(id) == "number" and session:peer(id) == peer
+end
+
 local function _pm_verify_context(peer_obj)
     if peer_obj == nil then return false end
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if type(pm) ~= "table" and type(pm) ~= "userdata" then return false end
-    if peer_obj ~= nil then
-        local peer_in_session = safe_get(function()
-            if type(managers) ~= "table" or type(managers.network) ~= "table" then
-                return false
-            end
-            local session = managers.network:session()
-            if type(session) ~= "table" then return false end
-            local peer_id = safe_get(function() return peer_obj:id() end)
-            if type(peer_id) ~= "number" then return false end
-            local session_peer = session:peer(peer_id)
-            return session_peer == peer_obj
-        end)
-        if not peer_in_session then return false end
-    end
-    return true
+    return safe_get(session_owns_peer, peer_obj) == true
 end
 
 local function _pm_check_turret(peer_id)
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if type(pm) ~= "table" and type(pm) ~= "userdata" then
         return false, true
     end
@@ -2738,16 +2736,14 @@ function ACT:crew_custody_totals(actor, panel)
     if a and b then return a, b, left, right end
 end
 
+local function read_session_peer(peer_id)
+    local session = table_session()
+    if type(session) == "table" then return session:peer(peer_id) end
+end
+
 local function _pm_resolve_peer_obj(peer_id)
     if type(peer_id) ~= "number" then return nil end
-    return safe_get(function()
-        if type(managers) ~= "table" or type(managers.network) ~= "table" then
-            return nil
-        end
-        local session = managers.network:session()
-        if type(session) ~= "table" then return nil end
-        return session:peer(peer_id)
-    end)
+    return safe_get(read_session_peer, peer_id)
 end
 
 local function _pm_update_crew_equipment(peer_id, peer_obj, certified)
@@ -2846,14 +2842,11 @@ local function on_pm_synced_deployable_equipment(self, peer, deployable, amount)
         local depth = _mgr_txn_depth[mgr] or 0
         if depth > 0 then return end
     end
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if self ~= pm then return end
     local peer_id = nil
     if type(peer) == "table" or type(peer) == "userdata" then
-        peer_id = safe_get(function() return peer:id() end)
+        peer_id = safe_get(read_peer_id, peer)
     end
     if type(peer_id) ~= "number" then return end
     local peer_obj = peer
@@ -2867,10 +2860,7 @@ local function on_pm_synced_ammo_info(self, peer_id, selection_index)
         local depth = _mgr_txn_depth[mgr] or 0
         if depth > 0 then return end
     end
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if self ~= pm then return end
     if type(peer_id) ~= "number" then return end
     if type(selection_index) ~= "number" then return end
@@ -2885,10 +2875,7 @@ local function on_pm_synced_cable_ties(self, peer_id, ...)
         local depth = _mgr_txn_depth[mgr] or 0
         if depth > 0 then return end
     end
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if self ~= pm then return end
     if type(peer_id) ~= "number" then return end
     local peer_obj = _pm_resolve_peer_obj(peer_id)
@@ -2902,10 +2889,7 @@ local function on_pm_synced_grenades(self, ...)
         local depth = _mgr_txn_depth[mgr] or 0
         if depth > 0 then return end
     end
-    local pm = safe_get(function()
-        if type(managers) ~= "table" then return nil end
-        return managers.player
-    end)
+    local pm = safe_get(current_player_manager)
     if self ~= pm then return end
     local args = {...}
     if #args < 1 then return end

@@ -3224,6 +3224,8 @@ local function update_hud(self, t, dt)
         KH:RefreshHackerPocketECMStatus()
     end
 
+    local captions = KH.hud and KH.hud.subtitles
+    if captions and captions.active then captions:step() end
     if KH._pending_subtitle_layout then KH._pending_subtitle_layout(self) end
     KH._update_acc = (KH._update_acc or 0) + dt
     if KH._update_acc < 0.05 then

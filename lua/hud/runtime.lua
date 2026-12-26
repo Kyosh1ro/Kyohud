@@ -323,6 +323,7 @@ function RT:_do_refresh()
 end
 
 function RT:unmount()
+    if kyohud.hud.suspicion then kyohud.hud.suspicion:unmount() end
     self._local_radial_conflict = nil
     self:_release_delayed_replacement(true)
     self:_release_reserve_replacement(true)
@@ -397,6 +398,8 @@ function RT:refresh_settings(manager)
     local pickups = kyohud.hud.pickups
     if pickups and pickups._pending then pickups:finish_pending(false) end
     local interaction = kyohud.hud.interaction
+    if kyohud.hud.suspicion then kyohud.hud.suspicion:step() end
+    if kyohud.hud.subtitles then kyohud.hud.subtitles:step() end
     if interaction then interaction:refresh_settings(manager) end
     if kyohud.settings.enable_hud_foundation == true then
         if not self._mounted or not self._root_panel or not panel_alive(self._root_panel) then
@@ -440,6 +443,8 @@ function RT:destroy(manager)
     self._civilian_gear = nil
     if kyohud.hud.pickups then kyohud.hud.pickups._pending = nil end
     if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
+    if kyohud.hud.suspicion then kyohud.hud.suspicion:destroy() end
+    if kyohud.hud.subtitles then kyohud.hud.subtitles:destroy() end
     if kyohud.hud.notifications then kyohud.hud.notifications:destroy() end
     self:_coordinate_mission("destroy", manager)
     self:_coordinate_objectives("destroy", manager)
@@ -456,6 +461,8 @@ end
 function RT:update(manager, t, dt)
     -- quality split approved 2026-11-10: a module whose update does not run on
     -- this frame must never retain the previous frame's ran/verified state.
+    local suspicion = kyohud.hud.suspicion
+    if suspicion and suspicion.active then suspicion:step(dt) end
     local P = kyohud.hud.player
     local W = kyohud.hud.weapons
     local E = kyohud.hud.equipment
@@ -1156,8 +1163,20 @@ local function _pass_read(cache, obj, method)
             cache[obj] = false
             return status, value
         end
-        -- H5 only reads visible, alpha and parent. Priority also needs bounds and text.
-        entry = cache.exposure_only and {nil, nil, nil} or {nil, nil, nil, nil, nil, nil, nil, nil}
+        -- At most four H5 roots and NATIVE_DEPTH ancestors per root. Each
+        -- row belongs to one object until all eligible roots have been read.
+        local rows = cache.rows
+        if rows then
+            local n = rows.used + 1
+            rows.used = n
+            entry = rows[n]
+            if not entry then
+                entry = {nil, nil, nil}
+                rows[n] = entry
+            end
+        else
+            entry = cache.exposure_only and {nil, nil, nil} or {nil, nil, nil, nil, nil, nil, nil, nil}
+        end
         cache[obj] = entry
     end
     if value ~= nil then entry[slot] = value
@@ -1832,9 +1851,6 @@ function RT:_apply_native_priority(t)
     local player_root = player and player._root
     local weapons_root = weapons and weapons._root
     local equipment_root = equipment and equipment._root
-    if player_root and player._status_kind == "mugshot_downed" and player.sync_down_dock then
-        player:sync_down_dock()
-    end
     local any_crew = crew_root and panel_alive(crew_root)
     local any_local = (player_root and panel_alive(player_root))
         or (weapons_root and panel_alive(weapons_root))
@@ -1842,23 +1858,27 @@ function RT:_apply_native_priority(t)
     if not any_crew and not any_local then
         return
     end
-    local S = {
-        runtime = self, manager = mgr, player = player, common_parent = common_parent,
-        reads = {},
-        any_crew = any_crew,
-        any_local = any_local,
-        crew_root = crew_root,
-        player_root = player_root,
-        weapons_root = weapons_root,
-        equipment_root = equipment_root,
-        hide_crew = false,
-        hide_local = false,
-    }
+    -- Detach before the first leaf getter: nested arbitration needs its own reads.
+    local S = self._priority_scratch or {reads = {}}
+    self._priority_scratch = nil
+    S.runtime, S.manager, S.player, S.common_parent = self, mgr, player, common_parent
+    S.any_crew, S.any_local = any_crew, any_local
+    S.crew_root, S.player_root = crew_root, player_root
+    S.weapons_root, S.equipment_root = weapons_root, equipment_root
+    S.hide_crew, S.hide_local = false, false
     inspect_priority(S)
-    if S.hide_crew and crew_root and panel_alive(crew_root) then
+    local hide_crew, hide_local = S.hide_crew, S.hide_local
+    -- Recycle storage only. No handle or verdict survives the read-only pass.
+    for obj in pairs(S.reads) do S.reads[obj] = nil end
+    S.runtime, S.manager, S.player, S.common_parent = nil, nil, nil, nil
+    S.any_crew, S.any_local, S.hide_crew, S.hide_local = nil, nil, nil, nil
+    S.crew_root, S.player_root, S.weapons_root, S.equipment_root = nil, nil, nil, nil
+    S._cb, S._pb, S._wb, S._eb = nil, nil, nil, nil
+    self._priority_scratch = S
+    if hide_crew and crew_root and panel_alive(crew_root) then
         safe_call(crew_root, "set_visible", false)
     end
-    if S.hide_local then
+    if hide_local then
         if player_root and panel_alive(player_root) then
             safe_call(player_root, "set_visible", false)
         end
@@ -1874,9 +1894,9 @@ function RT:_apply_native_priority(t)
     end
     -- Place the actual pickup rows before docking the bag above them. Neither
     -- is a child of the fixed player canvas; both follow the priority decision.
-    if player and player._pickup_row then kyohud.hud.pickups:sync(player, S.hide_local) end
+    if player and player._pickup_row then kyohud.hud.pickups:sync(player, hide_local) end
     if player and (player._carry_text or (player._carry_badge and not player._carry_badge.hidden)) then
-        self:_present_local_carry(player, S.hide_local, t)
+        self:_present_local_carry(player, hide_local, t)
     end
 end
 
@@ -1955,6 +1975,7 @@ end
 
 local function h5_player_downs_known(P)
     if not P then return false end
+    if P._status_seconds ~= nil then return false end
     local exp = P._exp_downs_text
     if not finite(tonumber(exp)) then return false end
     local dt = P._downs_text
@@ -1985,12 +2006,13 @@ local function converted_armor_current(P, actors, entry_panel)
 end
 
 function RT:_local_condition_leaf(entry, P, slot, r)
-    local label = P._condition_text
+    local symbol, value = P._downs_icon, P._downs_text
     if not entry._main_player or entry._id ~= slot or entry._ai or r._condition_owner ~= entry
         or P._status_kind ~= r.condition_icon or not P._status_art or not P._downs_icon_available
-        or type(P._exp_condition_text) ~= "string" or P._exp_condition_text == ""
-        or not panel_alive(label) or label:parent() ~= P._root or not label:visible() or label:alpha() ~= 1
-        or label:text() ~= P._exp_condition_text or not P:verify() then return end
+        or P._exp_condition_text ~= "" or not panel_alive(symbol) or symbol:parent() ~= P._root
+        or not symbol:visible() or symbol:alpha() ~= 1 or not panel_alive(value)
+        or value:parent() ~= P._root or not value:visible() or value:alpha() ~= 1
+        or value:text() ~= P._exp_downs_text or not P:verify() then return end
     local icon = h5_child_verified(entry._panel, "condition_icon")
     if icon and icon == entry._condition_icon and icon == r._condition_leaf and icon:visible()
         and kyohud.hud.crew_card.local_condition_matches(icon, r.condition_icon) then return icon end
@@ -3694,11 +3716,32 @@ function RT:_coordinate_h5_native_duplicates(crew_receipt)
     -- Only multiple eligible roots can share ancestry. Keep this cache local
     -- to the read-only H5 pass; a single root needs no per-node tables.
     local shared = (p_ok and (w_ok or e_ok or c_ok)) or (w_ok and (e_ok or c_ok)) or (e_ok and c_ok)
-    local visibility_reads = shared and {exposure_only = true} or nil
+    local visibility_reads
+    if shared then
+        -- A substituted reader may keep its argument; never recycle that memo.
+        if h5_root_exposed == root_exposed then
+            visibility_reads = self._h5_exposure_scratch or {exposure_only = true, rows = {used = 0}}
+            self._h5_exposure_scratch = nil
+        else
+            visibility_reads = {exposure_only = true}
+        end
+    end
     local p_vis = p_ok and h5_root_exposed(P._root, visibility_reads) or false
     local w_vis = w_ok and h5_root_exposed(W._root, visibility_reads) or false
     local e_vis = e_ok and h5_root_exposed(E._root, visibility_reads) or false
     local c_vis = c_ok and h5_root_exposed(C._root, visibility_reads) or false
+    if visibility_reads and visibility_reads.rows then
+        -- Discard false visibility, errors, parent handles and all other
+        -- observations before the first write. Nested readers are isolated.
+        for obj, row in pairs(visibility_reads) do
+            if obj ~= "exposure_only" and obj ~= "rows" then
+                visibility_reads[obj] = nil
+                if row then row[1], row[2], row[3] = nil, nil, nil end
+            end
+        end
+        visibility_reads.rows.used = 0
+        self._h5_exposure_scratch = visibility_reads
+    end
     local cooldown_ok = false
     local flash_ok, flash_source = false, nil
     if e_ok and e_vis then
@@ -4114,6 +4157,8 @@ function RT:_retry_pending_h5_releases()
 end
 
 function RT:_release_all_h5()
+    self._priority_scratch = nil
+    self._h5_exposure_scratch = nil
     self._h5_target_scratch = nil
     self._h5_handled_scratch = nil
     h5_child_index_reset()
@@ -6307,7 +6352,8 @@ function RT:_perk_dodge_commit(rec, fresh)
     local gauge = P._gauge
     if not gauge or type(gauge.apply_dodge) ~= "function" then return false end
     if f.ratio <= 0 then
-        pcall(gauge.apply_dodge, gauge, nil)
+        local ok, hidden = pcall(gauge.apply_dodge, gauge, nil)
+        if not ok or hidden ~= true then return false end
         rec._dodge_outcome = "zero"
         rec._dodge_ratio = nil
         return true
@@ -6350,10 +6396,22 @@ function RT:_perk_maniac_commit(rec, fresh)
         radial = radial,
         root_gen = rec.generation,
     }
-    if type(P._capture_and_render) == "function" then
-        local captured = pcall(P._capture_and_render, P, rec.manager)
-        if not captured then return false end
+    -- Use the same verified delta as the regular player update, never a
+    -- previous frame's result. The real capture still updates concurrent
+    -- damage, status and source receipts, then verifies the whole player.
+    if type(P._capture_and_render) ~= "function" then return false end
+    local checked
+    if type(P.verify) == "function" and P.verify == P._builtin_verify then
+        local read, valid = pcall(P.verify, P)
+        if read and valid == true then checked = gauge end
     end
+    local captured, actor = pcall(P._capture_and_render, P, rec.manager, checked)
+    local effects = captured and type(actor) == "table" and actor.health_effects
+    local meter = type(effects) == "table" and effects.info_meter
+    if P._gauge ~= gauge or gauge._health_effects ~= effects or type(meter) ~= "table"
+        or meter.known ~= true or not finite(meter.current) or not finite(meter.total)
+        or math.abs(meter.current - f.current) > 0.00001
+        or math.abs(meter.total - f.total) > 0.00001 or meter.max ~= f.max then return false end
     return local_deck_owned_verified(P, "maniac") == true
 end
 

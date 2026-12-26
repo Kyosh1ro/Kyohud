@@ -90,6 +90,41 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(list(vm.globals().installed.values()), [
             'update:KyoDebug_Update', 'show_stats_screen:KyoDebug_Tab', 'destroy:KyoDebug_Destroy'])
 
+    def test_overlays_include_page_layout_feeds_and_short_frames_only_inside_window(self):
+        vm = boot()
+        vm.execute("""
+            local h=kyohud.hud
+            for _,kind in ipairs({'subtitles','suspicion'}) do
+                h[kind]={}
+                local path='@mods/kyodev/lua/hud/'..kind..'.lua'
+                for _,key in ipairs(kind=='subtitles' and {'publish','layout','step'} or {'feed','paint','step'}) do
+                    local fn=assert(loadstring('return function(self,x) cpu=cpu+.001;return x,nil,17 end',path))()
+                    h[kind][key]=fn;h[kind]['old_'..key]=fn
+                end
+            end
+            local function episode()
+                for _,kind in ipairs({'subtitles','suspicion'}) do
+                    local obj=h[kind]
+                    local a,b,c=(obj.publish or obj.feed)(obj,true)
+                    assert(a and b==nil and c==17)
+                    assert((obj.layout or obj.paint)(obj,true))
+                    obj:step(.001);obj:step(.01)
+                end
+            end
+            frame(0);episode();assert(clocks==0);frame(3.1);episode();frame(23.2)
+            local stop=clocks;episode();assert(clocks==stop)
+            for _,obj in pairs({h.subtitles,h.suspicion}) do
+                for key,fn in pairs(obj) do
+                    if key:sub(1,4)=='old_' then assert(obj[key:sub(5)]==fn) end
+                end
+            end
+        """)
+        report = perf(vm)
+        for key in ('subtitle_page','subtitle_layout','suspicion_feed','suspicion_paint',
+                    'subtitle_step','suspicion_step'):
+            count = 2 if key.endswith('_step') else 1
+            self.assertIn(f'phase={key} n={count} valid={count}', report)
+
     def test_tab_before_warmup_and_combat_after_idle(self):
         vm = boot('@G:\\Game\\MODS\\KyoDev\\', (MENU, HUD))
         vm.execute("""
@@ -97,6 +132,8 @@ class AutoTests(unittest.TestCase):
             assert(loadstring([[
                 local V=kyohud.team_tab_view
                 function V.create(root,hud) cpu=cpu+.006;return true,nil,42,nil end
+                function V:waves() cpu=cpu+.001;return true end
+                function V:ransom() cpu=cpu+.001;return true end
                 function V:update(t,dt) cpu=cpu+.001;return true,t==nil end
             ]], '@mods/kyodev/lua/hud/team_tab_view.lua'))()
             frame(1)
@@ -104,6 +141,7 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(vm.execute("return dispatch('show_stats_screen')"), (True, None, 42, None))
         vm.execute("""
             frame(1.1);kyohud.team_tab_view:update();kyohud.team_tab_view:update(1,.01)
+            assert(kyohud.team_tab_view:waves() and kyohud.team_tab_view:ransom())
             frame(4);frame(23.9);frame(24);dispatch('show_stats_screen')
             frame(110);kyohud._heist_kill_count=1;frame(111);frame(131)
             kyohud._event_assault_active=true;frame(140);frame(160)
@@ -111,6 +149,8 @@ class AutoTests(unittest.TestCase):
         """)
         text = perf(vm)
         self.assertIn('phase=tab_build n=1 valid=1 avg_ms=6.000', text)
+        self.assertIn('phase=tab_waves n=1 valid=1', text)
+        self.assertIn('phase=tab_ransom n=1 valid=1', text)
         self.assertIn('phase=tab_update n=2 valid=2', text)
         self.assertIn('triggers=tab+start stop=elapsed', text)
         self.assertIn('id=2 trigger=kill', text)
