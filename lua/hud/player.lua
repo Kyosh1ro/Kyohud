@@ -1020,12 +1020,31 @@ function P:on_phase(manager)
     end
 end
 
-function P:_repair_and_certify(mgr)
+local full_player_verify = P.verify
+P._builtin_verify = full_player_verify
+
+-- A live perk can change between presentations without invalidating layout.
+-- Use the ordinary delta renderer only after a full read of the previous
+-- presentation. A hidden root, foreign verifier or any drift still needs repair.
+local function checked_refresh_gauge(self, mgr)
+    local g = self._gauge
+    if not self._mounted or self._manager ~= mgr or not self._render_verified
+        or self.verify ~= full_player_verify or not g or not g.verify or g.verify ~= g._builtin_verify then return end
+    self:sync_subtitle_condition(false)
+    local dl = self:_desired_layout(VERIFY_LAYOUT_TOKEN)
+    local box = dl and dl.gauge
+    if not box or g._x ~= box.x or g._y ~= box.y or g._w ~= box.w or g._h ~= box.h
+        or g._reference_scale ~= dl.gauge_scale or g._unit ~= self._layout_cache.e then return end
+    if self:verify() and self._gauge == g then return g end
+end
+
+function P:_repair_and_certify(mgr, refresh)
     if not self._root or not panel_alive(self._root) then return false end
-    safe_call(self._root, "set_visible", true)
+    local checked = refresh and self._layout_cache and checked_refresh_gauge(self, mgr)
+    if not checked then safe_call(self._root, "set_visible", true) end
     if self._layout_cache then
-        self:_apply_layout()
-        self:_capture_and_render(mgr or self._manager)
+        if not checked then self:_apply_layout() end
+        self:_capture_and_render(mgr or self._manager, checked)
     end
     return self:verify()
 end
@@ -1185,9 +1204,6 @@ function P:on_heist_start(manager)
     end
 end
 
-local full_player_verify = P.verify
-P._builtin_verify = full_player_verify
-
 function P:update(manager, t, dt)
     -- quality split approved 2026-11-10
     self._update_ran_now = false
@@ -1253,8 +1269,8 @@ function P:update(manager, t, dt)
         end
         return
     end
-    -- Only this path just read back the gauge in full. Direct renders,
-    -- repairs and layout changes must still write the entire presentation.
+    -- As for a short-frame source refresh, require a full live read before
+    -- delta rendering. Repairs and layout changes still write everything.
     -- _capture_and_render independently verifies the result before handoff.
     local checked = self.verify == full_player_verify and self._gauge
     self:_capture_and_render(manager or self._manager, checked)

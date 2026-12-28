@@ -1,7 +1,160 @@
 """T12.4: keep the owned announcement on fractional safe-area layouts."""
+import os
 import unittest
 
 from test_hud_notifications import fixture, portable
+
+
+def objective_vm(fault='', before=''):
+    from test_hud_r12_side_effects import dispatcher
+    import test_hud_challenge_popups_native as scene
+
+    methods = dict(scene.METHODS)
+    methods['lib/managers/hudmanagerpd2'] += ' HUDManager:_create_objectives HUDManager:activate_objective HUDManager:remind_objective'
+    methods['lib/managers/objectivesmanager'] = ' '.join('ObjectivesManager:' + key for key in (
+        'activate_objective', '_remind_objetive', 'update', 'get_active_objectives', 'get_stinger_id'))
+    chunks = [('class', 'ObjectivesManager={}')] + fixture.game_chunks(methods, scene.FULL)
+    chunks = [(name, 'assert(loadstring([==[' + source + ']==],"@' + name + '.lua"))()'
+               if name == 'lib/managers/hud/hudpresenter' else source) for name, source in chunks]
+    chunks.append(('blt', dispatcher() + """
+        s.bind_hooks=function() end
+        LogLevel={ERROR=1}; BLT={Log=function(_,level,msg)
+            if msg:find('resent_information') or msg:find('reate_present_panel') then error(msg) end
+        end}
+        local proto=getmetatable(panel_double).__index
+        function proto:gradient(cfg) return self:rect(cfg) end
+        original_present=HUDPresenter._animate_present_information
+    """ + before))
+    vm=scene.boot(True, chunks, (1920,1080), 1)
+    vm.globals().fault=fault
+    vm.execute("""
+        rt=kyohud.hud.runtime;root=rt._root_panel
+        assert(root:w()==1198 and root:h()==673.875)
+        hud:_create_objectives(s.player)
+        local item={text='Volez les bijoux',sub_objectives={}}
+        om=setmetatable({_remind_objectives={},_active_objectives={},_objectives={loot=item},
+            REMINDER_INTERVAL=37},{__index=ObjectivesManager})
+        managers.objectives=om
+        managers.user={get_setting=function(_,key) return key=='objective_reminder' end}
+        managers.platform={presence=function() return 'Playing' end}
+        managers.job={current_real_job_id=function() return 'jewelry_store' end}
+        tweak_data.narrative={jobs={jewelry_store={}}}
+        Telemetry={send_on_player_tutorial=function() end,on_start_objective=function() end}
+        local lookup=managers.localization.text
+        function managers.localization:text(k,...)
+            if k=='mission_objective_activated' then return 'Nouvel objectif :' end
+            if k=='hud_objective_reminder' then return 'Rappel :' end
+            return lookup(self,k,...)
+        end
+        local P=getmetatable(root).__index
+        for _,k in ipairs({'x','y','w','h'}) do
+            local old=P[k]
+            P[k]=function(self)
+                local v=old(self)
+                if fault=='pixels' or fault=='text' and self._kind=='text' then return math.floor(v+.5) end
+                return v
+            end
+        end
+        function shown(title)
+            local msg=assert(root:child('kyohud_announce'),'vanilla instead of '..title)
+            assert(notice_gui.visible(msg) and not n.present:visible() and msg:child('notice_gradient'):visible())
+            local t,b=msg:child('title'),msg:child('body')
+            assert(t:text()==title and b:text()=='VOLEZ LES BIJOUX' and t:visible() and b:visible())
+            assert(t:color().g<1 and t:color().r==1 and b:color().g==1 and b:alpha()==1)
+            assert(t:x()==b:x() and t:y()<b:y() and b:bottom()<=msg:h()+.001)
+            for _,label in ipairs({t,b}) do
+                local _,_,w,h=label:text_rect()
+                assert(w>0 and w<=label:w()+.5 and h>0 and h<=label:h()+.5)
+            end
+            return msg
+        end
+    """)
+    return vm
+
+
+@unittest.skipUnless(os.getenv('BLT28') and os.getenv('KYOHUD_PD2_LUA'), 'SuperBLT and PAYDAY 2 sources')
+class ObjectiveRelay(unittest.TestCase):
+    def test_existing_blt_observer_survives_factory_and_replay(self):
+        vm=objective_vm(before="""
+            observations=0
+            Hooks:PreHook(HUDPresenter,'_animate_present_information','observe',function()
+                observations=observations+1
+            end)
+        """)
+        vm.execute("""
+            local writer=HUDPresenter._animate_present_information
+            hud:_create_present_panel(s.player)
+            assert(HUDPresenter._animate_present_information==writer)
+            n.box=hud._hud_presenter._bg_box;n.remember()
+            om:activate_objective('loot');a.step(.13,.13);shown('NOUVEL OBJECTIF :')
+            om:_remind_objetive('loot');a.steps(37);shown('RAPPEL :')
+            assert(kyohud.hud.notifications.presenter_installed and observations==2 and #n.sound==1)
+        """)
+
+    def test_retained_geometry_drift_is_not_rounding(self):
+        for fault in ('', 'text', 'pixels'):
+            with self.subTest(fault=fault):
+                vm=objective_vm(fault)
+                vm.execute("""
+                    om:activate_objective('loot');a.step(.13,.13)
+                    local msg=shown('NOUVEL OBJECTIF :');local body=msg:child('body')
+                    local m=kyohud.hud.notifications;local advance=m.advance_announcement
+                    function m:advance_announcement(...)
+                        local ok,reason=advance(self,...);failure=reason;return ok,reason
+                    end
+                    body:set_x(body:x()+1);a.step(.01,.01)
+                    assert(failure=='body_geometry' and not alive(msg) and n.present:visible())
+                    assert(#n.sound==1 and n.msg_owner._presenting)
+                """)
+
+    def test_presenter_factory_rebinds_only_the_native_writer(self):
+        for foreign in (False,True):
+            with self.subTest(foreign=foreign):
+                vm=objective_vm();vm.globals().foreign=foreign
+                vm.execute("""
+                    local m=kyohud.hud.notifications
+                    assert(m.presenter_installed and HUDPresenter._animate_present_information~=original_present)
+                    local calls=0
+                    local function other(...)
+                        calls=calls+1;return original_present(...)
+                    end
+                    HUDPresenter._animate_present_information=foreign and other or original_present
+                    hud:_create_present_panel(s.player)
+                    local installed=HUDPresenter._animate_present_information
+                    hud:_create_present_panel(s.player)
+                    assert(installed==HUDPresenter._animate_present_information)
+                    n.box=hud._hud_presenter._bg_box;n.remember()
+                    om:activate_objective('loot');a.step(.13,.13)
+                    if foreign then
+                        assert(calls==1 and installed==other and n.present:visible())
+                        assert(not root:child('kyohud_announce') and not m.presenter_installed)
+                    else
+                        shown('NOUVEL OBJECTIF :');assert(m.presenter_installed and calls==0)
+                    end
+                    assert(#n.sound==1)
+                """, name='@mods/other/presenter.lua')
+
+    def test_native_activation_and_reminder_keep_their_theme_and_fifo(self):
+        for fault in ('', 'text', 'pixels'):
+            for delayed in (False, True):
+                with self.subTest(fault=fault, delayed=delayed):
+                    vm=objective_vm(fault);vm.globals().delay=delayed
+                    vm.execute("""
+                        om:activate_objective('loot',nil,{delay_presentation=delay})
+                        if delay then
+                            assert(not root:child('kyohud_announce') and #n.sound==0)
+                            om:update(1,1)
+                        end
+                        local first=shown('NOUVEL OBJECTIF :')
+                        a.step(.13,.13);assert(shown('NOUVEL OBJECTIF :')==first and first:alpha()==1)
+                        om:_remind_objetive('loot')
+                        assert(#n.msg_owner._present_queue==1 and #n.sound==1)
+                        a.steps(37);local next=shown('RAPPEL :')
+                        assert(next~=first and not alive(first) and #n.sound==1)
+                        a.steps(40)
+                        assert(not n.msg_owner._presenting and not root:child('kyohud_announce'))
+                        assert(#n.sound==1 and n.sound[1]=='stinger_objectivecomplete')
+                    """)
 
 
 class AnnouncementReadback(unittest.TestCase):

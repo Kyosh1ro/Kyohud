@@ -651,12 +651,14 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             self._primitive_lost = true
             return stroke
         end
-        place(top, ox, oy, ow, stroke, INK_ABSORB, nil, nil, layer, alpha, visible)
-        place(bottom, ox, oy + oh - stroke, ow, stroke,
-            INK_ABSORB, nil, nil, layer, alpha, visible)
-        place(left, ox, oy, stroke, oh, INK_ABSORB, nil, nil, layer, alpha, visible)
-        place(right, ox + ow - stroke, oy, stroke, oh,
-            INK_ABSORB, nil, nil, layer, alpha, visible)
+        for i = 1, 4 do
+            local p, px, py, pw, ph
+            if i == 1 then p, px, py, pw, ph = top, ox, oy, ow, stroke
+            elseif i == 2 then p, px, py, pw, ph = bottom, ox, oy + oh - stroke, ow, stroke
+            elseif i == 3 then p, px, py, pw, ph = left, ox, oy, stroke, oh
+            else p, px, py, pw, ph = right, ox + ow - stroke, oy, stroke, oh end
+            place(p, px, py, pw, ph, INK_ABSORB, nil, nil, layer, alpha, visible)
+        end
         return stroke
     end
     -- Each pair of DDS caps shares one centerline across both rails.
@@ -1272,6 +1274,7 @@ function G:verify()
     return ok and result == true
 end
 full_gauge_verify = G.verify
+G._builtin_verify = full_gauge_verify
 
 -- HUDTeammate's Leech notches follow the current radial animation, not
 -- necessarily the (unrounded) number printed beside the health gauge.

@@ -71,6 +71,81 @@ def scene(*, client=False, enabled=True, size=(1920,1080), scale=1, before=''):
 
 
 class SubtitleFade(unittest.TestCase):
+    def test_idle_meter_clears_the_current_page_without_a_combat_draw(self):
+        # The subtitle host already drives the game clock and HUD dispatcher.
+        # Supply the stock dial and its manager writers before mod registration.
+        import test_hud_suspicion_native as dial
+        chunks = dict(dial.game_chunks())
+        before = '\n'.join('assert(loadstring([==[' + chunks[key] + ']==],"@lib/' +
+                           (dial.HUD if key == dial.HUD else 'managers/hudmanagerpd2') + '.lua"))()'
+                           for key in (dial.HUD, 'HUDManager:_create_suspicion', 'HUDManager:set_suspicion'))
+        for size, scale, radius in (((1920,1080),1,250), ((2560,1080),1.05,291), ((1280,720),.95,291)):
+            for owned in (True, False):
+                with self.subTest(size=size, owned=owned):
+                    vm=scene(before=before, size=size, scale=scale, enabled=owned, client=not owned)
+                    vm.globals().radius=radius
+                    vm.execute("""
+                        local P=getmetatable(panel_double).__index
+                        local rect=P.rect
+                        function P:rect(cfg)
+                            local q=rect(self,cfg);if cfg.alpha~=nil then q:set_alpha(cfg.alpha) end;return q
+                        end
+                        function P:center() return self:center_x(),self:center_y() end
+                        function P:set_center(x,y) self:set_center_x(x);self:set_center_y(y) end
+                        function P:top() return self:y() end
+                        function P:set_texture_rect(...) self._crop={...} end
+                        function managers.localization:to_upper_text(id) return string.upper(self:text(id)) end
+                        local sounds={}
+                        hud._sound_source={post_event=function(_,event) sounds[#sounds+1]=event end}
+                        hud:_create_suspicion()
+                        local kh=kyohud;local settings=kh.settings
+                        settings.enable_killfeed=false;settings.enable_buffs=false;settings.circle_radius=radius
+                        u.frame(6);hud:set_suspicion(.6)
+                        local meter=assert(r._root_panel:child('kyohud_suspicion'))
+                        local y=meter:y()
+                        for _,feed in ipairs({false,true}) do
+                            settings.enable_killfeed=feed;settings.show_total_score=false
+                            u.frame(.06);assert(not kh._killfeed_row and meter:y()==y)
+                            u.drama:play_subtitle('long',4);u.frame(.003,.16)
+                            local text=sm.__player.__previous_subtitle:string()
+                            if settings.enable_subtitles then check(text) else assert(native_text()==text) end
+                            local bounds=assert(kh._subtitle_bounds)
+                            assert(bounds.parent==r._parent_panel and kh._update_acc>0)
+                            assert(meter:bottom()+7.99<=bounds.t,'meter covers the current page')
+                            local moved=meter:y();u.frame(.06,0)
+                            assert(meter:y()==moved and moved>=r._root_panel:h()*.5+35)
+                            u.toggle(false);u.frame(.003,0)
+                            assert(not kh._subtitle_bounds and meter:y()==y,'stale page')
+                            assert(meter==r._root_panel:child('kyohud_suspicion') and notice_gui.visible(meter))
+                            assert(meter:child('value'):text()=='60%' and not hud._hud_suspicion._suspicion_panel:visible())
+                            u.toggle(true);u.frame(.003,0)
+                            assert(kh._subtitle_bounds and meter:y()==moved)
+                            u.frame(.08,4.2)
+                            assert(not kh._subtitle_bounds and meter:y()==y,'expired page')
+                            assert(table.concat(sounds,',')=='hud_suspicion_start')
+                        end
+                    """)
+
+    def test_compact_default_keeps_the_native_page_and_user_size(self):
+        for long in (False, True):
+            with self.subTest(two_lines=long):
+                vm=scene();vm.globals().two=long
+                vm.execute(r"""
+                    if two then u.drama:play_subtitle('long',4) else u.mission() end
+                    u.frame(.16)
+                    local page=sm.__player.__previous_subtitle
+                    local text=page:string();local box=check(text)
+                    assert((text:find('\n',1,true)~=nil)==two)
+                    local label=box:child('caption');local _,_,w,h=label:text_rect()
+                    assert(label:font_size()==20 and box:child('shadow'):font_size()==20, 'default font')
+                    assert(box:h()==math.ceil(h)+12 and box:w()>=w+24, 'compact padding')
+                    assert(box:bottom()==u.box:h()+8)
+                    local t=sm.__player.__time
+                    kyohud.settings.subtitle_size=24; r:refresh_settings(hud)
+                    assert(check(text)==box and label:font_size()==24 and box:child('shadow'):font_size()==24)
+                    assert(sm.__player.__time==t and sm.__player.__previous_subtitle==page)
+                """)
+
     def test_marker_time_freeze_fade_replacement_and_clear(self):
         for client in (False,True):
             with self.subTest(client=client):

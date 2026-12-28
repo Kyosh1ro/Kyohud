@@ -33,7 +33,8 @@ def scene(*,host=True,enabled=True,size=(1198,674),before=''):
             local l,h=p:child('left_track'),p:child('right_track')
             assert(a:visible() and b:visible() and a:alpha()>0 and b:alpha()>0)
             assert(l:visible() and h:visible() and l:w()==h:w() and l:layer()<a:layer() and h:layer()<b:layer())
-            assert(close(p:center_x(),r._root_panel:w()/2) and p:y()>0 and p:bottom()<r._root_panel:h()/2-35)
+            assert(close(p:center_x(),r._root_panel:w()/2) and p:y()>=r._root_panel:h()/2+35
+                and p:bottom()<r._root_panel:h()-16,'meter must be below the reticle, above the feed')
             assert(p:x()>=0 and p:x()+p:w()<=r._root_panel:w())
             assert(close(a:x(),l:x()) and close(b:x()+b:w(),h:x()+h:w()))
             assert(close(a:w(),l:w()*ratio) and close(b:w(),h:w()*ratio))
@@ -197,6 +198,61 @@ class SuspicionMeter(unittest.TestCase):
             hud:_create_suspicion(s.player);k.remember();s.frame(.001)
             assert(not shown() and not k.panel:visible())
             hud:set_suspicion(.52);check('52%',.52,'yellow')
+        """)
+
+    def test_meter_follows_the_real_card_lane_without_needing_a_kill(self):
+        for style in (1,2):
+            for w,h in ((1198,673.875),(800,600),(1920,1080)):
+                with self.subTest(style=style,size=(w,h)):
+                    vm=scene(size=(w,h));vm.globals().style=style
+                    vm.execute("""
+                        local ui=getmetatable(panel_double).__index
+                        function ui:gradient(cfg) return self:rect(cfg) end
+                        local kh=kyohud
+                        settings.enable_killfeed=true;settings.icon_size=32;settings.killfeed_size=5
+                        settings.combat_style=style;settings.circle_radius=219
+                        hud:set_suspicion(.4);local q=check('40%',.4,'blue')
+                        assert(not kh._killfeed_row);local idle=q:y()
+                        local function anchored()
+                            local row=assert(kh._killfeed_row).panel
+                            assert(row:visible() and q==check('40%',.4,'blue'))
+                            local gap=row:y()-q:bottom()
+                            assert(gap>=7.99 and gap<9.01,'gap above cards: '..gap)
+                        end
+                        kh:add_kill('Patrouille',5,false);s.frame(.1);anchored()
+                        assert(q:y()==idle,'first kill moved the meter')
+                        local measured=0;local label=q:child('value');local read=label.text_rect
+                        function label:text_rect() measured=measured+1;return read(self) end
+                        settings.circle_radius=128;s.frame(.08)
+                        assert(q:y()<idle and measured==0,'row motion should only move the container')
+                        anchored();s.frame(.006);anchored()
+                        settings.circle_radius=291;settings.icon_size=40;s.frame(.08);anchored()
+                        settings.enable_killfeed=false;s.frame(.08)
+                        assert(not kh._killfeed_row and q==check('40%',.4,'blue'))
+                        assert(events()=='hud_suspicion_start')
+                    """)
+
+    def test_card_lane_moves_for_a_subtitle_and_returns_on_the_same_meter(self):
+        scene(size=(1198,673.875)).execute("""
+            local ui=getmetatable(panel_double).__index
+            function ui:gradient(cfg) return self:rect(cfg) end
+            local kh=kyohud
+            settings.enable_killfeed=true;settings.circle_radius=219;settings.icon_size=32
+            kh:add_kill('Guard',5,false);s.frame(.08);hud:set_suspicion(.7)
+            local v=check('70%',.7,'yellow');local row=kh._killfeed_row.panel
+            local y=row:y();local meter_y=v:y()
+            assert(v:bottom()+7.99<=y)
+            -- Retrace the placement after a two-line page forces the row up.
+            local obstacle={parent=kh._combat_parent,l=100,t=y+6,r=1098,b=y+73}
+            local p=kh._placement
+            p.ready=true;p.count=1;p.t=p.t+.03;p.instant=true
+            p[1]={left=obstacle.l,top=obstacle.t,right=obstacle.r,bottom=obstacle.b,kind='caption'}
+            kh:render_killfeed(kh._panel,1198,673.875,32,.9,219);r:update(hud,1.01,.003)
+            assert(row:y()+row:h()<=obstacle.t and row:y()<y and v:y()<meter_y)
+            assert(v:bottom()+7.99<=row:y() and v==check('70%',.7,'yellow'))
+            s.frame(.08);s.frame(.22)
+            assert(close(row:y(),y) and close(v:y(),meter_y) and v==meter())
+            assert(events()=='hud_suspicion_start')
         """)
 
     def test_notice_does_not_cover_meter_or_drive_it_into_reticle(self):

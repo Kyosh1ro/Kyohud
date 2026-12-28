@@ -1134,6 +1134,20 @@ local COPR_CHILD_MAX = 64
 local CREW_DECK_MAX = 3
 local CREW_DECK_GROUPS = {"crew_deck_1", "crew_deck_2", "crew_deck_3", "crew_deck_4"}
 
+-- Distinct handles for one Diesel object need not be the same Lua key.
+-- Count each required role once, both at takeover and on revalidation.
+local function ability_pair(parent, meter, icon)
+    local status, children = safe_call(parent, "children")
+    if status ~= CALL_OK or type(children) ~= "table" or meter == icon then return false end
+    local saw_meter, saw_icon = false, false
+    for _, child in pairs(children) do
+        if child == meter and not saw_meter then saw_meter = true
+        elseif child == icon and not saw_icon then saw_icon = true
+        else return false end
+    end
+    return saw_meter and saw_icon
+end
+
 local READ_SLOTS = {visible = 1, alpha = 2, parent = 3, x = 4, y = 5, w = 6, h = 7, text = 8}
 local READ_NIL, READ_MISSING, READ_ERROR = {}, {}, {}
 
@@ -1163,15 +1177,15 @@ local function _pass_read(cache, obj, method)
             cache[obj] = false
             return status, value
         end
-        -- At most four H5 roots and NATIVE_DEPTH ancestors per root. Each
-        -- row belongs to one object until all eligible roots have been read.
+        -- H5 only reads exposure. Priority may also read geometry and text.
+        -- Bound retained storage, not coverage: excess nodes get private rows.
         local rows = cache.rows
-        if rows then
+        if rows and rows.used < 64 then
             local n = rows.used + 1
             rows.used = n
             entry = rows[n]
             if not entry then
-                entry = {nil, nil, nil}
+                entry = cache.exposure_only and {nil, nil, nil} or {nil, nil, nil, nil, nil, nil, nil, nil}
                 rows[n] = entry
             end
         else
@@ -1442,80 +1456,46 @@ do
         S.hide_local = true
         return nil
     end
-    -- The COPR binding may replace the legacy container check only while it is
-    -- an exact, certified lease of this local dedicated panel: every recreated
-    -- numeric notch must still be an immediate child with alpha 0. Anything else
-    -- keeps the historical container observation unchanged.
-    local function local_copr_replaced_leaves(S, entry_panel, radial)
-        local self, reads = S.runtime, S.reads
-        local binding = self._copr_binding
-        if not binding or binding.leased ~= true or binding.certified ~= true then
-            return nil
+    -- COPR rebuilds numeric children 0..n-1. A live old object can still
+    -- report the same parent; neither that nor a transparent replacement is
+    -- evidence that we hold the current notch. Compare by Diesel equality.
+    local function copr_replaced_leaves(S, entry_panel, radial, copr, first, slot)
+        local binding = S.runtime._copr_binding
+        local lo, hi, reads
+        if binding and binding.entry_panel == entry_panel and binding.radial == radial then
+            if binding.certified ~= true or binding.copr ~= copr
+                or not panel_alive(binding.copr) then return nil end
+            reads = S.reads
+            lo, hi = 1, type(binding.leaves) == "table" and #binding.leaves or 0
+        else
+            -- The crew group also contains unrelated leaves. Only inspect the
+            -- contiguous run that produced this card's segment count.
+            local decks = S.runtime._crew_perkdeck
+            binding = type(decks) == "table" and decks[slot] or nil
+            if type(binding) ~= "table" or binding.entry_panel ~= entry_panel
+                or binding.radial ~= radial then return nil end
+            local data = binding.data
+            if type(data) ~= "table" or type(data.copr) ~= "table"
+                or data.copr.active ~= true then return nil end
+            lo, hi = binding.copr_first, binding.copr_last
         end
-        if binding.radial ~= radial or binding.entry_panel ~= entry_panel then
-            return nil
-        end
-        local copr = binding.copr
-        if not copr or not panel_alive(copr) then return nil end
+        local leaves = binding.leaves
+        if binding.leased ~= true or type(leaves) ~= "table" or not finite(lo) or not finite(hi)
+            or lo < 1 or hi < lo or hi > #leaves or hi - lo >= COPR_CHILD_MAX
+            or leaves[lo] ~= first then return nil end
         local cps, cparent = _pass_read(reads, copr, "parent")
         if cps ~= CALL_OK or cparent ~= radial then return nil end
-        local leaves = binding.leaves
-        if type(leaves) ~= "table" then return nil end
-        local count = #leaves
-        if count < 1 or count > COPR_CHILD_MAX then return nil end
-        for i = 1, count do
+        for i = lo, hi do
             local leaf = leaves[i]
             if not leaf or not panel_alive(leaf) then return nil end
-            local lps, lparent = _pass_read(reads, leaf, "parent")
-            if lps ~= CALL_OK or lparent ~= copr then return nil end
-            local als, alpha = _pass_read(reads, leaf, "alpha")
-            if als ~= CALL_OK or not finite(alpha) or math.abs(alpha) > 0.0001 then
-                return nil
-            end
-        end
-        return leaves
-    end
-    -- Remote crew COPR: the crew port leases only the numeric notch leaves, so
-    -- the container itself stays natively visible. Treat it as replaced only
-    -- while the exact crew binding for this slot still holds every numeric
-    -- child at alpha 0. Any mismatch falls back to the historical container
-    -- observation.
-    local function crew_copr_replaced_leaves(S, entry_panel, radial, copr, slot)
-        local self = S.runtime
-        local decks = self._crew_perkdeck
-        local binding = type(decks) == "table" and decks[slot] or nil
-        if type(binding) ~= "table" or binding.leased ~= true then return nil end
-        if binding.entry_panel ~= entry_panel or binding.radial ~= radial then
-            return nil
-        end
-        local data = binding.data
-        if type(data) ~= "table" or type(data.copr) ~= "table"
-            or data.copr.active ~= true then
-            return nil
-        end
-        local leaves = binding.leaves
-        if type(leaves) ~= "table" then return nil end
-        local leased = {}
-        for i = 1, #leaves do leased[leaves[i]] = true end
-        local replaced = {}
-        local leased_any = false
-        local index = 0
-        while index < COPR_CHILD_MAX do
-            local child = known_child(S, copr, tostring(index), true)
-            if not child or not panel_alive(child) then break end
-            local ps, parent = safe_call(child, "parent")
+            if i ~= lo and known_child(S, copr, tostring(i - lo), true) ~= leaf then return nil end
+            local ps, parent = _pass_read(reads, leaf, "parent")
             if ps ~= CALL_OK or parent ~= copr then return nil end
-            local as, alpha = safe_call(child, "alpha")
-            if as ~= CALL_OK or not finite(alpha)
-                or math.abs(alpha) > 0.0001 then
-                return nil
-            end
-            if leased[child] == true then leased_any = true end
-            replaced[#replaced + 1] = child
-            index = index + 1
+            local as, alpha = _pass_read(reads, leaf, "alpha")
+            if as ~= CALL_OK or not finite(alpha) or math.abs(alpha) > 0.0001 then return nil end
         end
-        if not leased_any then return nil end
-        return replaced
+        if known_child(S, copr, tostring(hi - lo + 1), true) then return nil end
+        return leaves, lo, hi
     end
     -- Local Hacker ACTIVE: replace only the native radial_ability container
     -- observation with its two owned, held bitmap leaves. Everything is proved
@@ -1557,15 +1537,7 @@ do
             or meter ~= leaves[1] or icon ~= leaves[2] then
             return nil
         end
-        local chs, children = safe_call(parent, "children")
-        if chs ~= CALL_OK or type(children) ~= "table" then return nil end
-        local saw_meter, saw_icon = false, false
-        for _, child in pairs(children) do
-            if child == meter and not saw_meter then saw_meter = true
-            elseif child == icon and not saw_icon then saw_icon = true
-            else return nil end
-        end
-        if not saw_meter or not saw_icon or meter == icon then return nil end
+        if not ability_pair(parent, meter, icon) then return nil end
         local parent_visible = _effective_visible(parent, reads)
         local parent_alpha = _effective_alpha(parent, reads)
         if parent_visible ~= true or parent_alpha == nil or parent_alpha <= 0 then
@@ -1775,17 +1747,9 @@ do
                         -- this population from the binding index, re-consult the parent.
                         local c0 = known_child(S, copr, "0", true)
                         if c0 and panel_alive(c0) then
-                            local replaced = local_copr_replaced_leaves(S, entry_panel, radial)
-                            if not replaced then
-                                replaced = crew_copr_replaced_leaves(S,
-                                    entry_panel, radial, copr, slot)
-                            end
+                            local replaced, lo, hi = copr_replaced_leaves(S, entry_panel, radial, copr, c0, slot)
                             if replaced then
-                                -- Observe each replaced notch instead of the now-empty
-                                -- dedicated parent, which stays natively visible.
-                                for _, leaf in ipairs(replaced) do
-                                    check_leaf(S, leaf)
-                                end
+                                for i = lo, hi do check_leaf(S, replaced[i]) end
                             else
                                 check_leaf(S, copr)
                             end
@@ -1811,6 +1775,10 @@ do
     end
 
     inspect_priority = function(S)
+        -- A getter may re-enter priority. Lend only empty rows to this pass.
+        local rows = S.runtime._priority_rows or {used = 0}
+        S.runtime._priority_rows = nil
+        S.reads.rows = rows
         local mgr = S.manager
         local teammate_panels = mgr._teammate_panels
         if type(teammate_panels) == "table" then
@@ -1835,6 +1803,14 @@ do
                 end
             end
         end
+        S.reads.rows = nil
+        for i = 1, rows.used do
+            local row = rows[i]
+            row[1], row[2], row[3], row[4] = nil, nil, nil, nil
+            row[5], row[6], row[7], row[8] = nil, nil, nil, nil
+        end
+        rows.used = 0
+        S.runtime._priority_rows = rows
     end
 end
 
@@ -4158,6 +4134,7 @@ end
 
 function RT:_release_all_h5()
     self._priority_scratch = nil
+    self._priority_rows = nil
     self._h5_exposure_scratch = nil
     self._h5_target_scratch = nil
     self._h5_handled_scratch = nil
@@ -4253,12 +4230,15 @@ local function dr_read_number(obj, method)
     return value
 end
 
+local function read_debt_progress(panel)
+    local color = panel:color()
+    if color ~= nil then return color.r end
+end
+
 local function dr_read_ratio_color(panel)
     if not panel_alive(panel) then return nil end
-    local ok, color = pcall(function() return panel:color() end)
-    if not ok or color == nil then return nil end
-    local rok, r = pcall(function() return color.r end)
-    if not rok or not finite(r) or r < 0 or r > 1 then return nil end
+    local ok, r = pcall(read_debt_progress, panel)
+    if not ok or not finite(r) or r < 0 or r > 1 then return nil end
     return r
 end
 
@@ -4467,11 +4447,17 @@ local function dr_leaf_readable(leaf)
     return ok and readable, visible
 end
 
-local function dr_reaches(panel, common)
+local function dr_child_of(panel, parent)
+    if not panel_alive(panel) then return false end
+    local status, actual = safe_call(panel, "parent")
+    return status == CALL_OK and actual == parent and panel_alive(actual)
+end
+
+local function dr_reaches(panel, common, used)
     if not panel_alive(panel) or not panel_alive(common) then return false end
     if panel == common then return true end
     local current = panel
-    local depth = 0
+    local depth = used or 0
     while depth < DELAYED_DEPTH do
         local status, parent = safe_call(current, "parent")
         if status ~= CALL_OK or parent == nil or not panel_alive(parent) then
@@ -4482,6 +4468,15 @@ local function dr_reaches(panel, common)
         depth = depth + 1
     end
     return false
+end
+
+-- Recheck both exact branches after reading the leaves. Reaching the same
+-- HUD by another parent is not sufficient. Count the four edges below the
+-- slot in the depth budget; share the rest only within this proof.
+local function dr_radial_pair(first, second, parent, radial, player, slot, common)
+    return dr_child_of(first, parent) and dr_child_of(second, parent)
+        and dr_child_of(parent, radial) and dr_child_of(radial, player)
+        and dr_child_of(player, slot) and dr_reaches(slot, common, 4)
 end
 
 local function dr_reaches_exposed(panel, common)
@@ -4599,8 +4594,8 @@ function RT:_delayed_native_chain(mgr)
     if not dr_leaf_readable(armor_leaf) or not dr_leaf_readable(health_leaf) then
         return nil
     end
-    for _, node in ipairs({player_panel, radial, delayed, armor_leaf, health_leaf}) do
-        if not dr_reaches(node, common) then return nil end
+    if not dr_radial_pair(armor_leaf, health_leaf, delayed, radial, player_panel, entry_panel, common) then
+        return nil
     end
 
     return {
@@ -4714,51 +4709,24 @@ function RT:_delayed_source_state(mgr, chain, finishing_tick)
     if not dr_reaches_exposed(P._root, common) then
         return nil, "owned_exposure"
     end
+    -- Extend the exposed player path down to the two gauge containers.
+    -- Only the containers have to be exposed: some debt segments are empty.
     local gauge_root = gauge.root
-    if not gauge_root or not panel_alive(gauge_root) then
-        return nil, "owned_ancestry"
-    end
-    local grs, gauge_parent = safe_call(gauge_root, "parent")
-    if grs ~= CALL_OK or gauge_parent ~= P._root then
-        return nil, "owned_ancestry"
-    end
-    if not dr_reaches_exposed(gauge_root, common) then
-        return nil, "owned_exposure"
-    end
+    if not dr_child_of(gauge_root, P._root) then return nil, "owned_ancestry" end
+    if not dr_active_container(gauge_root) then return nil, "owned_exposure" end
     local health_fill = gauge.health_fill
-    if not health_fill or not panel_alive(health_fill) then
-        return nil, "owned_ancestry"
-    end
-    local hrs, fill_parent = safe_call(health_fill, "parent")
-    if hrs ~= CALL_OK or fill_parent ~= gauge_root then
-        return nil, "owned_ancestry"
-    end
-    if not dr_reaches_exposed(health_fill, common) then
-        return nil, "owned_exposure"
-    end
-    local delayed_armor = gauge._delayed_armor
-    if not delayed_armor or not panel_alive(delayed_armor) then
-        return nil, "owned_ancestry"
-    end
-    local das, armor_parent = safe_call(delayed_armor, "parent")
-    if das ~= CALL_OK or armor_parent ~= gauge_root then
-        return nil, "owned_ancestry"
-    end
-    if not dr_reaches(delayed_armor, common) then
-        return nil, "owned_ancestry"
-    end
+    if not dr_child_of(health_fill, gauge_root) then return nil, "owned_ancestry" end
+    if not dr_active_container(health_fill) then return nil, "owned_exposure" end
+    if not dr_child_of(gauge._delayed_armor, gauge_root) then return nil, "owned_ancestry" end
     for i = 1, 4 do
         local rect = gauge._delayed_health and gauge._delayed_health[i]
-        if not rect or not panel_alive(rect) then
-            return nil, "owned_ancestry"
-        end
-        local rps, rect_parent = safe_call(rect, "parent")
-        if rps ~= CALL_OK or rect_parent ~= health_fill then
-            return nil, "owned_ancestry"
-        end
-        if not dr_reaches(rect, common) then
-            return nil, "owned_ancestry"
-        end
+        if not dr_child_of(rect, health_fill) then return nil, "owned_ancestry" end
+    end
+    -- Prove the shared path again after the leaf reads, with the original
+    -- depth limit measured from a health segment, not the runtime root.
+    if not dr_child_of(health_fill, gauge_root) or not dr_child_of(gauge_root, P._root)
+        or not dr_child_of(P._root, self._root_panel) or not dr_reaches(self._root_panel, common, 4) then
+        return nil, "owned_ancestry"
     end
 
     local entry_health = chain.entry._health_data
@@ -4968,7 +4936,7 @@ function RT:_sync_delayed_replacement(mgr)
             -- Capture and certify through the existing player seam before any
             -- native mask is authorized; the repair seam also restores a root
             -- hidden by a prior native-priority pass.
-            local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr)
+            local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr, not hidden)
             if not repair_ok or repaired ~= true then
                 if binding then self:_release_delayed_replacement(false) end
                 return
@@ -5013,50 +4981,24 @@ end
 function RT:_delayed_replacement_post_priority(t)
     local binding = self._delayed_binding
     if not binding or not binding.leased or binding.release_pending then return end
-    local released = false
-    local function release()
-        if released then return end
-        released = true
-        self:_release_delayed_replacement(false)
-    end
     local P = kyohud.hud.player
-    if not P or not P._root or not panel_alive(P._root) then
-        release()
-    else
-        local vs, visible = safe_call(P._root, "visible")
-        if vs ~= CALL_OK or visible ~= true then
-            release()
-        end
-    end
-    if not released then
+    if dr_root_visible(P) then
         local as, armor_alpha = safe_call(binding.armor_leaf, "alpha")
         local hs, health_alpha = safe_call(binding.health_leaf, "alpha")
         local ap, armor_parent = safe_call(binding.armor_leaf, "parent")
         local hp, health_parent = safe_call(binding.health_leaf, "parent")
-        if ap ~= CALL_OK or armor_parent ~= binding.delayed
-            or hp ~= CALL_OK or health_parent ~= binding.delayed
-            or as ~= CALL_OK or armor_alpha ~= 0
-            or hs ~= CALL_OK or health_alpha ~= 0 then
-            if ap ~= CALL_OK or hp ~= CALL_OK
-                or armor_parent ~= binding.delayed
-                or health_parent ~= binding.delayed then
-                release()
-            else
-                if (as == CALL_OK and finite(armor_alpha) and armor_alpha ~= 0)
-                    or (hs == CALL_OK and finite(health_alpha) and health_alpha ~= 0) then
-                    binding.conflict = true
-                end
-                release()
+        if ap == CALL_OK and armor_parent == binding.delayed
+            and hp == CALL_OK and health_parent == binding.delayed then
+            if as == CALL_OK and armor_alpha == 0 and hs == CALL_OK and health_alpha == 0 then
+                if root_exposed(P._root) then return end
+            elseif (as == CALL_OK and finite(armor_alpha) and armor_alpha ~= 0)
+                or (hs == CALL_OK and finite(health_alpha) and health_alpha ~= 0) then
+                binding.conflict = true
             end
         end
     end
-    if not released then
-        if not root_exposed(P._root) then
-            release()
-        end
-    end
-    if released and t ~= nil
-        and kyohud.settings.enable_hud_foundation == true then
+    self:_release_delayed_replacement(false)
+    if t ~= nil and kyohud.settings.enable_hud_foundation == true then
         -- Restored native leaves must participate in this same frame's priority
         -- decision instead of waiting for the next harmony pass.
         self:_apply_native_priority(t)
@@ -5125,8 +5067,9 @@ function RT:_reserve_native_chain(mgr)
     if not dr_leaf_readable(rip) or not dr_leaf_readable(rip_bg) then
         return nil
     end
-    if not dr_reaches(player_panel, common) or not dr_reaches(radial, common)
-        or not dr_reaches(rip, common) or not dr_reaches(rip_bg, common) then return nil end
+    if not dr_child_of(rip, radial) or not dr_child_of(rip_bg, radial)
+        or not dr_child_of(radial, player_panel) or not dr_child_of(player_panel, entry_panel)
+        or not dr_reaches(entry_panel, common, 3) then return nil end
 
     -- Publish these freshly verified handles before priority runs: a replaced
     -- but still-alive leaf keeps its old immediate parent, so a stale binding
@@ -5170,32 +5113,24 @@ function RT:_reserve_source_state(mgr)
         return nil, "owned_exposure"
     end
     local gauge_root = gauge.root
-    if not gauge_root or not panel_alive(gauge_root) then
-        return nil, "owned_ancestry"
-    end
-    local grs, gauge_parent = safe_call(gauge_root, "parent")
-    if grs ~= CALL_OK or gauge_parent ~= P._root then
-        return nil, "owned_ancestry"
-    end
-    if not dr_reaches_exposed(gauge_root, common) then
-        return nil, "owned_exposure"
-    end
+    if not dr_child_of(gauge_root, P._root) then return nil, "owned_ancestry" end
+    if not dr_active_container(gauge_root) then return nil, "owned_exposure" end
     local bg = gauge._stored_health_bg
     local fill = gauge._stored_health_fill
     -- ipairs would stop at a missing background and skip both checks.
     if not bg or not fill then return nil, "owned_ancestry" end
     for i = 1, 2 do
         local prim = i == 1 and bg or fill
-        if not panel_alive(prim) then return nil, "owned_ancestry" end
-        local ps, parent = safe_call(prim, "parent")
-        if ps ~= CALL_OK or parent ~= gauge_root then
-            return nil, "owned_ancestry"
-        end
-        if not dr_reaches(prim, common) then return nil, "owned_ancestry" end
+        if not dr_child_of(prim, gauge_root) then return nil, "owned_ancestry" end
         local vs, visible = safe_call(prim, "visible")
         if vs ~= CALL_OK or visible ~= true then
             return nil, "rendered_data_mismatch"
         end
+    end
+    if not dr_child_of(bg, gauge_root) or not dr_child_of(fill, gauge_root)
+        or not dr_child_of(gauge_root, P._root) or not dr_child_of(P._root, self._root_panel)
+        or not dr_reaches(self._root_panel, common, 3) then
+        return nil, "owned_ancestry"
     end
 
     local vs, visible = safe_call(P._root, "visible")
@@ -5308,7 +5243,7 @@ function RT:_sync_reserve_replacement(mgr)
         end
         local hidden = not dr_root_visible(P)
         if stale then
-            local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr)
+            local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr, not hidden)
             if not repair_ok or repaired ~= true then
                 if binding then self:_release_reserve_replacement(false) end
                 return
@@ -5474,7 +5409,6 @@ function RT:_copr_native_chain(mgr, n)
         if visible then
             if first_visible > n then first_visible = i + 1 end
         elseif first_visible <= n then return nil end
-        if not dr_reaches(leaf, common) then return nil end
         leaves[i + 1] = leaf
     end
 
@@ -5484,20 +5418,30 @@ function RT:_copr_native_chain(mgr, n)
     -- string-key maps and native arrays.
     local chs, children = safe_call(copr, "children")
     if chs ~= CALL_OK or type(children) ~= "table" then return nil end
-    local leaf_set = {}
-    for i = 1, n do
-        leaf_set[leaves[i]] = true
-    end
+    -- child(name) and children() can return distinct userdata handles for
+    -- the same notch. Match by native equality, not by raw Lua hash keys.
+    -- Resolve the first matching slot even if already seen: a duplicate
+    -- alias must not stand in for a missing notch. Both loops are bounded.
     local seen = {}
     local count = 0
     for _, child in pairs(children) do
         count = count + 1
         if count > n then return nil end
-        if not leaf_set[child] then return nil end
-        if seen[child] then return nil end
-        seen[child] = true
+        local i = 1
+        while i <= n and leaves[i] ~= child do i = i + 1 end
+        if i > n or seen[i] then return nil end
+        seen[i] = true
     end
     if count ~= n then return nil end
+    -- children() may return aliases or expose a population change. Prove
+    -- the named edges again after the census, not once per ancestor per notch.
+    for i = 1, n do
+        if not dr_child_of(leaves[i], copr) then return nil end
+    end
+    if not dr_child_of(copr, radial) or not dr_child_of(radial, player_panel)
+        or not dr_child_of(player_panel, entry_panel) or not dr_reaches(entry_panel, common, 4) then
+        return nil
+    end
 
     return {
         entry = entry,
@@ -5548,37 +5492,18 @@ function RT:_copr_source_state(mgr, chain, live)
         return nil, "owned_exposure"
     end
     local gauge_root = gauge.root
-    if not gauge_root or not panel_alive(gauge_root) then
-        return nil, "owned_ancestry"
-    end
-    local grs, gauge_parent = safe_call(gauge_root, "parent")
-    if grs ~= CALL_OK or gauge_parent ~= P._root then
-        return nil, "owned_ancestry"
-    end
-    if not dr_reaches_exposed(gauge_root, common) then
-        return nil, "owned_exposure"
-    end
+    if not dr_child_of(gauge_root, P._root) then return nil, "owned_ancestry" end
+    if not dr_active_container(gauge_root) then return nil, "owned_exposure" end
     local health_fill = gauge.health_fill
-    if not health_fill or not panel_alive(health_fill) then
-        return nil, "owned_ancestry"
-    end
-    local hrs, fill_parent = safe_call(health_fill, "parent")
-    if hrs ~= CALL_OK or fill_parent ~= gauge_root then
-        return nil, "owned_ancestry"
-    end
-    if not dr_reaches(health_fill, common) then return nil, "owned_ancestry" end
+    if not dr_child_of(health_fill, gauge_root) then return nil, "owned_ancestry" end
     local markers = gauge._copr_markers
     if type(markers) ~= "table" then return nil, "owned_ancestry" end
     for i = 1, #markers do
-        local marker = markers[i]
-        if not marker or not panel_alive(marker) then
-            return nil, "owned_ancestry"
-        end
-        local mps, marker_parent = safe_call(marker, "parent")
-        if mps ~= CALL_OK or marker_parent ~= health_fill then
-            return nil, "owned_ancestry"
-        end
-        if not dr_reaches(marker, common) then return nil, "owned_ancestry" end
+        if not dr_child_of(markers[i], health_fill) then return nil, "owned_ancestry" end
+    end
+    if not dr_child_of(health_fill, gauge_root) or not dr_child_of(gauge_root, P._root)
+        or not dr_child_of(P._root, self._root_panel) or not dr_reaches(self._root_panel, common, 4) then
+        return nil, "owned_ancestry"
     end
 
     local vs, visible = safe_call(P._root, "visible")
@@ -5589,6 +5514,10 @@ function RT:_copr_source_state(mgr, chain, live)
         return nil, "owned_exposure"
     end
 
+    -- Recheck every marker after the other reads and before applying visibility.
+    for i = 1, #markers do
+        if not dr_child_of(markers[i], health_fill) then return nil, "owned_ancestry" end
+    end
     local ok, mirrored = pcall(gauge.apply_copr_visibility, gauge, live.n, chain.first_visible)
     if not ok or not mirrored then return nil, "marker_mismatch" end
     return {ratio = live.ratio, n = live.n, health_ratio = live.health_ratio},
@@ -5625,9 +5554,19 @@ function RT:_copr_acquire(binding)
     binding.lease_gen = generation
     binding.added = added
     binding.release_pending = true
-    local requests = {}
+    -- Only reuse request storage. The current population is resolved by
+    -- name and checked against the lease before every renewal; acquire still
+    -- checks permissions, ownership and the actual alpha of each notch.
+    local requests = binding.leased and binding.requests
+    if not requests or #requests ~= #leaves then
+        requests = {}
+        binding.requests = requests
+    end
     for i = 1, #leaves do
-        requests[i] = {id = leaves[i], property = "alpha", value = 0}
+        local request = requests[i]
+        if not request or request.id ~= leaves[i] or request.property ~= "alpha" or request.value ~= 0 then
+            requests[i] = {id = leaves[i], property = "alpha", value = 0}
+        end
     end
     local ok = nv:acquire(COPR_OWNER, generation, requests)
     if ok then
@@ -5681,7 +5620,7 @@ function RT:_sync_copr_replacement(mgr)
         local stale = copr_receipt_stale(P, live)
         local hidden = not dr_root_visible(P)
         if stale then
-            local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr)
+            local repair_ok, repaired = pcall(P._repair_and_certify, P, mgr, not hidden)
             if not repair_ok or repaired ~= true then
                 if binding then self:_release_copr_replacement(false) end
                 return
@@ -5778,13 +5717,15 @@ function RT:_sync_copr_replacement(mgr)
             certified = false,
         }
         self._copr_binding = binding
-    else
+    elseif not binding.leased then
         binding.leaves = chain.leaves
         binding.copr = chain.copr
         binding.player = chain.player
         binding.radial = chain.radial
         binding.entry_panel = chain.entry_panel
     end
+    -- For the same live population, keep the exact handles whitelisted on
+    -- acquisition. The census and each named binding were checked above.
     binding.certified = false
 
     if not self:_copr_acquire(binding) then
@@ -6636,24 +6577,12 @@ function RT:_terminal_proof(binding, allow_unset)
     local ip, icon_parent = safe_call(icon, "parent")
     if mp ~= CALL_OK or meter_parent ~= parent then return false end
     if ip ~= CALL_OK or icon_parent ~= parent then return false end
-    local chs, children = safe_call(parent, "children")
-    if chs ~= CALL_OK or type(children) ~= "table" then return false end
-    local count = 0
-    local seen = {}
-    for _, child in pairs(children) do
-        count = count + 1
-        if count > 2 then return false end
-        if child ~= meter and child ~= icon then return false end
-        if seen[child] then return false end
-        seen[child] = true
-    end
-    if count ~= 2 then return false end
+    if not ability_pair(parent, meter, icon) then return false end
     if not dr_active_container(entry_panel) or not dr_active_container(player)
         or not dr_active_container(radial) or not dr_active_container(parent) then
         return false
     end
-    if not dr_reaches(parent, common) or not dr_reaches(meter, common)
-        or not dr_reaches(icon, common) then return false end
+    if not dr_radial_pair(meter, icon, parent, radial, player, entry_panel, common) then return false end
     if not self:_hacker_native_bounds(parent) then return false end
     if not self:_hacker_native_bounds(meter) then return false end
     if not self:_hacker_native_bounds(icon) then return false end
@@ -6740,24 +6669,12 @@ function RT:_hacker_active_chain()
     local ip, icon_parent = safe_call(icon, "parent")
     if mp ~= CALL_OK or meter_parent ~= parent then return nil end
     if ip ~= CALL_OK or icon_parent ~= parent then return nil end
-    local chs, children = safe_call(parent, "children")
-    if chs ~= CALL_OK or type(children) ~= "table" then return nil end
-    local count = 0
-    local seen = {}
-    for _, child in pairs(children) do
-        count = count + 1
-        if count > 2 then return nil end
-        if child ~= meter and child ~= icon then return nil end
-        if seen[child] then return nil end
-        seen[child] = true
-    end
-    if count ~= 2 then return nil end
+    if not ability_pair(parent, meter, icon) then return nil end
     if not dr_active_container(entry_panel) or not dr_active_container(player)
         or not dr_active_container(radial) or not dr_active_container(parent) then
         return nil
     end
-    if not dr_reaches(parent, common) or not dr_reaches(meter, common)
-        or not dr_reaches(icon, common) then return nil end
+    if not dr_radial_pair(meter, icon, parent, radial, player, entry_panel, common) then return nil end
     if not self:_hacker_native_bounds(parent) then return nil end
     if not self:_hacker_native_bounds(meter) then return nil end
     if not self:_hacker_native_bounds(icon) then return nil end
@@ -7144,9 +7061,33 @@ local function crew_deck_held(binding, leaf)
     return false
 end
 
-local function crew_deck_color_red(leaf)
+local function crew_deck_color_red(leaf, start)
     local color = live_scalar(leaf, "color")
-    if color ~= nil then return color.r end
+    if color == nil then return end
+    local red = color.r
+    if start and finite(red) and red >= 0 then
+        local clock = live_scalar(TimerManager, "game")
+        local now = clock == start.clock and live_scalar(clock, "time")
+        if finite(now) and now >= start.last then
+            -- over() yields before the first colour write. Substitute only
+            -- the unchanged initial sample, or the exact overflow already
+            -- proven for this meter when a second relay restarts it.
+            if now == start.at and (not start.initial or start.initial == red)
+                and (red <= 1 or (red == start.confirmed and color.g == 1 and color.b == 1 and color.a == 1)) then
+                start.initial, start.keep = red, true
+                return math.min(1, start.left / start.total)
+            end
+            -- Only a stock, in-flight sample confirmed independently by
+            -- the published duration and elapsed game time may saturate.
+            local expected = (start.left - (now - start.at)) / start.total
+            if red > 1 and expected > 1 and math.abs(red - expected) < .00001
+                and color.g == 1 and color.b == 1 and color.a == 1 then
+                start.last, start.keep, start.confirmed = now, true, red
+                return 1
+            end
+        end
+    end
+    return red
 end
 
 local function crew_deck_exposure(leaf)
@@ -7157,7 +7098,7 @@ local function crew_deck_exposure(leaf)
     end
 end
 
-local function crew_deck_leaf_read(leaf, read_ratio, binding)
+local function crew_deck_leaf_read(leaf, read_ratio, binding, start)
     if not leaf or not panel_alive(leaf) then return nil end
     local ok, visible, alpha = pcall(crew_deck_exposure, leaf)
     if not ok or visible == nil then return nil end
@@ -7166,7 +7107,7 @@ local function crew_deck_leaf_read(leaf, read_ratio, binding)
     -- Still read visibility and alpha on every pass, including events.
     local active = read_ratio and visible and (alpha > 0 or crew_deck_held(binding, leaf))
     if active then
-        local valid, red = pcall(crew_deck_color_red, leaf)
+        local valid, red = pcall(crew_deck_color_red, leaf, start)
         if valid and finite(red) and red >= 0 and red <= 1 then ratio = red end
     end
     -- nil visibility means unreadable, false means read successfully but hidden.
@@ -7213,6 +7154,47 @@ do
     end
 end
 
+-- HUDTeammate makes the panel visible before over() writes its first
+-- colour. The remote relay sends (end - local heist time, total); two
+-- heist clocks can therefore start the very same animation above 1.
+function RT:_on_crew_ability(mgr, slot, left, total)
+    if mgr ~= self._manager or not managers or mgr ~= managers.hud
+        or not finite(slot) or slot < 1 or slot > MAX_H5_SLOTS
+        or slot ~= math.floor(slot) or slot == h5_player_slot() then return end
+    local binding = self._crew_perkdeck and self._crew_perkdeck[slot]
+    local previous = binding and binding.opening
+    if previous then binding.opening = nil end
+    if not finite(left) or left <= 0 or not finite(total) or total <= 0
+        or not finite(left / total) or not self._mounted or self._disabled or self._freeflight
+        or is_vr() or kyohud.settings.enable_hud_foundation ~= true
+        or kyohud.settings.enable_crew ~= true then return end
+    local C, A = kyohud.hud.crew, kyohud.hud.actors
+    local entry = mgr._teammate_panels and mgr._teammate_panels[slot]
+    if not C or not C._mounted or C._manager ~= mgr or not C._render_verified
+        or not A or type(entry) ~= "table" or entry._id ~= slot or entry._ai ~= false
+        or entry._main_player or not entry._peer_id then return end
+    local pos, token = A:crew_native_occupant(slot, entry._peer_id)
+    local shown = pos and C._native_coverage and C._native_coverage[pos]
+    if not token or not shown or shown.valid ~= true or shown.ai ~= false or shown.slot ~= slot
+        or shown.peer_id ~= entry._peer_id or shown.occupant_token ~= token or not C:_verify_render() then return end
+    local ability = crew_deck_child_fresh(entry._radial_health_panel, "radial_ability")
+    local meter = ability and crew_deck_child_fresh(ability, "ability_meter")
+    local _, clock = safe_call(TimerManager, "game")
+    local _, now = safe_call(clock, "time")
+    if not meter or not finite(now) then return end
+    local start = {entry = entry, token = token, panel = ability, meter = meter,
+        pos = pos, slot = slot, root = C._root, generation = self._generation,
+        clock = clock, at = now, last = now, left = left, total = total}
+    if previous and previous.entry == entry and previous.token == token and previous.pos == pos
+        and previous.panel == ability and previous.meter == meter and previous.root == C._root
+        and previous.generation == self._generation and previous.clock == clock and previous.last == now then
+        start.confirmed = previous.confirmed
+    end
+    self:_sync_crew_perkdeck(mgr, nil, nil, start)
+    self:_apply_native_priority(nil)
+    if not C:_verify_render() then self:_release_crew_perkdeck(slot) end
+end
+
 function RT:_release_crew_perkdeck(slot)
     if slot == nil then self._crew_deck_scratch = nil end
     local decks = self._crew_perkdeck
@@ -7240,7 +7222,7 @@ end
 -- H5 group. The priority guard is unchanged: it still inspects the same leaves,
 -- but a certified alpha-0 lease makes them non-blocking exactly like the local
 -- delayed/reserve/COPR groups. Any proof failure releases and fails closed.
-function RT:_sync_crew_perkdeck(mgr, t, incoming)
+function RT:_sync_crew_perkdeck(mgr, t, incoming, opening)
     if t ~= nil and self._crew_deck_last_t == t then return end
     if t ~= nil then self._crew_deck_last_t = t end
     local C = kyohud.hud.crew
@@ -7332,14 +7314,23 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 scratch.empty_leaves = nil
                 -- Shared ability animation: the panel's default colour is not progress.
                 local ability = h5_child_verified(radial, "radial_ability")
+                local start = opening and opening.slot == slot and opening or binding and binding.opening
+                local keep_opening
                 if ability then
                     local visible, alpha = crew_deck_leaf_read(ability)
                     if crew_deck_leaf_active(visible, alpha, crew_deck_held(binding, ability)) then
                         local meter = h5_child_verified(ability, "ability_meter")
-                        local shown, opacity, ratio = crew_deck_leaf_read(meter, true)
-                        if shown and opacity > 0 and ratio and crew_deck_push(leaves, seen, ability) then
+                        if start then
+                            if start.entry ~= entry or start.token ~= shown.occupant_token or start.pos ~= pos
+                                or start.root ~= C._root or start.generation ~= self._generation
+                                or start.panel ~= ability or start.meter ~= meter then start = nil
+                            else start.keep = false end
+                        end
+                        local readable, opacity, ratio = crew_deck_leaf_read(meter, true, nil, start)
+                        if readable and opacity > 0 and ratio and crew_deck_push(leaves, seen, ability) then
                             data.active = true
                             data.hacker = crew_percent(ratio)
+                            if start and start.keep then keep_opening = start end
                         end
                     end
                 end
@@ -7394,6 +7385,7 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                 -- guard requires every numeric child held. Yield an incomplete set
                 -- instead of leasing hidden notches or fabricating a health value.
                 local copr = h5_child_verified(radial, "copr_overlay_panel")
+                local copr_first, copr_last
                 if copr then
                     local visible, alpha = crew_deck_leaf_read(copr)
                     if visible and alpha > 0 then
@@ -7414,6 +7406,7 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                         if count > 0 then
                             data.active = true
                             data.copr = {active = true, text = count .. "/" .. count}
+                            copr_first, copr_last = first + 1, #leaves
                         end
                     end
                 end
@@ -7540,6 +7533,7 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                         leaves = leaves,
                         group_key = group_key,
                         data = data,
+                        opening = keep_opening,
                         damage_until = damage_until,
                         damage_alpha = damage_last_alpha,
                         -- The occupant this lease was certified for. Remote
@@ -7549,6 +7543,10 @@ function RT:_sync_crew_perkdeck(mgr, t, incoming)
                         peer_id = peer_id,
                         leased = true,
                     }
+                    if copr_first then
+                        local held = self._crew_perkdeck[slot]
+                        held.copr_first, held.copr_last = copr_first, copr_last
+                    end
                 else
                     if self._crew_perkdeck then self._crew_perkdeck[slot] = nil end
                 end

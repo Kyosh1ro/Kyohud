@@ -3150,6 +3150,12 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
     local function local_panel(self, i)
         return managers and self == managers.hud and HUDManager and i == HUDManager.PLAYER_PANEL
     end
+    -- Keep remote timers out of the local charge/activity state. A direct
+    -- radial write supersedes any timed opening on that crew slot.
+    local function peer_radial(manager, slot, left, total)
+        local rt = kyohud.hud.runtime
+        if rt and rt._on_crew_ability then rt:_on_crew_ability(manager, slot, left, total) end
+    end
     install(HUDManager, "animate_grenade_flash", function(self, i)
         if not local_panel(self, i) then return end
         M:_capture_grenade_flash_event()
@@ -3159,7 +3165,7 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         end
     end)
     install(HUDManager, "set_teammate_ability_radial", function(self, i, data)
-        if not local_panel(self, i) then return end
+        if not local_panel(self, i) then peer_radial(self, i); return end
         M:_capture_activity(data and data.current, data and data.total)
         local kingpin_ok = type(data) == "table"
             and M:_capture_kingpin_activity(data.current, data.total)
@@ -3181,7 +3187,7 @@ elseif RequiredScript == "lib/managers/hudmanagerpd2" then
         end
     end)
     install(HUDManager, "activate_teammate_ability_radial", function(self, i, left, total)
-        if not local_panel(self, i) then return end
+        if not local_panel(self, i) then peer_radial(self, i, left, total); return end
         M:_capture_activity(left, total)
         local kingpin_ok
         if M._projectile_id == KINGPIN_PROJECTILE_ID then

@@ -137,7 +137,7 @@ local function write_child(v,key,q,method,...)
         and q[method](q,...)~=false
 end
 
--- A short span above the reticle, away from the prompt and the kill row.
+-- Centre the meter above the kill row even while it has no cards.
 -- No rebuilt tracks, strings or colours during a stable publication.
 function M:paint(v,ratio,alpha)
     local p,box=v.parent,v.panel
@@ -167,19 +167,20 @@ function M:paint(v,ratio,alpha)
         local gap=number and math.floor(66*scale+.5) or 10
         v.width,v.height,v.scale,v.show_number=w,h,scale,number
         v.arm,v.line=math.floor(93*scale+.5),math.floor(5*scale+.5)
-        -- Both modules use the foundation saferect. Keep the position fixed
-        -- across objective/ransom transitions, including fractional viewports.
-        local notices=H.notifications
-        local top=notices and math.ceil(notices:announcement_bottom(w,h)+3) or 0
-        local room=math.floor(h*.5)-top
-        if room<40 then return false end
-        v.w,v.h=v.arm*2+gap,math.min(math.floor(32*scale+.5),math.max(20,room-36))
-        v.font_size=math.min(math.floor(22*scale+.5),v.h-4)
-        v.x,v.y=(w-v.w)*.5,math.max(top,math.floor(h*.5-86*scale-v.h*.5))
+        v.w,v.h=v.arm*2+gap,math.floor(32*scale+.5)
+        v.font_size=math.floor(22*scale+.5)
+        v.x=(w-v.w)*.5
         v.row=math.floor((v.h-v.line)*.5)
-        if v.y<0 or v.x<0 then return false end
+    end
+    local y=KH:suspicion_top(rt._parent_panel,w,h,v.w,v.h)
+    if not finite(y) or v.x<0 then return false end
+    if layout or v.y~=y then
         if not attached(p,NAME,box) then return false end
-        box:set_shape(v.x,v.y,v.w,v.h)
+        box:set_shape(v.x,y,v.w,v.h)
+        v.y=y
+    end
+    if layout then
+        local gap=v.w-v.arm*2
         if not write_child(v,"left_track",v.left_track,"set_shape",0,v.row-1,v.arm,v.line+2)
             or not write_child(v,"right_track",v.right_track,"set_shape",v.w-v.arm,v.row-1,v.arm,v.line+2)
             or not write_child(v,"value",v.label,"set_shape",v.arm,0,gap,v.h)

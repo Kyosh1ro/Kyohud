@@ -46,7 +46,7 @@ def boot(mode, path='@mods/kyodev/'):
         for _,id in ipairs({'add_teammate_panel','set_player_health','set_player_armor',
                 'activate_teammate_ability_radial','set_teammate_ability_radial','set_copr_indicator',
                 'temp_show_carry_bag','set_teammate_carry_info','add_teammate_special_equipment',
-                'set_buff_enabled','show_point_of_no_return_timer','remind_objective'}) do
+                'set_buff_enabled','show_point_of_no_return_timer','remind_objective','present_mid_text'}) do
             HUDManager[id]=function(self,...) return ...,nil,7,nil end
         end
         function event(method,...)
@@ -136,11 +136,35 @@ class FocusTests(unittest.TestCase):
         self.assertIn('notice=body ', report)
         self.assertNotIn('secret', report)
 
+    def test_announcement_focus_catches_open_before_reminder_without_logging_dialogue(self):
+        vm=boot('announcement')
+        vm.execute("""
+            h.notifications={presenter_installed=true}
+            function h.notifications:open_announcement() return nil,'body_geometry' end
+            function h.notifications:advance_announcement() return true end
+            original=h.notifications.open_announcement
+        """,name='@mods/kyodev/lua/hud/notifications.lua')
+        vm.execute("""
+            frame(1);frame(10);event('present_mid_text',{text=''})
+            assert(h.notifications.open_announcement==original and clocks==0)
+            event('present_mid_text',{title='private',text='private',time=4})
+            assert(h.notifications.open_announcement~=original)
+            local msg,reason=h.notifications:open_announcement()
+            assert(not msg and reason=='body_geometry')
+            event('remind_objective','live');frame(11);frame(32)
+            assert(h.notifications.open_announcement==original and h.runtime.update==original_update)
+        """)
+        report=perf(vm)
+        self.assertIn('phase=announcement_open n=1 ',report)
+        self.assertIn('notice=body_geometry ',report)
+        self.assertNotIn('private',report)
+
     def test_selected_dispatch_only_then_one_bounded_window(self):
         cases = {
             'arrival': ("'add_teammate_panel','x','secret',true,3", "'add_teammate_panel','x','secret',false,3"),
             'vitals': ("'set_player_health',{current=9,total=10}", "'set_player_health',{current=6,total=10}"),
             'ability': ("'activate_teammate_ability_radial',2,3,6", "'activate_teammate_ability_radial',4,3"),
+            'peer': ("'activate_teammate_ability_radial',4,3,6", "'activate_teammate_ability_radial',2,3,6"),
             'bag': ("'set_teammate_carry_info',4,'gold',2", "'set_teammate_carry_info',2,'gold',2"),
             'vip': ("'set_buff_enabled','other',true", "'set_buff_enabled','vip',true"),
             'pnr': ("'show_point_of_no_return_timer','rescue_vlad'", "'show_point_of_no_return_timer','noreturn'"),

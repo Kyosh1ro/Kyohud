@@ -7,13 +7,41 @@ local KH = kyohud
 local MY_MOD_PATH = ModPath
 local KILLFEED_OFFSET_MIN = 128
 local KILLFEED_OFFSET_MAX = 291
-local best_streak_menu_item = nil
-local buff_dependent_menu_items = {}
-local update_buff_position_menu_enabled
+local menu_controls, menu_parents = {}, {}
 
-local function update_best_streak_menu_enabled()
-    if best_streak_menu_item and best_streak_menu_item.set_enabled then
-        best_streak_menu_item:set_enabled(KH.settings.show_total_score ~= false)
+-- Follow enabled_by through nested settings without changing saved choices.
+-- A malformed cycle must not hang the menu.
+local function menu_enabled(key)
+    local remaining = #menu_controls + 1
+    while key do
+        if remaining == 0 or KH.settings[key] == false then return false end
+        key, remaining = menu_parents[key], remaining - 1
+    end
+    return true
+end
+
+local function menu_value(item)
+    local value = item.default_value
+    if item.value and KH.settings[item.value] ~= nil then value = KH.settings[item.value] end
+    if item.type == "slider" and item.display_multiplier then value = value * item.display_multiplier end
+    return value
+end
+
+local function refresh_menu(reset)
+    for _, binding in ipairs(menu_controls) do
+        local item, control = binding.item, binding.control
+        if reset and item.value and control.set_value then
+            local value = menu_value(item)
+            if item.type == "toggle" then value = value and "on" or "off" end
+            control:set_value(value)
+        end
+        if item.enabled_by and control.set_enabled then
+            local enabled = menu_enabled(item.enabled_by)
+            if binding.enabled ~= enabled then
+                control:set_enabled(enabled)
+                binding.enabled = enabled
+            end
+        end
     end
 end
 
@@ -83,7 +111,7 @@ KH._defaults = {
     enable_hud_foundation = false,
     enable_interaction_bar = true,
     enable_subtitles = true,
-    subtitle_size = 24,
+    subtitle_size = 20,
     subtitle_offset = 0,
     subtitle_opacity = 80,
     subtitle_shadow = true,
@@ -311,8 +339,7 @@ function KH.ResetDefaults()
     KH.settings.buff_categories = nil
     KH.settings.buff_toggles = nil
     KH.Save()
-    update_best_streak_menu_enabled()
-    if update_buff_position_menu_enabled then update_buff_position_menu_enabled() end
+    refresh_menu(true)
     if KH.RefreshHUD then KH:RefreshHUD() end
     if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
         kyohud.hud.runtime:refresh_settings(managers.hud)
@@ -346,7 +373,7 @@ MenuCallbackHandler.KY_ToggleTeamTab = function(self, item)
 end
 MenuCallbackHandler.KY_ToggleTotalScore = function(self, item)
     KH.settings.show_total_score = (item:value() == "on")
-    update_best_streak_menu_enabled()
+    refresh_menu()
     KH.Save(); if KH.RefreshHUD then KH:RefreshHUD() end
 end
 MenuCallbackHandler.KY_ToggleBestStreak = make_toggle_cb("show_best_streak")
@@ -374,7 +401,7 @@ MenuCallbackHandler.KY_SetKillfeedSize = function(self, item)
 end
 MenuCallbackHandler.KY_ToggleBuffs = function(self, item)
     KH.settings.enable_buffs = (item:value() == "on")
-    if update_buff_position_menu_enabled then update_buff_position_menu_enabled() end
+    refresh_menu()
     KH.Save(); if KH.RefreshHUD then KH:RefreshHUD() end
 end
 MenuCallbackHandler.KY_SetRadius      = make_slider_cb("circle_radius", true)
@@ -393,6 +420,7 @@ MenuCallbackHandler.KY_BackCallback   = function() end
 
 MenuCallbackHandler.KY_ToggleHudFoundation = function(self, item)
     KH.settings.enable_hud_foundation = (item:value() == "on")
+    refresh_menu()
     KH.Save()
     if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
         kyohud.hud.runtime:refresh_settings(managers.hud)
@@ -413,6 +441,7 @@ local function overlay_callback(key)
             KH.settings[key] = overlay_number(key, tonumber(item:value()))
         else
             KH.settings[key] = item:value() == "on"
+            if key == "enable_subtitles" or key == "enable_suspicion" then refresh_menu() end
         end
         KH.Save()
         local runtime = KH.hud and KH.hud.runtime
@@ -487,6 +516,7 @@ end
 
 MenuCallbackHandler.KY_ToggleObjectives = function(self, item)
     KH.settings.enable_objectives = (item:value() == "on")
+    refresh_menu()
     KH.Save()
     if managers and managers.hud and kyohud.hud and kyohud.hud.runtime and kyohud.hud.runtime.refresh_settings then
         kyohud.hud.runtime:refresh_settings(managers.hud)
@@ -593,13 +623,6 @@ local function load_menu_definition(filename)
     return content
 end
 
-update_buff_position_menu_enabled = function()
-    local enabled = KH.settings.enable_buffs ~= false
-    for _, item in ipairs(buff_dependent_menu_items) do
-        if item and item.set_enabled then item:set_enabled(enabled) end
-    end
-end
-
 local MAIN_MENU_DEFINITION = load_menu_definition("menu.json")
 local MENU_ID = MAIN_MENU_DEFINITION and MAIN_MENU_DEFINITION.menu_id or "kyohud_options"
 
@@ -631,74 +654,39 @@ local function populate_json_menu(definition)
     if not definition then return end
 
     local items = definition.items
-    local item_count = #items
     for index, item in ipairs(items) do
-        local item_type = item.type
-        local priority = item.priority or (item_count - index + 1)
-        local value = item.default_value
-        local description = item.description
-        if item.value and KH.settings[item.value] ~= nil then
-            value = KH.settings[item.value]
-        end
-        if item_type == "slider" and item.display_multiplier then
-            value = value * item.display_multiplier
-        end
-
-        if item_type == "multiple_choice" then
-            MenuHelper:AddMultipleChoice({
-                id = item.id, title = item.title, desc = description,
-                callback = item.callback, items = item.items,
-                item_values = item.item_values, value = value,
-                localized_items = item.localized_items,
-                menu_id = definition.menu_id, priority = priority,
-            })
-        elseif item_type == "toggle" then
-            local created_item = MenuHelper:AddToggle({
-                id = item.id, title = item.title, desc = description,
-                callback = item.callback, value = value,
-                disabled = item.enabled_by and KH.settings[item.enabled_by] == false,
-                menu_id = definition.menu_id, priority = priority,
-            })
-            if item.id == "ky_show_best_streak" then
-                best_streak_menu_item = created_item
-            end
-            if item.enabled_by == "enable_buffs" and created_item then
-                table.insert(buff_dependent_menu_items, created_item)
-            end
-        elseif item_type == "slider" then
-            local created_item = MenuHelper:AddSlider({
-                id = item.id, title = item.title, desc = description,
-                callback = item.callback, value = value,
-                min = item.min or 0, max = item.max or 1, step = item.step or 1,
-                show_value = item.show_value ~= false,
-                display_precision = item.display_precision or 0,
-                disabled = item.enabled_by and KH.settings[item.enabled_by] == false,
-                menu_id = definition.menu_id, priority = priority,
-            })
-            if item.enabled_by == "enable_buffs" and created_item then
-                table.insert(buff_dependent_menu_items, created_item)
-            end
-        elseif item_type == "button" then
-            local created_item = MenuHelper:AddButton({
-                id = item.id, title = item.title, desc = description,
-                callback = item.callback, next_node = item.next_menu,
-                disabled = item.enabled_by and KH.settings[item.enabled_by] == false,
-                menu_id = definition.menu_id, priority = priority,
-            })
-            if item.enabled_by == "enable_buffs" and created_item then
-                table.insert(buff_dependent_menu_items, created_item)
-            end
-        elseif item_type == "divider" then
-            MenuHelper:AddDivider({
-                id = "ky_divider_" .. tostring(index), size = item.size,
-                menu_id = definition.menu_id, priority = priority,
-            })
+        if item.value then menu_parents[item.value] = item.enabled_by end
+        local enabled = menu_enabled(item.enabled_by)
+        local params = {
+            id = item.id, title = item.title, desc = item.description,
+            callback = item.callback, value = menu_value(item), disabled = not enabled,
+            menu_id = definition.menu_id, priority = item.priority or (#items - index + 1),
+        }
+        local control
+        if item.type == "multiple_choice" then
+            params.items, params.item_values = item.items, item.item_values
+            params.localized_items = item.localized_items
+            control = MenuHelper:AddMultipleChoice(params)
+        elseif item.type == "toggle" then
+            control = MenuHelper:AddToggle(params)
+        elseif item.type == "slider" then
+            params.min, params.max, params.step = item.min or 0, item.max or 1, item.step or 1
+            params.show_value = item.show_value ~= false
+            params.display_precision = item.display_precision or 0
+            control = MenuHelper:AddSlider(params)
+        elseif item.type == "button" then
+            params.next_node = item.next_menu
+            control = MenuHelper:AddButton(params)
+        elseif item.type == "divider" then
+            params.id, params.size = "ky_divider_" .. tostring(index), item.size
+            MenuHelper:AddDivider(params)
         else
-            log("[KyoHUD] Unknown JSON menu element type: " .. tostring(item_type))
+            log("[KyoHUD] Unknown JSON menu element type: " .. tostring(item.type))
+        end
+        if control and (item.value or item.enabled_by) then
+            menu_controls[#menu_controls + 1] = {item = item, control = control, enabled = enabled}
         end
     end
-    update_best_streak_menu_enabled()
-    update_buff_position_menu_enabled()
 end
 
 -- ── HOOK 1 : Setup ──
@@ -717,13 +705,14 @@ end)
 
 -- ── HOOK 2: Populate (all menu items) ──
 Hooks:Add("MenuManagerPopulateCustomMenus", "KY_PopulateMenu", function()
-    buff_dependent_menu_items = {}
+    menu_controls, menu_parents = {}, {}
     populate_json_menu(MAIN_MENU_DEFINITION)
     populate_json_menu(BUFFS_MENU_DEFINITION)
 
     for _, definition in ipairs(BUFF_CATEGORY_MENU_DEFINITIONS) do
         populate_json_menu(definition)
     end
+    refresh_menu()
 end)
 
 -- ── HOOK 3 : Build ──

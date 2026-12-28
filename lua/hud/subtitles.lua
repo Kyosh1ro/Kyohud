@@ -97,7 +97,7 @@ function M:layout(v, text, w, h)
         or not owned_child(v,"shade",v.shade) or not owned_child(v,"top",v.top)
         or not owned_child(v,"bottom",v.bottom) then return false end
     local s, t = KH.settings, v.caption
-    local size = s.subtitle_size or v.presenter.__font_size
+    local size = s.subtitle_size or 20
     local offset, opacity = s.subtitle_offset or 0, unit((s.subtitle_opacity or 80)/100)
     local limit = w-28
     if not finite(w) or not finite(h) or limit < 80 or h < 90 then return false end
@@ -114,7 +114,7 @@ function M:layout(v, text, w, h)
         _,_,tw,th = t:text_rect()
         if not finite(tw) or not finite(th) or tw > limit or tw <= 0 or th <= 0 then return false end
     end
-    local bw, bh = math.min(w, math.max(190,math.ceil(tw*1.35)+56)), math.ceil(th)+18
+    local bw, bh = math.min(w, math.max(164,math.ceil(tw*1.35)+40)), math.ceil(th)+12
     if bh > h or bw < tw+24 then return false end
     local x, y = (w-bw)*.5, math.max(0, math.min(h+8-bh-offset, v.parent:h()-bh))
     if not attached(v) then return false end

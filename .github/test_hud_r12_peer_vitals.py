@@ -1,6 +1,7 @@
 """Remote vitals and timed HUD signals, from a stock relay to visible crew primitives."""
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import test_hud_crew_dropin_h5 as dropin
@@ -58,6 +59,34 @@ def deck():
             assert(c:verify_deck() and C:_verify_render() and C._root:visible() and c.root:visible())
             repeat assert(item:visible() and item:alpha()>0 and item:w()>0 and item:h()>0);item=item:parent()
             until item==panel_double
+        end
+    ''')
+    return vm
+
+
+def remote_ability():
+    vm = deck()
+    original(vm, 'managers/hudmanagerpd2', 'HUDManager', 'set_teammate_ability_radial')
+    original(vm, 'managers/hud/hudteammate', 'HUDTeammate', 'set_ability_radial')
+    vm.globals().RequiredScript = 'lib/managers/hudmanagerpd2'
+    script = Path(__file__).resolve().parents[1] / 'lua/hud/equipment.lua'
+    vm.execute(script.read_text('utf-8-sig'), name='@mods/kyodev/lua/hud/equipment.lua')
+    vm.execute(r'''
+        sec=1.1;clock={time=function() return sec end};TimerManager={game=function() return clock end}
+        local step=move
+        function move(dt) sec=sec+dt;step(dt) end
+        panel=_crew_radial:panel({name='radial_ability'})
+        panel:set_shape(0,0,60,60);panel:set_visible(false);panel:set_alpha(.7)
+        meter=panel:bitmap({name='ability_meter'});meter:set_shape(0,0,60,60)
+        meter:set_visible(true);meter:set_alpha(1);meter:set_color(Color(1,0,0,0))
+        icon=panel:bitmap({name='ability_icon'});icon:set_visible(true);icon:set_alpha(1)
+        local text,fill=c._deck_hacker_text,c._deck_hacker_fill
+        function progress(ratio,label)
+            assert(C._root:visible() and c.root:visible(),'remote ability hid the crew')
+            assert(text:visible() and text:text()==label,'wrong initial progress: '..text:text())
+            ink(text);ink(fill);assert(panel:visible() and panel:alpha()==0)
+            assert(math.abs(fill:w()/c._hp_bg:w()-ratio)<.0001)
+            assert(meter:visible() and icon:visible() and not R._copr_binding and not c._deck_copr_text:visible())
         end
     ''')
     return vm
@@ -169,6 +198,73 @@ class PeerSignals(unittest.TestCase):
             p.set_visible=write;move(.01);move(.06)
             assert(not p:visible() and c._deck_absorb_top==p and c:verify_deck() and _crew_abs_shield:alpha()==0)
             R:unmount();assert(_crew_abs_shield:alpha()>0 and not _deck_group())
+        ''')
+
+    def test_peer_ability_opens_before_the_first_animation_resume(self):
+        remote_ability().execute(r'''
+            -- Both the local activation and the local HUD writer can publish the timer.
+            net:sync_ability_hud(106,6,{});assert(not panel:visible())
+            net:sync_ability_hud(106,6,peer);assert(panel:visible() and meter:color().r==0)
+            progress(1,'100%');R:_apply_native_priority(nil);progress(1,'100%')
+            move(.03);progress(.995,'100%')
+            net:sync_ability_hud(106,6,peer);progress(1,'100%')
+            move(1.5);progress(.75,'75%');move(4.51)
+            assert(not panel:visible() and panel:alpha()==.7 and not c._deck_hacker_text:visible())
+        ''')
+
+    def test_peer_ability_covers_clock_skew_until_the_meter_enters_range(self):
+        remote_ability().execute(r'''
+            -- The sender's heist clock is 50 ms ahead; the stock writer does not clamp.
+            net:sync_ability_hud(110.05,10,peer);move(.01)
+            assert(math.abs(meter:color().r-1.004)<.00001)
+            progress(1,'100%');move(.025);progress(1,'100%')
+            move(.075);progress(.994,'99%');move(1);progress(.894,'89%')
+            move(9);assert(not panel:visible() and panel:alpha()==.7 and C._root:visible())
+        ''')
+
+    def test_repeated_remote_start_during_confirmed_clock_skew(self):
+        remote_ability().execute(r'''
+            -- over() yields before writing; the preceding, confirmed sample is still on the same meter.
+            net:sync_ability_hud(110.05,10,peer);move(.01);progress(1,'100%')
+            local before=meter:color().r;assert(before>1)
+            heist=100.01;net:sync_ability_hud(110.05,10,peer)
+            assert(meter:color().r==before);progress(1,'100%');move(.01);progress(1,'100%')
+            heist=100.02;net:sync_ability_hud(106.02,10,peer);progress(.6,'60%')
+            move(.01);progress(.599,'60%');move(6);assert(panel:alpha()==.7 and not c._deck_hacker_text:visible())
+        ''')
+
+    def test_remote_start_arbitrates_and_tracks_a_new_sample_on_a_frozen_clock(self):
+        remote_ability().execute(r'''
+            local calls=0;local priority=R._apply_native_priority
+            function R:_apply_native_priority(...)
+                calls=calls+1;return priority(self,...)
+            end
+            net:sync_ability_hud(106,10,peer);progress(.6,'60%')
+            assert(calls>0,'peer takeover bypassed native arbitration')
+            meter:set_color(Color(1,.7,1,1));R:update(h,1.101,.001)
+            progress(.7,'70%')
+            move(.1);progress(.59,'59%')
+        ''')
+
+    def test_remote_start_does_not_authorize_unrelated_previous_overflow(self):
+        remote_ability().execute(r'''
+            net:sync_ability_hud(110.05,10,peer);move(.01);progress(1,'100%')
+            meter:set_color(Color(1,1.04,1,1));heist=100.01;net:sync_ability_hud(106.01,10,peer)
+            assert(panel:alpha()==.7 and not c._deck_hacker_text:visible(),'unqualified old sample was masked')
+        ''')
+
+    def test_unconfirmed_or_superseded_peer_meter_yields(self):
+        remote_ability().execute(r'''
+            net:sync_ability_hud(110.05,10,peer);move(.01);progress(1,'100%')
+            meter:set_color(Color(1,1.08,1,1));R:update(h,1.111,.001)
+            assert(panel:alpha()==.7 and not C._root:visible(),'unrelated overflow was masked')
+            move(.6);progress(.944,'94%')
+            meter:set_color(Color(1,1.001,1,1));R:update(h,1.711,.001)
+            assert(panel:alpha()==.7 and not C._root:visible(),'stale start authorized a later overflow')
+            move(.6);progress(.884,'88%')
+            net:sync_ability_hud(110.05,10,peer);move(.01);progress(1,'100%')
+            h:set_teammate_ability_radial(2,{current=1004,total=1000});R:update(h,2.321,.001)
+            assert(panel:alpha()==.7 and not C._root:visible(),'direct write inherited a network start')
         ''')
 
     def test_remote_percentage_uses_heist_time_and_replaces_the_running_coroutine(self):

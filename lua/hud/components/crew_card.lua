@@ -779,18 +779,27 @@ function Card:_rows(body_offset)
     return rows
 end
 
-function Card:_fit(p, key, text, size, allow_trim, suffix, budget_w, budget_h, measured)
+function Card:_fit(p, key, text, size, allow_trim, suffix, budget_w, budget_h, measured, nominal)
     self._cache = self._cache or {}
     local c = self._cache[key]
     local pw, ph = budget_w or p:w(), budget_h or p:h()
     if not c or c.src ~= text or c.sz ~= size or c.pw ~= pw or c.ph ~= ph then
-        -- Tight counters shrink to the ink after fitting. Only reopen the
-        -- measuring box on a miss, never as an intermediate frame write.
-        if budget_w and not measured then shape(p, p:x(), p:y(), pw, ph) end
         local fitted, fsize = text, size
-        set_font_size(p, fsize)
-        if p:text() ~= fitted then p:set_text(fitted) end
-        local tw, th = measure(p)
+        local tw, th
+        -- A shot often changes the digits but not their ink. Only accept a
+        -- fresh measurement in the same tight box, at the same unscaled size.
+        if nominal and c and c.sz == size and c.fsize == size and c.pw == pw and c.ph == ph
+            and nominal.src == text and nominal.sz == size and nominal.width == c.ink_w
+            and nominal.width > 0 and nominal.width <= pw and nominal.height > 0 and nominal.height <= ph
+            and p:text() == text and same_float(p:font_size(), size)
+            and same_float(p:w(), nominal.width + .5 * self._geo.h / 120) and same_float(p:h(), ph) then
+            tw, th = nominal.width, nominal.height
+        else
+            if budget_w and not measured then shape(p, p:x(), p:y(), pw, ph) end
+            set_font_size(p, fsize)
+            if p:text() ~= fitted then p:set_text(fitted) end
+            tw, th = measure(p)
+        end
         if tw and (tw > pw or th > ph) then
             fsize = math.max(10 * self._geo.h / 120, math.min(size, size * math.min(pw / math.max(tw, 1), ph / math.max(th, 1))))
             set_font_size(p, fsize)
@@ -827,13 +836,13 @@ local function nominal_width(self, p, key, text, size)
     if c and c.src == text and c.sz == size then return c.width end
     set_font_size(p, size)
     if p:text() ~= text then p:set_text(text) end
-    local width = measure(p)
+    local width, height = measure(p)
     if width then
         c = c or {}
-        c.src, c.sz, c.width = text, size, width
+        c.src, c.sz, c.width, c.height = text, size, width, height
         self._cache[key] = c
+        return width, c -- a cache hit above returns the width alone
     end
-    return width
 end
 
 function Card:set_perkdeck(data)
@@ -1455,7 +1464,7 @@ local function paint_tile(self, exp, actor, alert, x, y, size, e, t, accent)
     write_color(tile,tint)
     set_alpha(tile,alpha)
     expect_rect(exp,"tile_geo",x,y,size,size)
-    exp.tile_alpha, exp.tile_color = alpha, store_color(tint)
+    exp.tile_alpha, exp.tile_color = alpha, alert and store_color(tint) or exp.peer_dot_color
     local label = self._alert_text
     local ly = y + (exp.condition and size-21*e or (size-20*e)/2)
     local text = alert and localized("ky_hud_alert_"..alert[1],alert[2]) or ""
@@ -1851,10 +1860,12 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     local ammo_avail = ammo_right_budget-right_x
 
     local common_sz = desired_sz
+    local clip_sample, res_sample, ia_sample
     if ammo_visible then
-        local clip_mw = nominal_width(self, self._weapon_text, "clip_width", clip_str, desired_sz)
-        local res_mw = nominal_width(self, self._reserve_text, "reserve_width", res_str, desired_sz)
-        local ia_mw = nominal_width(self, self._inactive_ammo_text, "other_width", ia_str, desired_sz)
+        local clip_mw, res_mw, ia_mw
+        clip_mw, clip_sample = nominal_width(self, self._weapon_text, "clip_width", clip_str, desired_sz)
+        res_mw, res_sample = nominal_width(self, self._reserve_text, "reserve_width", res_str, desired_sz)
+        ia_mw, ia_sample = nominal_width(self, self._inactive_ammo_text, "other_width", ia_str, desired_sz)
         if clip_mw and res_mw and ia_mw then
             local total = clip_mw + res_mw + ia_mw
             local budget = ammo_avail - 2*clip_gap - 2*e
@@ -1869,7 +1880,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
 
     set_visible(self._weapon_text, ammo_visible)
     exp.weapon_text_visible = ammo_visible
-    exp.weapon_text = self:_fit(self._weapon_text, "wp", clip_str, common_sz, false, nil, ammo_avail, ammo_h)
+    exp.weapon_text = self:_fit(self._weapon_text, "wp", clip_str, common_sz, false, nil, ammo_avail, ammo_h, nil, clip_sample)
     write_color(self._weapon_text, clip_color)
     exp.weapon_text_color = clip_color == WHITE and white_rgb or clip_color
     local clip_ink_w = exp.weapon_text.ink_w or ammo_avail
@@ -1881,7 +1892,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     if res_avail < 10 * e then res_avail = 10 * e end
     set_visible(self._reserve_text, ammo_visible)
     exp.reserve_text_visible = ammo_visible
-    exp.reserve_text = self:_fit(self._reserve_text, "rv", res_str, common_sz, false, nil, res_avail, ammo_h)
+    exp.reserve_text = self:_fit(self._reserve_text, "rv", res_str, common_sz, false, nil, res_avail, ammo_h, nil, res_sample)
     write_color(self._reserve_text, total_color)
     exp.reserve_text_color = total_color == DIM and dim_rgb or total_color
     local res_ink_w = exp.reserve_text.ink_w or res_avail
@@ -1894,7 +1905,7 @@ local function paint_card(self, actor, t, exp, g, w, e, rows, body_offset,
     set_visible(self._inactive_ammo_text, ammo_visible or custody_totals ~= nil)
     exp.inactive_ammo_text_visible = ammo_visible or custody_totals ~= nil
     local changed = self._inactive_ammo_text:text() ~= ia_str
-    exp.inactive_ammo_text = self:_fit(self._inactive_ammo_text, "iaw", ia_str, common_sz, false, nil, ia_avail, ammo_h)
+    exp.inactive_ammo_text = self:_fit(self._inactive_ammo_text, "iaw", ia_str, common_sz, false, nil, ia_avail, ammo_h, nil, ia_sample)
     paint_other(self, self._inactive_ammo_text, ia_str, split, other_clip, other_total, changed, custody_totals and 3)
     exp.inactive_ammo_text_color = dim_rgb
     local ia_ink_w = exp.inactive_ammo_text.ink_w or ia_avail

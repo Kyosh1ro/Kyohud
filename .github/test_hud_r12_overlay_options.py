@@ -10,7 +10,7 @@ from test_hud_mission_acceptance import _KY_OPTS_STUBS
 
 ROOT = Path(__file__).resolve().parents[1]
 OPTIONS = {
-    'enable_subtitles': True, 'subtitle_size': 24, 'subtitle_offset': 0,
+    'enable_subtitles': True, 'subtitle_size': 20, 'subtitle_offset': 0,
     'subtitle_opacity': 80, 'subtitle_shadow': True,
     'enable_suspicion': True, 'suspicion_percent': True,
 }
@@ -102,7 +102,7 @@ class OverlayOptions(unittest.TestCase):
             choose('ky_show_total_score','off');assert(not controls.ky_show_best_streak:enabled())
             choose('ky_reset_defaults')
             assert(controls.ky_enable_hud_foundation:value()=='off' and not controls.ky_enable_subtitles:enabled())
-            assert(controls.ky_enable_subtitles:value()=='on' and controls.ky_subtitle_size:value()==24)
+            assert(controls.ky_enable_subtitles:value()=='on' and controls.ky_subtitle_size:value()==20)
             assert(not controls.ky_subtitle_size:enabled() and not controls.ky_objectives_visible_limit:enabled())
             assert(controls.ky_enable_team_tab:enabled() and controls.ky_show_best_streak:enabled())
             assert(controls.ky_buff_position_x:enabled() and controls.ky_opacity:value()==90)

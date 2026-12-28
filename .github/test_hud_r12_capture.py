@@ -1,4 +1,4 @@
-"""Exercise the seven KyoDebug windows through HUD publications, not recorder internals."""
+"""Exercise KyoDebug windows through HUD publications, not recorder internals."""
 import os
 from pathlib import Path
 import re
@@ -8,8 +8,9 @@ from unittest.mock import patch
 from test_hud_assault_r28 import scene
 from test_hud_objectives_animation import _lua_native_ready_animation
 import test_hud_perk_transitions as transitions
+from test_hud_r12_announcement_readback import objective_vm
 from test_hud_r12_bot_clock import bot_clock
-from test_hud_r12_peer_vitals import deck
+from test_hud_r12_peer_vitals import deck, remote_ability
 from test_hud_r12_pickups import boot as pickups
 from test_hud_r12_player import boot as player
 from test_hud_r12_pnr import boot as pnr
@@ -23,14 +24,52 @@ EVENTS = {
     'arrival': "event('add_teammate_panel','x','private',false,3)",
     'vitals': "event('set_player_health',{current=9,total=10});event('set_player_health',{current=6,total=10})",
     'ability': "event('activate_teammate_ability_radial',4,3)",
+    'peer': "event('activate_teammate_ability_radial',2,3,6)",
     'bag': "event('set_teammate_carry_info',2,'gold',2)",
     'vip': "event('set_buff_enabled','vip',true)",
     'pnr': "event('show_point_of_no_return_timer','noreturn')",
     'reminder': "event('remind_objective','live')",
+    'announcement': "event('present_mid_text',{title='private',text='private',time=4})",
 }
 
 
 class CaptureLifetime(unittest.TestCase):
+    def test_vitals_summary_keeps_tuples_and_unavailable_samples_distinct(self):
+        vm = boot('vitals')
+        vm.execute('''
+            function h.runtime:_delayed_source_state(dt) cpu=cpu+dt;return nil,'unknown',nil end
+            function h.runtime:_delayed_replacement_post_priority() cpu=cpu+.004 end
+        ''', name='@mods/kyodev/lua/hud/runtime.lua')
+        vm.execute('''
+            methods={};function methods:render() cpu=cpu+.001;return false,nil end
+            g=setmetatable({}, {__index=methods}); h.player._gauge=g
+        ''', name='@mods/kyodev/lua/hud/components/gauge.lua')
+        vm.execute('''
+            local rt=h.runtime
+            local source,post,render=rt._delayed_source_state,rt._delayed_replacement_post_priority,g.render
+            frame(1);event('set_player_health',{current=9,total=10})
+            assert(rt._delayed_source_state==source and rt._delayed_replacement_post_priority==post and clocks==0)
+            event('set_player_health',{current=6,total=10})
+            local function check(...) assert(select('#',...)==3 and (...)==nil and select(2,...)=='unknown') end
+            check(rt:_delayed_source_state(.002));check(rt:_delayed_source_state(.006))
+            check(rt:_delayed_source_state(-.001))
+            assert(select('#',rt:_delayed_replacement_post_priority())==0)
+            assert(methods.render==render and select('#',g:render())==2)
+            local other=function() return 'other' end
+            rt._delayed_replacement_post_priority=other
+            frame(22)
+            assert(rt._delayed_source_state==source and rt._delayed_replacement_post_priority==other)
+            assert(g.render==render and not rawget(g,'render'))
+            local n=clocks;g:render();check(rt:_delayed_source_state(.1));assert(clocks==n)
+        ''')
+        output = perf(vm)
+        summary, = [line for line in output.splitlines() if ' PERF SUMMARY ' in line]
+        self.assertIn('stats=partial', summary)
+        self.assertIn('debt_source_n=3 debt_source_valid=2 debt_source_avg_ms=4.000 debt_source_max_ms=6.000', summary)
+        self.assertIn('debt_post_n=1 debt_post_valid=1 debt_post_avg_ms=4.000 debt_post_max_ms=4.000', summary)
+        self.assertIn('gauge_render_n=1 gauge_render_valid=1 gauge_render_avg_ms=1.000 gauge_render_max_ms=1.000', summary)
+        self.assertNotRegex(output, r'phase=(debt_source|debt_post|gauge_render) ')
+
     def test_off_interrupted_frozen_and_expired_for_each_selection(self):
         for mode, trigger in EVENTS.items():
             for stop, action in (
@@ -88,6 +127,19 @@ def crew_absorption():
 # Independent, already-mounted production slices. Each pair is the trigger and
 # the observations across a short tick, an ordinary paint and a handoff.
 SCENES = {
+    'peer': (remote_ability, 'peer_start crew_deck crew_short crew_check', """
+        sec=1.20;net:sync_ability_hud(110.05,10,peer)
+    """, """
+        progress(1,'100%');local top=c._deck_hacker_text:text()
+        for i=1,21 do
+            sec=1.20+i*.01;_KY_step_animations(.01);assert(not _KY_ANIM_ERROR);pulse(sec)
+            if i<5 then progress(1,'100%') end
+        end
+        progress(.984,'98%');local label=c._deck_hacker_text:text()
+        sec=11.26;_KY_step_animations(9.85);assert(not _KY_ANIM_ERROR);pulse(sec,9.85)
+        assert(not panel:visible() and panel:alpha()==.7 and not c._deck_hacker_text:visible())
+        return top,label,panel:alpha(),C._root:visible()
+    """),
     'absorption': (crew_absorption, 'crew_deck crew_short crew_check', '''
         h:set_player_health({current=9,total=10});h:set_player_health({current=7,total=10})
         assert(h._teammate_panels[4]._health_data.current==7)
@@ -132,7 +184,7 @@ SCENES = {
         return early,v,w,g.health_text:text(),third:x()+third:w()
     '''),
     'ability': (lambda: transitions.LocalActivities.runtime('tag_team'),
-                'ability_source equipment_present equipment_short radial native_write native_release', '''
+                'ability_source equipment_present equipment_short radial native_write native_release layout_loadout', '''
         actions.tag_team={arg={{},player_unit}};publish(12,12)
     ''', '''
         covered('tag_team',12,12);_game_clock:set_time(1004);publish(9,12);covered('tag_team',9,12)
@@ -184,6 +236,18 @@ SCENES = {
         assert(a>b and row.text:text()=='Collect bags' and o._root_panel:visible())
         assert(obj.reminder_fired=='collect' and notices==1 and not o._reminder)
         return row.text:text(),notices,a,b,row.marker:y()
+    '''),
+    'announcement': (objective_vm, 'announcement_open announcement_frame', '''
+        s.time=1.20  -- Continue mounted()'s HUD clock in the native animation loop.
+        om:activate_objective('loot')
+    ''', '''
+        a.step(.13,.13);local msg=shown('NOUVEL OBJECTIF :')
+        local title=msg:child('title'):text()
+        om:_remind_objetive('loot');assert(#n.msg_owner._present_queue==1)
+        a.steps(37);local reminder=shown('RAPPEL :')
+        local body=reminder:child('body'):text();a.steps(40)
+        assert(#n.sound==1 and not n.msg_owner._presenting and not root:child('kyohud_announce'))
+        return title,body,#n.sound,n.sound[1]
     '''),
     'bot': (lambda: bot_clock(True, False), 'bot_projection bot_signal bot_clock crew_short crew_present', '''
         assert(debug_hud:add_teammate_panel('spanish','guest',false,2)==2);begin()
@@ -265,7 +329,9 @@ def capture(which, active, overlay=None):
     if active:
         assert output.count('PERF BEGIN') == output.count('PERF SUMMARY') == 1, output
         assert 'stop=elapsed' in output and 'stats=focused' in output and len(output.splitlines()) <= 50, output
-        assert not any(n in output for n in ('Guest', 'Next', 'guest'))
+        assert not any(n in output for n in ('Guest', 'Next', 'guest', 'BIJOUX', 'NOUVEL OBJECTIF'))
+        if which == 'announcement':
+            assert 'notice=none ' in output and 'phase=announcement_open n=2 ' in output, output
         for phase in ['runtime', 'priority', *phases.split()]:
             assert re.search(r'phase=' + phase + r' n=[1-9]', output), (which, phase, output)
     else:
@@ -275,6 +341,109 @@ def capture(which, active, overlay=None):
 
 @unittest.skipUnless(os.getenv('BLT28') and os.getenv('KYOHUD_PD2_LUA'), 'SuperBLT and PAYDAY 2 sources')
 class RealWindow(unittest.TestCase):
+    def test_vitals_times_debt_and_gauge_without_changing_the_lease_or_phase_limit(self):
+        from test_hud_local_stoic import combat
+
+        def start():
+            return combat(armored=True)
+
+        states = []
+        for active in (False, True):
+            with patch.dict(SCENES, vitals=(start, *SCENES['vitals'][1:])):
+                vm = mounted('vitals', active)
+            states.append(vm.execute('''
+                local gv,pv,render=G.verify,P.verify,G.render
+                local post,source=RT._delayed_replacement_post_priority,RT._delayed_source_state
+                assert(not rawget(G,'render'))
+                health(99); health(97); debt(12); pulse(1.21,.01)
+                check_debt(12); check_block('97%'); assert(not P._update_ran_now)
+                local gen=RT._delayed_binding.lease_gen
+                debt(17); health(94); pulse(1.29,.08)
+                check_debt(17); check_block('94%')
+                assert(P._update_ran_now and gv==G.verify and pv==P.verify)
+                assert(RT._delayed_binding.lease_gen==gen)
+                pulse(1.3,.01); check_debt(17); assert(not P._update_ran_now)
+                debt(0); pulse(1.39,.09); assert(da:alpha()==1 and dh:alpha()==1)
+                pulse(22,.01); assert(saved_update==RT.update and RT._delayed_source_state==source)
+                assert(RT._delayed_replacement_post_priority==post and G.render==render and not rawget(G,'render'))
+                local n=#lines; pulse(23,.01); assert(#lines==n)
+                return table.concat(sent,','),G.health_text:text(),G.armor_text:text(),da:alpha(),dh:alpha()
+            '''))
+            output = perf(vm)
+            if not active:
+                self.assertFalse(output)
+                continue
+            self.assertIn('phase=player_short n=2 ', output)
+            self.assertIn('phase=delayed n=5 ', output)
+            self.assertLessEqual(len(output.splitlines()), 50)
+            summary, = [line for line in output.splitlines() if ' PERF SUMMARY ' in line]
+            self.assertLess(len(summary.encode()), 1024)
+            self.assertIn('stats=focused', summary)
+            for name, calls in [('debt_source', '[1-9][0-9]*'), ('debt_post', '4'), ('gauge_render', '7')]:
+                self.assertRegex(summary, rf'{name}_n=({calls}) {name}_valid=\1 '
+                                          rf'{name}_avg_ms=[0-9.]+ {name}_max_ms=[0-9.]+')
+        self.assertEqual(states[0], states[1])
+
+    def test_arrival_layout_is_measured_only_inside_the_window(self):
+        for active in (False, True):
+            vm = mounted('arrival', active)
+            vm.execute('saved_layout=kyohud.hud.layout.local_player')
+            vm.execute(SCENES['arrival'][2])
+            self.assertEqual(vm.eval('saved_layout~=kyohud.hud.layout.local_player'), active)
+            vm.execute(SCENES['arrival'][3])
+            vm.execute('''
+                local p = kyohud.hud.player
+                local root, g = p._root, p._gauge
+                p:refresh_settings(debug_hud)
+                assert(p._root==root and p._gauge==g and root:visible() and p:verify())
+                pulse(22,.01);assert(saved_layout==kyohud.hud.layout.local_player)
+                local n=#lines; p:refresh_settings(debug_hud); pulse(23,.01); assert(#lines==n)
+            ''')
+            if active:
+                self.assertIn('phase=layout_player n=1 ', perf(vm))
+            else:
+                self.assertFalse(perf(vm))
+
+    def test_vitals_measures_short_refresh_and_repair_without_wrapping_verifiers(self):
+        from test_hud_r12_refresh_cost import _lua, SETUP, RESERVE
+
+        def start():
+            vm, loaded = _lua(setup=SETUP)
+            self.assertTrue(loaded)
+            vm.execute(RESERVE + '''
+                state={p=P, g=P._gauge, cd=cd, rip=rip, bg=bg, held=reserve_is_exact,
+                       pv=P.verify, gv=P._gauge.verify, repair=P._repair_and_certify}
+            ''')
+            return vm
+
+        for active in (False, True):
+            with patch.dict(SCENES, vitals=(start, *SCENES['vitals'][1:])):
+                vm = mounted('vitals', active)
+            vm.execute('''
+                local s=state; local p,g=s.p,s.g
+                local fill,rail=g._stored_health_fill,g._stored_health_bg
+                assert(fill:w()==rail:w()/2 and s.held(s.rip,s.bg))
+                debug_hud:set_player_health({current=100,total=100})
+                debug_hud:set_player_health({current=70,total=100})
+                assert(s.pv==p.verify and s.gv==g.verify)
+                s.cd._stored_health_amount=40; pulse(1.21,.01)
+                assert(not p._update_ran_now and fill:w()==rail:w() and s.held(s.rip,s.bg))
+                g.armor_text:set_text('stale'); s.cd._stored_health_amount=0; pulse(1.22,.01)
+                assert(not p._update_ran_now and g.armor_text:text()=='100%' and fill:w()==0)
+                assert(p:verify() and p._root:visible() and s.held(s.rip,s.bg))
+                pulse(1.28,.06); assert(p._update_ran_now and p._gauge==g)
+                pulse(22,.01); assert(s.repair==p._repair_and_certify and debug_rt.update==saved_update)
+                local n=#lines; pulse(23,.01); assert(#lines==n)
+            ''')
+            output = perf(vm)
+            if active:
+                self.assertIn('phase=player_repair n=2 ', output)
+                self.assertIn('short_checked=1 short_full=1', output)
+                self.assertIn('phase=player_short n=2 ', output)
+                self.assertLessEqual(len(output.splitlines()), 50)
+            else:
+                self.assertFalse(output)
+
     def test_off_and_focused_views_match_including_handoffs(self):
         for which in EVENTS:
             with self.subTest(which=which):

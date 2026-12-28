@@ -694,13 +694,17 @@ do
     local overlay = module and module.OverlayPresenter
     local region = {}
 
+    function region:intersects(x, y, w, h)
+        local l, t, r, b = self.l, self.t, self.r, self.b
+        return x + w > l and x < r and y + h > t and y < b and (not self.advance
+            or (y < b - self.advance and x + w > l + self.inset1 and x < r - self.inset1)
+            or (y + h > t + self.advance and x + w > l + self.inset2 and x < r - self.inset2))
+    end
+
     -- min_y/max_y constrain painted bounds, not empty slots in the canvas.
     function region:place(x, y, w, h, min_y, max_y, below_first)
-        local l, t, r, b = self.l, self.t, self.r, self.b
-        if x + w > l and x < r and y + h > t and y < b and (not self.advance
-            or (y < b - self.advance and x + w > l + self.inset1 and x < r - self.inset1)
-            or (y + h > t + self.advance and x + w > l + self.inset2 and x < r - self.inset2)) then
-            local below, above = b + 3, t - 3 - h
+        if self:intersects(x, y, w, h) then
+            local below, above = self.b + 3, self.t - 3 - h
             if below_first and below + h <= max_y and below >= min_y then y = below
             elseif above >= min_y and above + h <= max_y then y = above
             elseif below + h <= max_y and below >= min_y then y = below end
@@ -1526,6 +1530,62 @@ local function fit_card_name(node, text, width)
     node:set_text(best or ".")
 end
 
+-- One card origin for both the idle detection meter and the painted row.
+local function feed_top(h, size, radius, item_h, medal)
+    local preferred = h * .5 + clamp(radius * .55, 70, 160)
+    return math.max(0, math.min(h - item_h - 16, preferred
+        + math.max(38, size + 8) + KH.BANNER_FRAME_EXTENSION + C.KILLFEED_FRAME_CLEARANCE
+        + (medal and KH.MEDAL_ROW_GAP or 0)))
+end
+
+-- The meter belongs to the foundation, not the killfeed. Follow the actual
+-- sample during card movement, including a subtitle-induced displacement.
+-- Only inspect the small set of rectangles already reserved by this draw.
+function KH:suspicion_top(parent, w, h, width, height)
+    local settings, row = self.settings, self._killfeed_row
+    local top
+    if settings.enable_killfeed and row and not row.retiring and row.w == w and row.h == h then
+        if self._combat_parent ~= parent then return end
+        top = row.rendered
+    end
+    local p = self._placement
+    if not (p and p.ready and p.parent == parent and p.w == w and p.h == h) then p = nil end
+    if not top then
+        local size = clamp(settings.icon_size or 32, 32, 40)
+        local radius = clamp(settings.circle_radius or 250, 128, 291)
+        local item_h = clamp(size * .72 + 6, 28, 42) * ((size - 1) / size)
+        top = feed_top(h, size, radius, item_h, false)
+    end
+    local y = math.floor(top - height - 8)
+    if p then
+        local left, right = (w - width) * .5, (w + width) * .5
+        -- Include the immediate-mode cards and any overlapping medal. Never
+        -- send the meter through a caption, buff or the centre of the sight.
+        for i = 1, p.count do
+            local a = p[i]
+            if a.kind ~= "cards" and overlaps(a, left, right, y, y + height + 4) then
+                y = math.floor(a.top - height - 8)
+            elseif not row and a.kind == "cards" then
+                y = math.min(y, math.floor(a.top - height - 8))
+            end
+        end
+        if y < top - height - 9 then
+            for i = 1, p.count do
+                if overlaps(p[i], left, right, y, y + height) then return end
+            end
+        end
+    elseif self._subtitle_bounds and subtitle_owner and subtitle_owner == managers.hud
+            and uses_stock_presenter(subtitle_owner) then
+        -- No combat content: use this page's projection, not the last draw's
+        -- reservations. A presenter change above may have cleared the page.
+        local page = self._subtitle_bounds
+        if page and page.parent == parent and page:intersects((w - width) * .5, y, width, height + 4) then
+            y = math.floor(page.t - height - 8)
+        end
+    end
+    if y >= h * .5 + 35 and y + height < h - 16 then return y end
+end
+
 function KH:render_killfeed(panel, w, h, size, alpha, radius)
     local s = self.settings
     local hide_cards = #self._kills > 0 and self.team_tab_hides_cards and self:team_tab_hides_cards()
@@ -1688,11 +1748,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         local card_row_w = score_w + score_gap + feed_row_w
         local card_row_x = center - card_row_w * .5
         local travel = clamp(w - card_row_x - card_row_w, 0, 18)
-        local preferred_top = h * .5 + clamp(radius * .55, 70, 160)
-        -- Preserve the idle row anchor and a short animated medal return.
-        local feed_y = math.max(0, math.min(h - item_h - 16, preferred_top
-            + math.max(38, size + 8) + KH.BANNER_FRAME_EXTENSION + C.KILLFEED_FRAME_CLEARANCE
-            + (medal_card_active and KH.MEDAL_ROW_GAP or 0)))
+        local feed_y = feed_top(h, size, radius, item_h, medal_card_active)
         -- The reference has 5 px of air between the faces. Keep the
         -- Classic brackets and both intro envelopes outside that gap.
         local gap = math.max(snap(5 * unit), math.ceil(banner_h * .03 + medal_h * .025 + .5))

@@ -300,25 +300,36 @@ local function announcement_label(v,name,text,value,y,h,size)
     local title=name=="title"
     if not near(color.a,1) or not near(color.r,1) or not near(color.g,title and GOLD_G or 1)
         or not near(color.b,title and GOLD_B or 1) then return false end
-    local w=v.width-2*v.padding
+    local w=v.label_width
+    if not shape(text,v.padding,y,w,h) then return false,name.."_geometry" end
     local _,_,tw,th=text:text_rect()
-    return shape(text,v.padding,y,w,h) and finite(tw) and finite(th)
-        and tw>0 and th>0 and tw<=w+.5 and th<=h+.5
+    if not (finite(tw) and finite(th) and tw>0 and th>0 and tw<=w+.5 and th<=h+.5) then
+        return false,name.."_ink"
+    end
+    return true
 end
 
--- Reserve the same band for the detection meter even between announcements.
--- A new objective should not move the meter while the player is watching it.
 local ANNOUNCE_Y, ANNOUNCE_HEIGHT = .326, 70
 function M:announcement_bottom(w,h)
-    return h*ANNOUNCE_Y + ANNOUNCE_HEIGHT*math.min(w/1280,h/900)*.5
+    return h*ANNOUNCE_Y + math.floor(ANNOUNCE_HEIGHT*math.min(w/1280,h/900)+.5)*.5
+end
+
+-- Some surfaces snap origins to whole units. At construction only, select
+-- the designed origin or its nearest grid point. Never adopt an arbitrary
+-- readback or relax the comparisons on subsequent animation frames.
+local function origin(requested, actual)
+    if near(actual,requested) then return requested end
+    return math.floor(requested+.5)
 end
 
 local function announcement_ink(v)
     local h,split=v.band_height,v.split
-    if v.panel:layer()~=30 or not shape(v.panel,0,v.height*ANNOUNCE_Y-h/2,v.width,h) then return false,"panel" end
-    if not announcement_label(v,"body",v.body,v.body_text,split,h-split,v.body_size) then return false,"body" end
-    if split~=0 and not announcement_label(v,"title",v.title,v.title_text,2*v.scale,split,v.title_size) then
-        return false,"title"
+    if v.panel:layer()~=30 or not shape(v.panel,0,v.top,v.width,h) then return false,"panel" end
+    local ok,reason=announcement_label(v,"body",v.body,v.body_text,split,h-split,v.body_size)
+    if not ok then return false,reason or "body" end
+    if split~=0 then
+        ok,reason=announcement_label(v,"title",v.title,v.title_text,v.title_y,split,v.title_size)
+        if not ok then return false,reason or "title" end
     end
     return true
 end
@@ -330,8 +341,9 @@ local function compose(v, title, body)
     assert(e > 0 and not parent:child(v.name) and parent:visible() and parent:alpha() > 0)
     if key == "wave" or key == "challenge" then return gold_band(v,title,body,w,h,e) end
     local hint = key == "hint"
-    local height = (hint and 44 or ANNOUNCE_HEIGHT)*e
-    local p = parent:panel({name=v.name,x=0,y=h*(hint and .234 or ANNOUNCE_Y)-height/2,
+    local height = hint and 44*e or math.floor(ANNOUNCE_HEIGHT*e+.5)
+    local top = h*(hint and .234 or ANNOUNCE_Y)-height/2
+    local p = parent:panel({name=v.name,x=0,y=top,
         w=w,h=height,layer=30,visible=false})
     v.panel = p
     local gold, white = Color(1,1,GOLD_G,GOLD_B), Color(1,1,1,1)
@@ -343,15 +355,18 @@ local function compose(v, title, body)
         strip(p,"notice_band_2",x,0,5*e,height,gold,7*e)
     else
         local x = math.max(w*.052,(w-1440*e)/2)
-        v.inset=math.min(w*.02,x-24*e)
+        v.inset=math.floor(math.min(w*.02,x-24*e)+.5)
+        v.top=origin(top,p:y())
         v.gradient=p:gradient({name="notice_gradient",x=0,y=0,w=w,h=height,layer=0,orientation="horizontal",
             gradient_points={0,Color(LEFT_ALPHA,BG_R,BG_G,BG_B),.52,Color(.67,BG_R,BG_G,BG_B),1,Color(RIGHT_ALPHA,BG_R,BG_G,BG_B)}})
         strip(p,"notice_band_1",x-19*e,10*e,5*e,50*e,gold,9*e)
-        local split = title and title ~= "" and 27*e or 0
-        v.padding,v.split,v.scale,v.band_height=x,split,e,height
+        local split = title and title ~= "" and math.floor(27*e+.5) or 0
+        v.split,v.band_height=split,height
+        v.label_width,v.title_y=math.floor(w-2*x),math.floor(2*e+.5)
         local ignored
-        if split > 0 then ignored,v.title_size=label(p,"title",title,x,2*e,w-2*x,split,20*e,gold,"left") end
-        ignored,v.body_size=label(p,"body",body,x,split,w-2*x,height-split,30*e,white,"left")
+        if split > 0 then ignored,v.title_size=label(p,"title",title,x,v.title_y,v.label_width,split,20*e,gold,"left") end
+        ignored,v.body_size=label(p,"body",body,x,split,v.label_width,height-split,30*e,white,"left")
+        v.padding=x
         -- The coroutine starts immediately, before its first dt. A graphical
         -- reflow keeps the existing fade rather than restarting the message.
         v.alpha = v.alpha or opacity(.01)
@@ -365,6 +380,7 @@ local function compose(v, title, body)
     v.body_text, v.title_text = body, title
     v.width, v.height = w,h
     if hint then return true end
+    v.padding=origin(v.padding,v.body:x())
     local valid,reason=announcement_ink(v)
     if not valid then return false,reason end
     if not backdrop(v,p:alpha()) then return false,"backdrop" end
@@ -484,9 +500,24 @@ local function playback(v, seconds, hint)
     end
 end
 
-local present = stock(HUDPresenter,"_animate_present_information","hudpresenter")
-if present then
-    Hooks:OverrideFunction(HUDPresenter,"_animate_present_information",function(owner,panel,params)
+-- Recheck the callable when the game constructs its presenter, not on every
+-- frame. SuperBLT can dispatch pre/post observers around the actual writer.
+local presenter_key = "_animate_present_information"
+local presenter_class, writer, dispatch
+local function bind_presenter()
+    local class = HUDPresenter
+    M.presenter_installed = false
+    if not class or _G.IS_VR then return end
+    local live = class[presenter_key]
+    if class == presenter_class and live == dispatch and Hooks:GetFunction(class,presenter_key) == writer then
+        M.presenter_installed = true
+        return
+    end
+    local present = stock(class,presenter_key,"hudpresenter")
+    -- A direct assignment can leave the hook registry pointing to an old
+    -- original. Do not replace an unknown live function with that original.
+    if not present or (class == presenter_class and live ~= present) then return end
+    local function replacement(owner,panel,params)
         local v = M:open_announcement(owner,panel,params.has_title)
         if not v then return present(owner,panel,params) end
         local left,cancelled = playback(v,params.seconds,false)
@@ -496,8 +527,14 @@ if present then
             return present(owner,panel,params)
         end
         params.done_cb()
-    end)
-    M.presenter_installed = true
+    end
+    Hooks:OverrideFunction(class,presenter_key,replacement)
+    presenter_class,writer,dispatch = class,replacement,class[presenter_key]
+    M.presenter_installed = Hooks:GetFunction(class,presenter_key) == writer and dispatch ~= live
+end
+bind_presenter()
+if HUDManager and type(HUDManager._create_present_panel) == "function" and Hooks.PostHook then
+    Hooks:PostHook(HUDManager,"_create_present_panel","KyoHUD_PresenterReady",bind_presenter)
 end
 local show = stock(HUDHint,"_animate_show","hudhint")
 if show then

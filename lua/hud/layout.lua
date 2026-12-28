@@ -40,9 +40,14 @@ local function clamp_scale(s)
     return s
 end
 
+local function uniform_scale(w, h)
+    if not posfinite(w) or not posfinite(h) then return nil end
+    return math.min(w / REF_W, h / REF_H)
+end
+
 function L.resolve(w, h, user_scale)
-    local valid = posfinite(w) and posfinite(h)
-    if not valid then
+    local us = uniform_scale(w, h)
+    if not us then
         return {
             valid = false,
             width = 0,
@@ -55,9 +60,6 @@ function L.resolve(w, h, user_scale)
             available_y = 0,
         }
     end
-    local uw = w / REF_W
-    local uh = h / REF_H
-    local us = math.min(uw, uh)
     local s = clamp_scale(user_scale)
     local mx = w * MARGIN_FRAC
     local my = h * MARGIN_FRAC
@@ -196,10 +198,11 @@ local DOWNS_CONTENT = 32
 local DOWNS_RIGHT_PAD = 12
 local DOWNS_COLUMN = DOWNS_CONTENT + DOWNS_RIGHT_PAD
 
-function L.local_player(w, h, scale)
-    local g = L.resolve(w, h, scale)
-    if not g.valid then return nil end
-    local e = g.uniform_scale * g.scale
+-- Recompute from the live dimensions, but build only the requested descriptor.
+local function player_rect(w, h, scale)
+    local us = uniform_scale(w, h)
+    if not us then return nil end
+    local e = us * clamp_scale(scale)
     if not finite(e) or e < 0.35 then return nil end
     local rw = 380 * e
     local rh = (84 + 98 + 5 + 54) * e
@@ -208,20 +211,24 @@ function L.local_player(w, h, scale)
     if not finite(x) or not finite(y) then return nil end
     if x < 0 or y < 0 then return nil end
     if x + rw > w or y + rh > h then return nil end
+    return x, y, rw, rh, e
+end
+
+function L.local_player(w, h, scale)
+    local x, y, rw, rh, e = player_rect(w, h, scale)
+    if not x then return nil end
     return { x = x, y = y, w = rw, h = rh, e = e, downs_column = DOWNS_COLUMN * e, parent_w = w, parent_h = h }
 end
 
 -- One 42-unit end cell and the same 2-unit gap as the equipment strip.
 -- Extend left rather than taking space from the two measured ammo counters.
 function L.local_loadout(w, h, scale, joined)
-    local lp = L.local_player(w, h, scale)
-    if not lp then return nil end
-    local e = lp.e
-    local rw = 380 * e
+    local px, py, rw, _, e = player_rect(w, h, scale)
+    if not px then return nil end
     local rh = (joined and 80 or 102) * e
-    local downs = joined and lp.downs_column or 0
-    local x = lp.x - downs
-    local y = lp.y + (joined and 106 or 84) * e
+    local downs = joined and DOWNS_COLUMN * e or 0
+    local x = px - downs
+    local y = py + (joined and 106 or 84) * e
     if not finite(x) or not finite(y) then return nil end
     if x < 0 or y < 0 then return nil end
     if x + rw > w or y + rh > h then return nil end

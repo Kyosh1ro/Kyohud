@@ -15,7 +15,8 @@ local blocked, next_check
 -- Read once in KyoDebug's own loader context. No file = ordinary automatic
 -- profiler. A malformed selection never silently starts the automatic windows.
 local options = { arrival="enable_crew", vitals="enable_player", ability="enable_equipment",
-    bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives" }
+    bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives",
+    announcement="enable_hud_foundation", peer="enable_crew" }
 local function selection()
     if type(ModPath) ~= "string" or not io or type(io.open) ~= "function" then return end
     local f = io.open(ModPath .. "r12_capture.txt", "rb")
@@ -197,6 +198,8 @@ local function attach(c, object, key, original, name, split)
     -- Only the vitals window wraps get_actor. Route by the requested channel,
     -- not by its return value: an absent source still needs a fresh lookup.
     local channels, edges
+    local captures = focus == "vitals" and name == "player_capture"
+    if captures then c.short_checked, c.short_full = 0, 0 end
     if name == "actor_snapshot" then
         channels = {custom_radial = bucket(c, "actor_dodge"), info_meter = bucket(c, "actor_meter")}
     elseif name == "dodge_apply" then
@@ -214,7 +217,7 @@ local function attach(c, object, key, original, name, split)
                 end
                 if (name == "native_read" and result == nil) or (result == false and (
                     name == "native_write" or name == "native_acquire" or name == "native_release"
-                    or name == "assault_light" or name == "assault_full" or name == "pnr_check"
+                    or name == "assault_light" or name == "assault_full" or name == "pnr_check" or name == "player_repair"
                     or name == "items_carrier" or name == "crew_check" or name == "objective_check" or name == "backdrop_check")) then
                     c.refusals = c.refusals + 1
                     c.first_refusal = c.first_refusal or name
@@ -232,6 +235,16 @@ local function attach(c, object, key, original, name, split)
         if current ~= c then return original(...) end
         local previous = feed and object._killfeed_row
         local row = channels and channels[select(3, ...)] or p
+        -- Count requested paints on short frames, not successful certificates.
+        -- Keep the actual verifier and the whole return tuple untouched.
+        if captures and rawget(object, "_update_ran_now") == false then
+            local checked = select(3, ...)
+            if checked and checked == rawget(object, "_gauge") then
+                c.short_checked = c.short_checked + 1
+            else
+                c.short_full = c.short_full + 1
+            end
+        end
         if edges then
             -- Classify the requested transition, not its eventual success.
             local ratio = select(2, ...)
@@ -330,7 +343,7 @@ local function watch_focus(c, hud)
     phase("native_visibility", "release", "native_release")
     phase("runtime", "_apply_native_priority", "priority")
     phase("runtime", "_coordinate_h5_native_duplicates", "coordination")
-    if focus == "arrival" or focus == "bag" or focus == "vitals" or focus == "ability" then
+    if focus == "arrival" or focus == "bag" or focus == "vitals" or focus == "ability" or focus == "peer" then
         phase("runtime", "_sync_local_backdrop", "backdrop")
         phase("runtime", "_verify_local_backdrop", "backdrop_check")
         phase("player", "update", "player", true)
@@ -350,17 +363,26 @@ local function watch_focus(c, hud)
         phase("actors", "crew_custody_totals", "custody_totals")
         phase("crew", "state_targets", "crew_state")
         if focus == "arrival" then
+            phase("layout", "local_player", "layout_player")
             phase("actors", "project_bot", "bot_projection")
             phase("crew", "on_bot_signal", "bot_signal")
             phase("crew", "_use_bot_clock", "bot_clock")
         end
     end
+    if focus == "peer" then
+        phase("runtime", "_on_crew_ability", "peer_start")
+        phase("runtime", "_sync_crew_perkdeck", "crew_deck")
+        phase("actors", "crew_native_occupant", "crew_occupant")
+    end
     if focus == "vitals" then
+        phase("player", "_repair_and_certify", "player_repair")
         phase("actors", "get_actor", "actor_snapshot")
         phase("actors", "crew_native_occupant", "crew_occupant")
         phase("runtime", "_sync_crew_perkdeck", "crew_deck")
         phase("runtime", "_sync_damage_feedback", "damage")
         phase("runtime", "_sync_delayed_replacement", "delayed")
+        phase("runtime", "_delayed_source_state", "debt_source")
+        phase("runtime", "_delayed_replacement_post_priority", "debt_post")
         phase("runtime", "_sync_reserve_replacement", "reserve")
         phase("runtime", "_sync_local_maniac", "maniac")
         -- Managed publications can repaint between two runtime updates.
@@ -370,7 +392,7 @@ local function watch_focus(c, hud)
         -- Shadow only this Lua instance, never its class or a verifier slot.
         local gauge = type(hud.player) == "table" and rawget(hud.player, "_gauge")
         if type(gauge) == "table" then
-            for key, label in pairs({apply_dodge = "dodge_apply", apply_info_meter = "meter_apply"}) do
+            for key, label in pairs({apply_dodge = "dodge_apply", apply_info_meter = "meter_apply", render = "gauge_render"}) do
                 local fn = method(gauge, key)
                 if owned(fn, "hud/components/gauge") then
                     c.gauge = gauge
@@ -384,6 +406,7 @@ local function watch_focus(c, hud)
         phase("actors", "_on_copr", "copr_event")
     end
     if focus == "ability" then
+        phase("layout", "local_loadout", "layout_loadout")
         phase("runtime", "sync_local_hacker_activity_event", "hacker_event")
         phase("runtime", "sync_local_kingpin_activity_event", "kingpin_event")
         phase("runtime", "_on_copr_publication", "copr_event")
@@ -448,6 +471,8 @@ local function watch_focus(c, hud)
         phase("objectives", "_verify_render", "objective_check")
         phase("objectives", "_sync_native_visibility", "objective_cover")
         phase("objectives", "_release_native", "objective_release")
+    end
+    if focus == "reminder" or focus == "announcement" then
         local notices = hud.notifications
         if not notices or not notices.presenter_installed then c.notice = "no_hook" end
         phase("notifications", "open_announcement", "announcement_open")
@@ -483,21 +508,42 @@ local function finish(reason)
     local sources = ""
     if focus then
         sources = string.format(" first_refusal=%s refusals=%d", c.first_refusal or "none", c.refusals)
-        if focus == "reminder" then sources = " notice=" .. (c.notice or "none") .. sources end
+        if c.short_checked then
+            sources = sources .. string.format(" short_checked=%d short_full=%d", c.short_checked, c.short_full)
+        end
+        if focus == "reminder" or focus == "announcement" then
+            sources = " notice=" .. (c.notice or "none") .. sources
+        end
     end
     if c.sources then
         local ok, tags = pcall(source_summary, c.sources)
         c.sources = nil
         sources = ok and tags or " compat=unavailable"
     end
+    local function times(p)
+        if p.valid == 0 then return "?", "?" end
+        return string.format("%.3f", p.sum / p.valid), string.format("%.3f", p.peak)
+    end
+    -- Keep nested vitals timings in the summary, within the reader's 48-phase limit.
+    if focus == "vitals" then
+        for _, p in ipairs(c.phases) do
+            if p.name == "debt_source" or p.name == "debt_post" or p.name == "gauge_render" then
+                p.inline = true
+                local avg, peak = times(p)
+                sources = sources .. string.format(" %s_n=%d %s_valid=%d %s_avg_ms=%s %s_max_ms=%s",
+                    p.name, p.n, p.name, p.valid, p.name, avg, p.name, peak)
+            end
+        end
+    end
     emit("SUMMARY", c, string.format("triggers=%s stop=%s frames=%d gap33=%d gap50=%d gap_max_ms=%.2f heap_delta_kb=%s heap_peak_kb=%s",
         c.triggers, reason, c.frames, c.gap33, c.gap50, c.max_gap, delta,
         c.peak and string.format("%.0f", c.peak) or "?") .. " " .. c.context .. " stats=" .. c.stats .. sources)
     for _, p in ipairs(c.phases) do
-        local avg = p.valid > 0 and string.format("%.3f", p.sum / p.valid) or "?"
-        local peak = p.valid > 0 and string.format("%.3f", p.peak) or "?"
-        emit("PHASE", c, string.format("phase=%s n=%d valid=%d avg_ms=%s max_ms=%s slow2=%d slow5=%d slow10=%d",
-            p.name, p.n, p.valid, avg, peak, p.slow, p.slow5, p.slow10))
+        if not p.inline then
+            local avg, peak = times(p)
+            emit("PHASE", c, string.format("phase=%s n=%d valid=%d avg_ms=%s max_ms=%s slow2=%d slow5=%d slow10=%d",
+                p.name, p.n, p.valid, avg, peak, p.slow, p.slow5, p.slow10))
+        end
     end
 end
 
@@ -629,6 +675,11 @@ end
 local function qualifies(kh, hud, key, a, b, d, e)
     if focus == "vip" then return a == "vip" and b == true end
     if focus == "pnr" then return a == nil or a == "noreturn" end
+    -- Both objectives and reminders call present_mid_text before the
+    -- reminder relay. Only qualify the payload; never keep its text.
+    if focus == "announcement" then
+        return type(a) == "table" and type(a.text) == "string" and a.text ~= ""
+    end
     if focus == "reminder" then
         local obj = hud._hud_objectives
         return a and managers.objectives and obj and obj._active_objective_id == a
@@ -647,6 +698,11 @@ local function qualifies(kh, hud, key, a, b, d, e)
         if key == "set_player_health" then old, vital_health = vital_health, a.current
         else old, vital_armor = vital_armor, a.current end
         return old ~= nil and old ~= a.current
+    end
+    if focus == "peer" then
+        local entry = hud._teammate_panels and hud._teammate_panels[a]
+        return a ~= HUDManager.PLAYER_PANEL and entry and entry._ai == false and entry._peer_id
+            and finite(b) and b > 0 and finite(d) and d > 0
     end
     if focus == "ability" then
         if key == "set_copr_indicator" then return a == true end
@@ -798,9 +854,11 @@ Hooks:PreHook(HUDManager, "update", "KyoDebug_Update", update)
 if focus then
     local events = {
         arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
+        peer = {"activate_teammate_ability_radial"},
         ability = {"activate_teammate_ability_radial", "set_teammate_ability_radial", "set_copr_indicator"},
         bag = {"temp_show_carry_bag", "set_teammate_carry_info", "add_teammate_special_equipment"},
-        vip = {"set_buff_enabled"}, pnr = {"show_point_of_no_return_timer"}, reminder = {"remind_objective"}
+        vip = {"set_buff_enabled"}, pnr = {"show_point_of_no_return_timer"}, reminder = {"remind_objective"},
+        announcement = {"present_mid_text"}
     }
     for _, key in ipairs(events[focus]) do arm(key) end
 else
