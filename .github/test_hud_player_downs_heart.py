@@ -4,7 +4,7 @@ Tests the downs icon (heart) using guis/dlcs/chico/textures/pd2/specialization/i
 with crop {64,0,64,64} from hudlist_catalog line 446 (passive_health_regen perk_icon(1,0,chico)).
 
 Owned P._downs_icon Bitmap; visible capsule backing, number retained native fitting.
-Heart geometry: x=38*rootw, y=192*rootw, size=16*rootw where rootw=player_root_w/380, ge=(360/440)*rootw.
+Heart geometry: x=34*rootw, y=188*rootw, size=24*rootw where rootw=player_root_w/380, ge=(360/440)*rootw.
 Downs number at x=30*rootw, w=32*rootw, same font size 24*ge center preserved.
 
 Both resource APIs Bitmap:texture_name/set_image actual. Native getter texture_rect unavailable,
@@ -106,7 +106,7 @@ class DownsHeartIconTests(unittest.TestCase):
         ''')
 
     def test_heart_geometry_scalar_snapshots(self):
-        """Heart geometry x=38*rootw, y=192*rootw, size=16*rootw preserves gauge font colors."""
+        """Enlarge the heart around the same center without moving the count."""
         lua, ok = mounted_with_heart_texture()
         self.assertTrue(ok, "crew+weapons+equipment must load")
         lua.execute(SETUP)
@@ -117,9 +117,9 @@ class DownsHeartIconTests(unittest.TestCase):
             local ge = (360/440) * rootw
             
             -- Expected heart geometry
-            local exp_x = 38 * rootw
-            local exp_y = 192 * rootw
-            local exp_size = 16 * rootw
+            local exp_x = 34 * rootw
+            local exp_y = 188 * rootw
+            local exp_size = 24 * rootw
             
             -- Verify heart icon geometry
             local hx = P._downs_icon:x()
@@ -127,10 +127,9 @@ class DownsHeartIconTests(unittest.TestCase):
             local hw = P._downs_icon:w()
             local hh = P._downs_icon:h()
             
-            assert(math.abs(hx - exp_x) < 0.05, 'RED: heart x must be 38*rootw')
-            assert(math.abs(hy - exp_y) < 0.05, 'RED: heart y must be 192*rootw')
-            assert(math.abs(hw - exp_size) < 0.05, 'RED: heart w must be 16*rootw')
-            assert(math.abs(hh - exp_size) < 0.05, 'RED: heart h must be 16*rootw')
+            assert(math.abs(hx - exp_x) < 0.05 and math.abs(hy - exp_y) < 0.05)
+            assert(math.abs(hw - exp_size) < 0.05 and math.abs(hh - exp_size) < 0.05)
+            assert(hy >= P._downs_bg:y() and hy+hh < P._downs_text:y())
             
             -- Verify downs number geometry: x=30*rootw, w=32*rootw
             local nx = P._downs_text:x()

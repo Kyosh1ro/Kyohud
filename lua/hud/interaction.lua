@@ -61,13 +61,18 @@ local function size(p)
     if type(read) == "function" then return read(p) end
     return p:w(), p:h()
 end
-local function shape(p, x, y, w, h)
+local function shape(p, x, y, w, h, reopen)
     local read = p.shape
     local ax, ay, aw, ah
     if type(read) == "function" then ax, ay, aw, ah = read(p)
     else ax, ay, aw, ah = p:x(), p:y(), p:w(), p:h() end
-    return math.abs(ax-x) < .01 and math.abs(ay-y) < .01
-        and math.abs(aw-w) < .01 and math.abs(ah-h) < .01
+    if math.abs(ax-x) < .01 and math.abs(ay-y) < .01
+        and math.abs(aw-w) < .01 and math.abs(ah-h) < .01 then return true end
+    if not reopen then return false end
+    -- An unchanged layout can still drift while hidden. Repair just that
+    -- primitive on SHOW and check the actual result, never retry on WIDTH.
+    p:set_shape(x, y, w, h)
+    return shape(p, x, y, w, h)
 end
 
 local function stock_surface(manager, channel)
@@ -147,7 +152,144 @@ local function build(view)
     return true
 end
 
-local function draw(v, current, total, opening)
+-- SHOW is the only resource lookup. The equipment resolver already checks
+-- the DB and caches atlas cells; never cache action IDs, units or prompts.
+local function atlas(id)
+    local icons = tweak_data.hud_icons
+    if id and id ~= "develop" and icons[id] then
+        local art = H.equipment:_icon(id)
+        if art and art.rect[1] >= 0 and art.rect[2] >= 0 then return art end
+    end
+end
+
+-- Some stock records clone an unrelated action (ammo bag, cash, revive).
+-- Override only the artwork, never the object's eligibility or duration.
+local devices = {sentry_gun_refill="sentry_gun", sentry_gun_revive="sentry_gun",
+    spy_camera_access="spy_camera", spy_camera_pickup="spy_camera", sc_tape_loop="spy_camera",
+    sand_open_first_aid_kit="first_aid_kit", ranc_turret_part_carry="sentry_gun"}
+local replacements = {hostage_convert="minions_converted", hold_fire_missile="wp_target",
+    pku_safe="pd2_loot", safe_carry_drop="pd2_loot", glc_hold_take_handcuffs="pd2_loot",
+    pent_gnome_carry="pd2_loot", trai_printing_plates_carry="equipment_plates"}
+
+-- Many records have no icon at all. Match whole tokens of the internal
+-- action key, never translated text or the player's button label.
+local families = {
+    computer="pd2_computer", hack="pd2_computer", hacking="pd2_computer", firewall="pd2_computer",
+    laptop="equipment_laptop", server="equipment_stash_server", camera="equipment_spy_camera",
+    pc="pd2_computer", console="pd2_computer", database="pd2_computer", password="interaction_keyboard",
+    lance="equipment_drill", winch="equipment_winch_hook", glass="equipment_glasscutter",
+    breaching="pd2_c4", breacher="pd2_c4", cutting="pd2_wirecutter", cable="interaction_powercord",
+    powerbox="interaction_powerbox", circuitbreaker="interaction_powerbox", rewire="interaction_powerbox",
+    repair="pd2_fix", repairing="pd2_fix", fix="pd2_fix", screw="pd2_fix", assemble="pd2_fix",
+    helping="interaction_help", untie="interaction_free", handcuffs="interaction_free", releasing="interaction_free",
+    defibrillator="equipment_defibrillator", calling="pd2_phone", gate="pd2_door", lock="equipment_generic_key",
+    cash="interaction_money_wrap", evidence="equipment_evidence", briefcase="equipment_briefcase",
+    timer="equipment_timer", ammo="equipment_ammo_bag", sprinklers="pd2_water_tap",
+    drill="equipment_drill", saw="equipment_saw", cutter="equipment_cutter", torch="equipment_blow_torch",
+    fence="pd2_wirecutter", wires="pd2_wirecutter", c4="pd2_c4", bomb="pd2_c4", thermite="equipment_thermite",
+    door="pd2_door", vault="pd2_door", hatch="pd2_door", unlocking="equipment_generic_key",
+    phone="pd2_phone", call="pd2_phone", drive="pd2_car", truck="pd2_car", car="pd2_car",
+    corpse="equipment_body_bag", mask="pd2_mask_1", sentry="equipment_sentry", turret="equipment_sentry",
+    generator="pd2_power", hose="pd2_water_tap", ladder="pd2_ladder", fire="pd2_fire",
+    switch="wp_powerbutton", lever="wp_powerbutton", button="wp_powerbutton", light="wp_powerbutton",
+    valve="pd2_water_tap", tap="pd2_water_tap", pipe="pd2_water_tap", gas="equipment_gas_canister",
+    zipline="wp_winch", crane="wp_winch", hook="equipment_winch_hook", winchhook="equipment_winch_hook",
+    strap="equipment_cargo_strap", rope="equipment_cargo_strap", planks="equipment_planks", plank="equipment_planks",
+    shutter="pd2_door", window="pd2_door", vent="pd2_door", manhole="pd2_door", safe="equipment_generic_key",
+    code="interaction_keyboard", downloading="pd2_computer", printer="pd2_computer", scanning="pd2_generic_look",
+    alarm="wp_detected", lasers="wp_detected", laser="wp_target", bug="equipment_audio_device",
+    recorder="equipment_audio_device", audio="equipment_audio_device", gps="equipment_receiver", locke="pd2_talk",
+    signaling="pd2_talk", rfid="equipment_rfid_tag_01", flare="pd2_fire", igniting="pd2_fire",
+    diesel="equipment_gasoline", refuel="equipment_gasoline", engine="pd2_power", motor="pd2_power",
+    crowbar="equipment_crowbar", nitrogen="equipment_liquid_nitrogen_canister", soda="equipment_soda",
+    file="equipment_files", documents="equipment_documents", manifest="equipment_manifest", note="equipment_notepad",
+    harddrive="equipment_harddrive", wire="interaction_powercord", clock="equipment_timer", blueprints="equipment_blueprint",
+    diamond="interaction_diamond", gold="interaction_gold", atm="interaction_money_wrap", slots="interaction_money_wrap",
+    armor="equipment_armor_kit", present="interaction_christmas_present", body="equipment_body_bag",
+    bagging="pd2_loot", picking="pd2_loot", painting="pd2_loot", piggybank="interaction_money_wrap",
+    meth="pd2_methlab", gasoline="equipment_gasoline", barcode="equipment_barcode", money="interaction_money_wrap",
+    fertilizer="equipment_fertilizer", scythe="equipment_scythe", globe="equipment_globe", tape="equipment_tape",
+    search="pd2_generic_look", searching="pd2_generic_look", clues="pd2_generic_look", inspect="pd2_generic_look",
+    loot="pd2_loot", bag="pd2_loot", taking="pd2_loot", take="pd2_loot", grabbing="pd2_loot",
+    grab="pd2_loot", pku="pd2_loot", pickup="pd2_loot"
+}
+local function family(key)
+    if type(key) ~= "string" then return end
+    local pos, fallback = 1
+    while true do
+        local _, last, word = key:find("(%w+)", pos)
+        if not last then return fallback end
+        local icon = families[word]
+        if word == "cable" and fallback == "pd2_wirecutter" then return fallback end
+        -- Wait for the object in e.g. cutting_glass, alarm_clock, releasing_hatch.
+        if icon and icon ~= "pd2_loot" and word ~= "cutting" and word ~= "alarm" and word ~= "releasing" then return icon end
+        fallback, pos = icon or fallback, last + 1
+    end
+end
+
+local function action_art(v)
+    if v.deadline == MASK then return atlas("pd2_mask_1") end
+    if v.deadline == EXIT then return atlas("pd2_car") end
+    local gear, id = tweak_data.equipments, v.action_id
+    if v.deadline == DEPLOY then
+        local player = managers.player
+        local selected = player.selected_equipment_id and player:selected_equipment_id()
+        local item = gear and gear[selected]
+        return item and atlas(item.icon)
+    end
+    if id == "corpse_alarm_pager" then
+        if v.pager then return v.pager end
+        local art = kyohud.GetPagerIconDescriptor and kyohud:GetPagerIconDescriptor()
+        if art and art.rect then v.pager = art; return art end
+        return atlas("pd2_phone")
+    end
+    local data = tweak_data.interaction and tweak_data.interaction[id]
+    if type(data) ~= "table" then return end
+    local item = gear and gear[devices[id] or id]
+    local specials = gear and gear.specials
+    local pickup = specials and specials[data.special_equipment_block]
+    local tool = specials and specials[data.special_equipment]
+    local icon = replacements[id] or data.icon
+    local art = item and atlas(item.icon) or pickup and atlas(pickup.icon)
+        or icon ~= "equipment_ticket" and atlas(icon) or tool and atlas(tool.icon)
+    if art then return art end
+    -- Check the specific object before accepting a generic pickup verb.
+    local kind = family(data.action_text_id or data.text_id)
+    if not kind or kind == "pd2_loot" then kind = family(id) or kind end
+    return atlas(kind)
+end
+
+-- A single optional bitmap fits in the existing left inset. Rebind it while
+-- the bar is hidden, including switches between crops on the same texture.
+function M._bind_icon(v)
+    if not DB or not H.equipment or not H.crew_card or not tweak_data.hud_icons then return end
+    local art = action_art(v) or atlas("pd2_generic_interact")
+    if not art then return end
+    local root, p, crop = v.root, v.icon, art.rect
+    if not alive(p) then
+        if root:child("icon") then return end
+        p = root:bitmap({name="icon", texture=art.texture, texture_rect=crop, layer=2,
+            x=2, y=2, w=18, h=18, color=Color(1,1,1,1), visible=false})
+        if not attached(root, "icon", p) then return end
+        v.icon = p
+    elseif not attached(root, "icon", p) then return
+    elseif v.art ~= art and p:set_image(art.texture, crop[1], crop[2], crop[3], crop[4]) == false then
+        return
+    end
+    if not H.crew_card.condition_art_matches(p, art) or not shape(p,2,2,18,18,true) then return end
+    if not p:visible() then p:set_visible(true) end
+    v.art = art
+    return visible(p)
+end
+
+local function lane_changed()
+    if kyohud.RequestFeedLayout then kyohud.RequestFeedLayout() end
+    -- SHOW may follow an already painted detection in the same frame.
+    -- Relayout that episode without advancing its clock or replaying audio.
+    if H.suspicion and H.suspicion.active then H.suspicion:step() end
+end
+
+function M._paint(v, current, total, opening)
     local rt, parent, native = H.runtime, v.parent, v.native
     local panel = native._hud_panel
     if not rt._mounted or rt._root_panel ~= parent or rt._parent_panel ~= panel or not alive(panel)
@@ -162,7 +304,8 @@ local function draw(v, current, total, opening)
     if not (opening and v.channel == TIMER) and (not visible(prompt) or prompt:text() == "") then return false end
     local w, h = size(parent)
     local width = math.min(math.floor(w * .6), MAX_WIDTH)
-    local x, y = math.floor((w-width)/2), math.ceil(prompt:center_y()+prompt:font_size()/2+5)
+    local center = prompt:center_y()
+    local x, y = math.floor((w-width)/2), math.ceil(center+prompt:font_size()/2+5)
     if width < 220 or y <= h/2 or y+HEIGHT > h then return false end
     if not v.root and not build(v) then return false end
     local root, seconds = v.root, v.seconds
@@ -173,12 +316,16 @@ local function draw(v, current, total, opening)
     local time_w = total > 99.9 and 76 or 64
     local time_x = width - TIME_PAD - time_w
     local track = time_x - TIME_PAD - TRACK_X
-    if opening or x ~= v.x or y ~= v.y or width ~= v.width then
+    local moved = x ~= v.x or y ~= v.y or width ~= v.width
+        or w ~= v.host_w or h ~= v.host_h or center-ph/2 ~= v.prompt_top
+    local refit = moved or time_w ~= v.time_w
+    if refit then
         root:set_shape(x, y, width, HEIGHT)
         v.bg:set_shape(0, 0, width, HEIGHT)
         v.track:set_shape(TRACK_X, TRACK_Y, track, TRACK_H)
         seconds:set_shape(time_x, TIME_TOP, time_w, TIME_H)
-        v.x, v.y, v.width = x, y, width
+        v.x, v.y, v.width, v.time_w = x, y, width, time_w
+        v.host_w, v.host_h, v.prompt_top, v.bottom = w, h, center-ph/2, y+HEIGHT
     end
     local fill = track * math.min(1, math.max(0, current / total))
     if fill ~= v.filled then
@@ -195,14 +342,26 @@ local function draw(v, current, total, opening)
         if tw <= 0 or tw > time_w or th <= 0 or th > TIME_H then return false end
         v.ticks = ticks
     end
-    if opening then root:set_visible(true) end
+    if opening then
+        local ok, bound = pcall(M._bind_icon, v)
+        if not ok or not bound then
+            v.art = nil
+            if attached(root, "icon", v.icon) then
+                v.icon:set_visible(false)
+                if v.icon:visible() then return false end
+            end
+        end
+        root:set_visible(true)
+    end
+    if moved and not opening then lane_changed() end
     local c = v.fill:color()
-    return visible(root) and shape(root,x,y,width,HEIGHT) and visible(v.bg) and shape(v.bg,0,0,width,HEIGHT)
-        and visible(v.track) and shape(v.track,TRACK_X,TRACK_Y,track,TRACK_H)
+    local reopen = opening and not refit
+    return visible(root) and shape(root,x,y,width,HEIGHT,reopen) and visible(v.bg) and shape(v.bg,0,0,width,HEIGHT,reopen)
+        and visible(v.track) and shape(v.track,TRACK_X,TRACK_Y,track,TRACK_H,reopen)
         and visible(v.fill) and shape(v.fill,TRACK_X,TRACK_Y,fill,TRACK_H)
         and math.abs(c.r-FILL_R) < .005 and math.abs(c.g-FILL_G) < .005 and math.abs(c.b-FILL_B) < .005
         and visible(seconds) and seconds:text() == v.text and seconds:font_size() == FONT_SIZE
-        and seconds:align() == "center" and seconds:vertical() == "center" and shape(seconds,time_x,TIME_TOP,time_w,TIME_H)
+        and seconds:align() == "center" and seconds:vertical() == "center" and shape(seconds,time_x,TIME_TOP,time_w,TIME_H,reopen)
 end
 
 local function close(v, discard)
@@ -213,9 +372,11 @@ local function close(v, discard)
         M.view = nil
     end
 end
-local function retire(v, discard)
+function M._retire(v, discard)
+    local active = M.active
     M.active = nil
     pcall(close, v, discard)
+    if active and not M.remaining and kyohud.RequestFeedLayout then kyohud.RequestFeedLayout() end
     v.manager, v.native, v.channel = nil, nil, nil
     v.state, v.params, v.object, v.action_id = nil, nil, nil, nil
     v.deadline, v.invalid, v.validity = nil, nil, nil
@@ -240,7 +401,7 @@ local function handoff(v)
     local manager, current, total, channel = v.manager, v.current, v.total, v.channel
     local invalid = v.invalid
     local live = same_action(v)
-    retire(v, true)
+    M._retire(v, true)
     if not live then return end
     local ok, native = pcall(stock_surface, manager, channel)
     if not ok or not native then return end
@@ -269,6 +430,7 @@ local function end_alpha(a)
     return line:visible() and math.abs(line:alpha()-a) < .005
 end
 local function stop_end()
+    if M.remaining and kyohud.RequestFeedLayout then kyohud.RequestFeedLayout() end
     M.remaining = nil
     pcall(end_alpha, 0)
 end
@@ -328,9 +490,10 @@ local function open(manager, channel, current, total, state, params, deadline)
     end
     local decimal = managers.localization:text("ky_interaction_decimal") == "," and "," or "."
     if v.decimal ~= decimal then v.decimal, v.ticks = decimal, nil end
-    if not draw(v, current, total, true) then return false end
+    if not M._paint(v, current, total, true) then return false end
     v.current, v.total = current, total
     M.active = v
+    lane_changed()
     return true
 end
 
@@ -342,14 +505,14 @@ local function show(channel, manager, current, total, ...)
         if M.active.manager ~= manager or M.active.channel ~= channel then
             return stock[channel.show](manager, current, total, ...)
         end
-        retire(M.active)
+        M._retire(M.active)
     end
     if enabled() and manager == H.runtime._manager and finite(current) and finite(total) and total > 0 then
         local qualified, state, params, deadline = pcall(local_action, manager, channel, total)
         if qualified and state then
             local ok, shown = pcall(open, manager, channel, current, total, state, params, deadline)
             if ok and shown then return end
-            if M.view and M.view.manager == manager then retire(M.view, true) end
+            if M.view and M.view.manager == manager then M._retire(M.view, true) end
         end
     end
     return stock[channel.show](manager, current, total, ...)
@@ -379,7 +542,7 @@ local function width(channel, manager, current, total, ...)
     if channel == ACTION then duration = v.params.timer end
     v.current, v.total = current, total
     if enabled() and same_action(v) and total == duration then
-        local ok, shown = pcall(draw, v, current, total, false)
+        local ok, shown = pcall(M._paint, v, current, total, false)
         if ok and shown then return end
     end
     return handoff(v)
@@ -392,7 +555,7 @@ local function hide(channel, manager, ...)
             local ok = pcall(finish, v)
             if not ok or not M.remaining then stop_end() end
         end
-        retire(v)
+        M._retire(v)
         if not native or not native._interact_circle then return end
     end
     return stock[channel.hide](manager, ...)

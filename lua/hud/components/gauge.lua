@@ -11,9 +11,14 @@ local FONT = "fonts/font_large_mf"
 local SEGMENT_RATIOS = { 0.3, 0.2, 0.25, 0.25 }
 -- Mockup obliques: vertical edges share a -17 degree parallel slant.
 local SLANT = .3057306814586604 -- tan(17°), independent of Diesel angle units
-local ARMOR_H = 5
+-- Balanced changes only the split player footer. Keep the DDS cuts at
+-- their original aspect ratios and the horizontal thresholds independent.
+local RAIL_SCALE = 1.5
+local ARMOR_H = 5 * RAIL_SCALE
 local BAR_GAP = 3
-local HEALTH_H = 13
+local HEALTH_H = 13 * RAIL_SCALE
+local CUT_W = 2.522 * RAIL_SCALE
+local VALUE_H = 38
 local BAR_BLOCK_H = ARMOR_H + BAR_GAP + HEALTH_H
 -- Flat-color references sampled from the native radial in the user's capture.
 -- Do not copy the radial shader's progress-encoding Color(1, 0, 1, 1).
@@ -485,8 +490,8 @@ local function read_rgb(c) return c.r, c.g, c.b end
 local function place_value_cell(place, surface, bg, frame, x, w, e, visible, u)
     if u then
         -- Blend the retained atlas or procedural underlay into the dark footer.
-        local y = (54 - 32) / 2 * u
-        place(bg, x, y, w, 32*u, INK_DARK, nil, nil, 4, .12, visible)
+        local y = (54 - VALUE_H) / 2 * u
+        place(bg, x, y, w, VALUE_H*u, INK_DARK, nil, nil, 4, .12, visible)
         if not surface then
             for i = 1, 4 do place(frame[i], x, y, w, u, INK_DARK, nil, nil, 5, nil, false) end
         end
@@ -539,12 +544,11 @@ local function measure_pair(p, text, other, fs, set_font, capacity, suffix)
     return math.max(w, alternate)
 end
 
-local function number_width(self, cache, p, text, other, e, delta, metric, suffix)
+local function number_width(self, cache, p, text, other, e, fs, delta, metric, suffix)
     if not p or not alive(p) then
         self._primitive_lost, self._render_ok = true, false
         return 40 * e
     end
-    local fs = 24 * e
     local same_font = delta and cache.p == p and cache.fs == fs
     local total = self._unit and metric and metric.valid and metric.provenance == "local" and metric.total
     local mult = self._multiplier
@@ -678,13 +682,13 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     end
     local u = self._unit
     local font_scale = u or e
-    local hfs, afs = 24 * font_scale, 24 * font_scale
+    local value_fs = u and 27.6*u or 24*e
     self._hp_measure = self._hp_measure or {}
     self._ar_measure = self._ar_measure or {}
     local hw = number_width(self, self._hp_measure, self.health_text, ht,
-        mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), font_scale, delta, health, u and hp_ink)
+        mode == "real" and fmt_pct(health) or fmt_real(health, multiplier), font_scale, value_fs, delta, health, u and hp_ink)
     local aw = number_width(self, self._ar_measure, self.armor_text, at,
-        converted and "" or mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), font_scale, delta, armor, u and INK_NUMERIC_FRAME)
+        converted and "" or mode == "real" and fmt_pct(armor) or fmt_real(armor, multiplier), font_scale, value_fs, delta, armor, u and INK_NUMERIC_FRAME)
     local bx, by = 14 * e + hw + 12 * e, 3 * e
     local bw = self._w - 28 * e - hw - 12 * e - (converted and 0 or aw + 12 * e)
     local ah, inset, hy = 26 * e, 6 * e, by + 6 * e
@@ -693,11 +697,15 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         hw, aw = math.max(hw, 48*u), math.max(aw, 48*u)
         local block_h = BAR_BLOCK_H * u
         local shear = SLANT * block_h / 2
-        -- Each group is centered in its own side zone. Leave 8u clear
-        -- after the closest projected edge, not the rail midpoint.
+        -- Allow 8u past the nearest slanted edge. On the narrow standalone
+        -- footer, six-digit values can use up to 6u of that padding on
+        -- either side of each group. Never shrink or truncate the digits.
         local clearance = 2 * (8*u + shear)
         local right_req = converted and 0 or aw + 33*u + clearance
         bx = math.max(hw + 32*u + clearance, right_req)
+        if not converted and self._w - 2*bx < 32*u then
+            bx = math.max(bx - 12*u, (self._w - 32*u) / 2)
+        end
         bw = self._w - bx - (converted and 14*u or bx)
         by = (self._h - block_h) / 2
         ah = ARMOR_H * u
@@ -856,9 +864,10 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         and isfinite(stored_ratio) and stored_ratio >= 0
         and isfinite(stored_max) and stored_max > 0 and stored_max <= 1
     local stored_fill_ratio = show_stored and clamp01(stored_ratio / stored_max) or 0
-    place(self._stored_health_bg, bx, u and 40*u or 35*e, show_stored and bw or 0, 4 * e,
+    local stored_y = u and hy + ih + 2.5*u or 35*e
+    place(self._stored_health_bg, bx, stored_y, show_stored and bw or 0, 4 * e,
         INK_DARK, nil, nil, 2, nil, show_stored)
-    place(self._stored_health_fill, bx, u and 40*u or 35*e, show_stored and bw * stored_fill_ratio or 0, 4 * e,
+    place(self._stored_health_fill, bx, stored_y, show_stored and bw * stored_fill_ratio or 0, 4 * e,
         INK_STORED_HEALTH, nil, nil, 3, nil, show_stored)
     -- Dodge: the native radial_custom custom channel is replaced by a
     -- translucent blue overlay over the full armor track area. Unknown,
@@ -944,7 +953,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         if i < 4 then
             -- Center on the true gap. Rounding one side of the midpoint
             -- displaces the 50% line relative to the armor notch above it.
-            local thickness = u and 2.522*u or math.ceil(3*e)
+            local thickness = u and CUT_W*u or math.ceil(3*e)
             local marker_x = x + sw + (gap-thickness)*.5
             if not u then marker_x = math.floor(marker_x+.5) end
             if u and self._armor_track_poly then
@@ -1023,7 +1032,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
     end
     local htx = 14 * e
     local atx = self._w - 14 * e - aw
-    local ty, line_h = 4*e, hfs
+    local ty, line_h = 4*e, value_fs
     if u then
         -- Both readings are centered in equal side zones; the icon sits beside
         -- its digits and the whole group is centered in its zone.
@@ -1035,7 +1044,7 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
         local shield_x = (self._w - bx) + math.max(0, (bx - right_group) / 2)
         atx = shield_x + 21*u + 4*u + 4*u
         -- Native line height can exceed the requested font size.
-        ty, line_h = (self._h - 32*u) / 2, 32*u
+        ty, line_h = (self._h - VALUE_H*u) / 2, VALUE_H*u
         local cross, shield = self._cross, self._shield
         local cut_center = bx + bw/2
         if self._skin then
@@ -1049,12 +1058,12 @@ function G:render(health, armor, mode, multiplier, peer_color, health_effects, c
             -- Rectangular shield with a dark inset, never a staircase.
             place(shield[1], shield_x+2.5*u, cy-9*u, 16*u, 18*u, INK_ARMOR, nil, nil, 5, nil, show_armor)
             place(shield[2], shield_x+5.5*u, cy-6*u, 10*u, 12*u, INK_DARK, nil, nil, 6, nil, show_armor)
-            place(self._armor_cut[1], cut_center-1.261*u, by, 2.522*u, ah,
+            place(self._armor_cut[1], cut_center-CUT_W*u/2, by, CUT_W*u, ah,
                 INK_OUTER_TRACK, nil, nil, 5, nil, show_armor)
         end
     end
-    place(self.health_text, htx, ty, hw, line_h, u and INK_ARMOR or hp_ink, ht, hfs, 6)
-    place(self.armor_text, atx, ty, aw, line_h, INK_ARMOR, at, afs, 6, nil, not converted)
+    place(self.health_text, htx, ty, hw, line_h, u and INK_ARMOR or hp_ink, ht, value_fs, 6)
+    place(self.armor_text, atx, ty, aw, line_h, INK_ARMOR, at, value_fs, 6, nil, not converted)
     if self._value_surface and not delta then
         local ok, valid = pcall(value_bitmaps_valid, self)
         if not ok or not valid then

@@ -44,9 +44,16 @@ class PlayerVitalsTests(unittest.TestCase):
                         eq(P._root:x()+g.root:x(),W._root:x())
                         eq(P._root:y()+g.root:y()+g.root:h(),h)
                         eq(RT._local_bg_body:h(),54*e)
-                        local side=(48+33+2*(8+10.5*math.tan(math.rad(17))))*e
+                        -- Both rails reserve the four-digit capacity / 100% in this font.
+                        local digits=math.ceil(4*.45*27.6*e)+2*e
+                        local side=digits+(33+2*(8+15*math.tan(math.rad(17))))*e
                         eq(a:x(),side);eq(a:w(),426*e-2*side);eq(b:w(),a:w());eq(b:x(),a:x())
-                        eq(a:h(),5*e); eq(b:h(),13*e); eq(b:y()-a:y()-a:h(),3*e)
+                        eq(a:h(),7.5*e); eq(b:h(),19.5*e); eq(b:y()-a:y()-a:h(),3*e)
+                        eq(a:y(),g.root:h()-b:y()-b:h())
+                        for _,v in ipairs({g.health_text,g.armor_text}) do
+                            eq(v:font_size(),27.6*e);eq(v:y()+v:h()/2,g.root:h()/2)
+                            local _,_,tw,th=v:text_rect();assert(tw<=v:w() and th<=v:h())
+                        end
                         local cut=g._armor_cut[1]
                         eq(cut:x()+cut:w()/2,a:x()+a:w()/2)
                         cut:set_visible(false)
@@ -57,7 +64,8 @@ class PlayerVitalsTests(unittest.TestCase):
                             kyohud.settings[key]=false
                             RT:refresh_settings(managers.hud)
                             assert(P:verify() and P._downs_text:x()+P._downs_text:w()<P._gauge.root:x())
-                            eq(P._gauge.root:w(),300*e); eq(P._gauge._armor_bg:h(),5*e)
+                            eq(P._gauge.root:w(),300*e); eq(P._gauge._armor_bg:h(),7.5*e)
+                            eq(P._gauge.health_fill:h(),19.5*e);eq(P._gauge.armor_text:font_size(),27.6*e)
                             kyohud.settings[key]=true
                             RT:refresh_settings(managers.hud)
                             eq(P._gauge.root:w(),426*e)
@@ -147,5 +155,6 @@ class PlayerVitalsTests(unittest.TestCase):
             near(g._delayed_health[3]:w(),g.health_segments[3].fill:w())
             near(g._stored_health_fill:w(),g.health_fill:w()/2)
             assert(g._stored_health_fill:y()>g.health_fill:y()+g.health_fill:h())
+            assert(g._stored_health_fill:y()+g._stored_health_fill:h()<=g.root:h())
             assert(g._copr_markers[3]:visible()); near(g._copr_markers[3]:h(),g.health_fill:h())
         ''')

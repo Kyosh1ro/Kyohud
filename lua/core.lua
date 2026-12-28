@@ -113,6 +113,7 @@ local RENDER_CACHES = {
     -- Reusable buffers for per-frame allocations; mutated in-place each frame.
     layout = { positions = {}, value_widths = {}, ink_metrics = {} },
     buff_list = {},
+    fixed_score = {},
     extra_buffs = {},
     extra_buffs_scan = {},
     extra_buff_members = setmetatable({}, { __mode = "k" }),
@@ -1852,12 +1853,12 @@ function View:release()
     return ok and removed
 end
 
-function View:translate(offset)
-    if (self.offset or 0) == offset then return true end
+function View:translate(offset, dx)
+    if (self.offset or 0) == offset and self.dx == dx then return true end
     if not alive(self.root) or not alive(self.panel) or self.root:child(self.name) ~= self.panel then return false end
-    local ok, result = pcall(self.panel.set_position, self.panel, 0, offset)
+    local ok, result = pcall(self.panel.set_position, self.panel, dx or 0, offset)
     if not ok or result == false then return false end
-    self.offset = offset
+    self.offset, self.dx = offset, dx
     return true
 end
 
@@ -2396,7 +2397,7 @@ end
 -- Only standard timed cells have this fixed topology. Custom outlines and
 -- immediate surfaces keep their existing painter. A slot owns its point list;
 -- never overwrite the coordinates of a vector already submitted to Diesel.
-local function paint_timer(view, x, y, w, h, intensity, progress, tint, alpha)
+local function paint_timer(view, x, y, w, h, intensity, progress, tint, alpha, dx)
     if not alive(view.root) or view.root:child(view.name) ~= view.panel then return false end
     local reuse, dy = nil, 0
     if #view == 6 and view.x == x and view.w == w and view.h == h and view:intact() then
@@ -2414,9 +2415,9 @@ local function paint_timer(view, x, y, w, h, intensity, progress, tint, alpha)
     end
     -- An empty panel can still carry a previous translation after a refused
     -- removal. Reset it before painting in absolute coordinates again.
-    if (view.offset or 0) ~= dy then
-        if view.panel:set_position(0, dy) == false then return false end
-        view.offset = dy
+    if (view.offset or 0) ~= dy or view.dx ~= dx then
+        if view.panel:set_position(dx or 0, dy) == false then return false end
+        view.offset, view.dx = dy, dx
     end
     if reuse then
         y = view.y
@@ -2439,7 +2440,7 @@ local function paint_timer(view, x, y, w, h, intensity, progress, tint, alpha)
     return true
 end
 
-local function present_timer(hud, idx, x, y, w, h, intensity, progress, tint, alpha)
+local function present_timer(hud, idx, x, y, w, h, intensity, progress, tint, alpha, dx)
     local frames = hud._buff_views.timed
     local view = frames[idx]
     -- Do not retry an unsupported surface on every draw. Re-arm on retirement.
@@ -2450,7 +2451,7 @@ local function present_timer(hud, idx, x, y, w, h, intensity, progress, tint, al
         frames[idx] = view or false
         if not view then return false end
     end
-    local ok, drawn, unsupported = pcall(paint_timer, view, x, y, w, h, intensity, progress, tint, alpha)
+    local ok, drawn, unsupported = pcall(paint_timer, view, x, y, w, h, intensity, progress, tint, alpha, dx)
     if unsupported then frames.unsupported = true end
     if ok and drawn then return true end
     local removed, cleared = drop_timer(hud._buff_views, idx)
@@ -2532,8 +2533,7 @@ end
 
 -- A card can change in place. Snapshot the displayed scalars, including the
 -- atlas crop, rather than treating the provider's table identity as a key.
-local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha, dynamic, state)
-    local offset = layout.offset
+local function present_cell(hud, idx, buff, pos, layout, size, alpha, dx, offset, buff_alpha, dynamic, state)
     local views = hud._buff_views
     local view = views and views[idx]
     local font = (tweak_data.menu and tweak_data.menu.pd2_small_font) or "fonts/font_small_mf"
@@ -2556,7 +2556,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
                 and view.texture == icon.texture and view.rotation == icon.rotation and view.crop == rect
                 and (not rect or (view.u == rect[1] and view.v == rect[2] and view.w == rect[3] and view.h == rect[4]))
                 and (view.timer ~= nil) == (timer_text ~= nil))) and view:intact() then
-        if ((view.offset or 0) == offset or view:translate(offset))
+        if (((view.offset or 0) == offset and view.dx == dx) or view:translate(offset, dx))
                 and (not dynamic or pcall(update_face, view, buff_alpha, timer_text, timer_color, timer_alpha)) then return end
     end
 
@@ -2567,7 +2567,7 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
         end
         if view then
             view.badge, view.timer, view.timer_shadow = nil, nil, nil
-            if view:translate(offset) and (#view == 0 or pcall(view.reset, view)) and pcall(paint_cell, view, view, buff, pos, layout,
+            if view:translate(offset, dx) and (#view == 0 or pcall(view.reset, view)) and pcall(paint_cell, view, view, buff, pos, layout,
                     size, alpha, buff_alpha, font, dynamic, label, placement, timer_text, timer_color, timer_alpha) then
                 view.layout, view.alpha, view.font = layout.revision, alpha, font
                 view.buff, view.dynamic, view.label, view.placement = buff, dynamic, label, placement
@@ -2588,10 +2588,10 @@ local function present_cell(hud, idx, buff, pos, layout, size, alpha, buff_alpha
         end
     end
     hud._transient_dirty = true
-    if offset ~= 0 then
+    if offset ~= 0 or dx then
         local cell = layout.immediate or {}
         layout.immediate = cell
-        cell.x, cell.y, cell.w = pos.x, pos.y + offset, pos.w
+        cell.x, cell.y, cell.w = pos.x + (dx or 0), pos.y + offset, pos.w
         pos = cell
     end
     paint_cell(hud._panel, nil, buff, pos, layout, size, alpha, buff_alpha, font,
@@ -2840,8 +2840,17 @@ function KH:draw()
     end
     local buff_size = layout.effective_size
 
-    -- Reserve the actual buff cells before placing any combat surface.
+    -- At the bottom stop the score is a fixed obstacle, not a follower of
+    -- the buff row. Use its actual painted bounds, including on cache hits.
+    local show_score = s.enable_killfeed and s.show_total_score ~= false and self._heist_score_recorded
+    self._fixed_score = show_score and tonumber(s.score_position_y) == 100 and RENDER_CACHES.fixed_score
+    if self._fixed_score then
+        KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s)
+    end
+
+    -- Reserve the actual buff cells before placing the other combat surfaces.
     if #buff_list > 0 then
+        layout.flanked = nil
         layout.offset = buff_offset(self, buff_list, layout, w, h)
     end
     -- Killfeed rendering delegated to ky_killfeed_render.lua
@@ -2852,6 +2861,8 @@ function KH:draw()
         local frame_pad_y = layout.frame_pad_y
         for idx = 1, layout.visible_count do
             local buff, pos = buff_list[idx], layout.positions[idx]
+            local dx, offset = nil, layout.offset
+            if layout.flanked then dx, offset = pos.dx, offset - pos.lift end
             local state = KH.ResolveBuffState(buff, t)
             local buff_alpha = alpha * (0.4 + 0.6 * (state.progress or 1))
             buff_alpha = (buff_alpha + (alpha - buff_alpha) * state.emphasis) * state.alpha_scale
@@ -2863,23 +2874,25 @@ function KH:draw()
             end
             if dynamic then
                 local x = pos.x - buff_size * 0.5 - frame_pad_x
-                local y = pos.y + layout.offset - buff_size * 0.5 - frame_pad_y
+                local y = pos.y + offset - buff_size * 0.5 - frame_pad_y
                 local fw, fh = buff_size + frame_pad_x * 2, buff_size + frame_pad_y * 2
                 local intensity = buff_alpha * (0.72 + 0.28 * state.emphasis)
                 local tint = state.accent_color or HUD_ACCENT_COLOR
-                if not retained or not present_timer(self, idx, x, y, fw, fh, intensity, state.progress, tint, buff_alpha) then
+                if not retained or not present_timer(self, idx, x, y, fw, fh, intensity, state.progress, tint, buff_alpha, dx) then
                     self._transient_dirty = true
+                    x = x + (dx or 0)
                     KH.DrawBuffCellFrame(self._panel, x, y, fw, fh, intensity, 98, color)
                     if state.progress then
                         KH.DrawTimedBuffProgress(self._panel, x, y, fw, fh, state.progress, tint, buff_alpha, 99, pos)
                     end
                 end
             end
-            present_cell(self, idx, buff, pos, layout, size, alpha, buff_alpha, dynamic, state)
+            present_cell(self, idx, buff, pos, layout, size, alpha, dx, offset, buff_alpha, dynamic, state)
         end
         if layout.hidden_count > 0 then
             if self._buff_views then drop_timer(self._buff_views, layout.slot_count) end
-            present_cell(self, layout.slot_count, nil, layout.positions[layout.slot_count], layout, size, alpha)
+            local pos = layout.positions[layout.slot_count]
+            present_cell(self, layout.slot_count, nil, pos, layout, size, alpha, layout.flanked and pos.dx, layout.offset)
         end
     else
         if self._buff_views then self:TrimBuffViews(0) end
@@ -2888,12 +2901,11 @@ function KH:draw()
         end
     end
 
-    if s.enable_killfeed and s.show_total_score ~= false
-            and self._heist_score_recorded then
-        KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s)
-    else
+    if not show_score then
         if self._heist_score_view and self._heist_score_view:release() then self._heist_score_view = nil end
         if self._placement then self._placement.score.target, self._placement.score.start = nil, nil end
+    elseif not self._fixed_score then
+        KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s)
     end
 end
 

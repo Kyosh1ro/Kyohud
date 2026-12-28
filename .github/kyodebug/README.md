@@ -13,6 +13,12 @@ Dès le menu principal, le lecteur signale les déclarations multiples du même 
 
 `[KyoDebug] READY` indique uniquement le chargement du script de menu. `[KyoDebug] PROFILER version=0.3.4` identifie le script de profilage après enregistrement des hooks. En cas de refus de provenance, `[KyoDebug] CHECK reason=…` indique une seule fois par état Lua le premier contrôle en échec : `draw_unverified`, `panel_unverified`, `provider_unverified`, `runtime_unverified` ou `source_api_unavailable`. Une fonction enveloppée ou une source indisponible peut aussi échouer. Aucun chemin rejeté n’est journalisé, aucune autre copie n’est mesurée. Seul `PERF BEGIN` atteste une ouverture ; attendre `SUMMARY` et les phases avant de conclure.
 
+## Capture ciblée des interactions R12 (facultative)
+
+Jeu fermé, écrire uniquement `interaction` dans `mods/KyoDebug/r12_capture.txt` pour remplacer les captures automatiques par une seule fenêtre (20 s de jeu ou 1 200 mises à jour HUD au maximum). Activer le HUD et la barre d’interaction de KyoHUD. Le premier appel d’ouverture avec une durée positive après une mise à jour en jeu déclenche la fenêtre, y compris pour le masque, un déploiement ou la sortie d’un véhicule. Tester un maintien sous suspicion, puis une annulation et une fin. Supprimer le fichier et relancer pour revenir au mode automatique.
+
+`hold_paint` couvre le dessin et la vérification à l’ouverture et pendant la progression, **dont** `hold_icon` à l’ouverture. `hold_retire` couvre le retrait de la barre, `hold_fade` les mises à jour du trait final. `suspicion_place` est inclus dans `suspicion_paint`. Les phases `killfeed` et `score_draw` permettent de repérer les rendus voisins. Ne pas additionner ces durées. Le déclencheur n’atteste pas une prise en charge : une phase absente ou sans appel est non mesurée, notamment en cas de repli natif. Aucun texte d’interaction ni identifiant de cible n’est enregistré.
+
 ## Captures automatiques
 
 - KyoDebug reconnaît l’architecture et non le numéro de version. `profile=classic` (1.1/1.2) : première mise à jour HUD avec joueur vivant, hors aperçu, après chargement du noyau et de HUDList. La capture n’inclut pas les initialisations antérieures. `profile=redesign` (2.0) : démarrage après 3 secondes de présence, avec le runtime du gestionnaire courant. Une refonte partielle n’est pas assimilée à la version classique.

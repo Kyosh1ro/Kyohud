@@ -620,19 +620,84 @@ class GameRelayTests(unittest.TestCase):
     def test_catalog_duration_replay_through_real_hud_relays(self):
         # Exercise the presentation boundary, not the eligibility/gameplay of each mission.
         self.load_catalog()
+        self.lua.globals().ModPath = ROOT.as_posix() + '/'
+        for path in ('lua/core.lua', 'lua/hud/equipment.lua', 'lua/hud/components/crew_card.lua'):
+            self.lua.execute(contents(path), name='@' + path)
+        self.lua.execute('TweakData={}; DB={has=function() return true end}')
+        for name in ('texturecorrectiontweakdata', 'hudiconstweakdata', 'equipmentstweakdata', 'tweakdatapd2'):
+            path = 'lib/tweak_data/' + name + '.lua'
+            source = (self.lib.parent / path).read_text(encoding='utf-8-sig')
+            self.lua.execute('local function print() end; local function require(k) '
+                             'assert(k=="lib/tweak_data/TextureCorrectionTweakData") end\n' + source, name='@' + path)
         self.lua.execute('''
+            -- _init_pd2 overwrites the original cable ties and adds the deployable crops.
+            local icons=HudIconsTweakData:new()
+            tweak_data.hud_icons=icons; tweak_data.equipments=EquipmentsTweakData:new()
+            tweak_data.interaction=catalog
+            local function unused() end
+            TweakData._init_pd2({hud_icons=icons,_setup_point_of_no_returns=unused,
+                _setup_scene_poses=unused,_setup_scene_pose_items=unused})
+            local expected={intimidate='equipment_cable_ties',intimidate_and_search='equipment_cable_ties',
+                drill_jammed='equipment_drill',security_station='equipment_hack_ipad',revive='interaction_help',
+                free='interaction_free',first_aid_kit='equipment_first_aid_kit',pick_lock_easy='equipment_bank_manager_key',
+                take_ticket='equipment_ticket',take_tape='equipment_tape',corpse_dispose='equipment_body_bag',
+                bodybags_bag='equipment_bodybags_bag',grenade_crate='equipment_grenade_crate',sentry_gun='equipment_sentry',
+                sentry_gun_revive='equipment_sentry',spy_camera_pickup='equipment_spy_camera',
+                hold_circle_cutter='equipment_glasscutter',pickup_harddrive='equipment_harddrive',
+                apply_thermite_paste='equipment_thermite',methlab_caustic_cooler='equipment_caustic_soda',
+                answer_call='pd2_phone',cut_fence='pd2_wirecutter',chca_start_hacking='pd2_computer',
+                cas_start_drill='equipment_drill',driving_drive='pd2_car',carry_drop='pd2_loot',
+                hold_open_vault='pd2_door',disarm_bomb='pd2_c4',gage_assignment='pd2_loot',
+                hold_open_door='pd2_door',reboot_computer='pd2_computer',huge_lance='equipment_drill',
+                pent_pick_lock='equipment_generic_key',pent_glass_cutting='equipment_glasscutter',
+                hold_born_untie='interaction_free',cash_register='interaction_money_wrap',
+                hold_cut_cable='pd2_wirecutter',trai_fix_cable='pd2_fix',sand_help_vlad='interaction_help',
+                hold_open_bomb_case='pd2_c4',hold_search_c4='pd2_generic_look',
+                sc_tape_loop='equipment_spy_camera',hostage_convert='minions_converted',
+                sand_open_first_aid_kit='equipment_first_aid_kit',sand_release_vlad='interaction_free',
+                atm_interaction='interaction_money_wrap',hold_disable_alarm='wp_detected',
+                enter_code='interaction_keyboard',trai_hold_refuel_locomotive='equipment_gasoline',
+                chca_place_bug='equipment_audio_device',hold_pull_switch='wp_powerbutton',
+                hold_open_window='pd2_door',hold_open_the_safe='equipment_generic_key',
+                deep_hold_turn_off_valve='pd2_water_tap',hold_place_strap='equipment_cargo_strap',
+                zipline_mount='wp_winch',cas_take_hook='equipment_winch_hook',
+                hold_fire_missile='wp_target',bex_activate_flare='pd2_fire',
+                fex_take_alarm_clock='equipment_timer',fex_take_wire='interaction_powercord',
+                fex_take_alarm_clock_axis='equipment_timer',hold_release_hatch='pd2_door',
+                glc_hold_take_handcuffs='pd2_loot',sand_open_handcuffs='interaction_free',
+                pku_safe='pd2_loot',safe_carry_drop='pd2_loot',
+                fex_pickup_harddrive='equipment_harddrive',hold_take_blueprints='equipment_blueprint',
+                hold_take_diamond_briefcase='interaction_diamond',uno_hold_pku_gold='interaction_gold',
+                gen_pku_body='equipment_body_bag',ranc_turret_part_carry='equipment_sentry',
+                trai_printing_plates_carry='equipment_plates',pent_gnome_carry='pd2_loot',
+                invisible_interaction_open='pd2_generic_interact',
+                corpse_alarm_pager={texture='guis/dlcs/deep/textures/pd2/pre_planning/preplan_icon_types',
+                    texture_rect={96,48,48,48}}}
+            local retained
             covered={}
             for id, data in pairs(catalog) do
                 if type(data)=='table' and type(data.timer)=='number' and data.timer>0 then
                     local total=data.timer
-                    ext.tweak_data=id
+                    ext.tweak_data=id; ext._tweak_data=data
                     state._interact_params={object=drill, timer=total, tweak_data=id}
                     state._interact_expire_t=total
                     manager:show_interact({text='[J] '..id})
                     manager:show_interaction_bar(0,total)
                     assert(showing() and not native._interact_circle, id..' at start')
+                    local symbol=assert(bar():child('icon'),id..' has no icon')
+                    retained=retained or symbol
+                    assert(symbol==retained and symbol:visible() and symbol:alpha()==1 and symbol:parent()==bar())
+                    assert(symbol:w()>=18 and symbol:w()==symbol:h() and symbol:layer()>bar():child('bg'):layer())
+                    assert(symbol:x()>0 and symbol:x()+symbol:w()<bar():child('track'):x())
+                    assert(symbol:y()>0 and symbol:y()*2+symbol:h()==bar():h())
+                    local art=icons[expected[id]] or expected[id]
+                    if art then
+                        assert(symbol:texture_name()==art.texture,id..' wrong atlas')
+                        for i=1,4 do assert(symbol._texture_rect[i]==art.texture_rect[i],id..' wrong crop') end
+                    end
                     manager:set_interaction_bar_width(total/2,total)
                     assert(showing() and not native._interact_circle, id..' at midpoint')
+                    assert(symbol==bar():child('icon') and symbol:visible())
                     assert(bar():child('fill'):w()==bar():child('track'):w()/2, id)
                     covered[id]=true
                     manager:hide_interaction_bar(false)
@@ -640,6 +705,7 @@ class GameRelayTests(unittest.TestCase):
                 end
             end
             assert(circles==0 and covered.corpse_alarm_pager and covered.security_station and covered.lance_jammed and covered.chas_breach_shutter)
+            for id in pairs(expected) do assert(covered[id],id..' not exercised') end
             check_neighbors()
         ''')
 

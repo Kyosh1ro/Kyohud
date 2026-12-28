@@ -94,7 +94,7 @@ local function drop_edges(v)
     return true
 end
 
-local function side(e,name,x,w,h,opacity)
+local function side(e,name,x,w,h,opacity,fade)
     local panel,p = e.panel,e[name]
     if w<=0 then return not panel:child(name) end
     if p and not alive(p) then e[name]=nil; p=nil end
@@ -108,7 +108,8 @@ local function side(e,name,x,w,h,opacity)
     if not alive(p) or panel:child(name)~=p or p:parent()~=panel or not p:visible()
         or not shape(p,x,0,w,h) then return false end
     local c=p:color()
-    return near(c.r,BG_R) and near(c.g,BG_G) and near(c.b,BG_B) and near(c.a,opacity)
+    return near(p:alpha(),opacity) and near(c.r,BG_R) and near(c.g,BG_G) and near(c.b,BG_B)
+        and near(c.a,opacity*fade)
 end
 
 local function margins(v)
@@ -162,9 +163,9 @@ local function extend(v,alpha)
         v.edges=e
         if not attached(e) or not shape(p,x,y,w,h) then return end
     end
-    if not side(e,"left",0,l,h,LEFT_ALPHA) or not side(e,"right",r,w-r,h,RIGHT_ALPHA) then return end
     local p=e.panel
     if not near(p:alpha(),alpha) then p:set_alpha(alpha) end
+    if not side(e,"left",0,l,h,LEFT_ALPHA,alpha) or not side(e,"right",r,w-r,h,RIGHT_ALPHA,alpha) then return end
     if not p:visible() then p:set_visible(true) end
     return p:visible() and near(p:alpha(),alpha)
 end
@@ -298,7 +299,8 @@ local function announcement_label(v,name,text,value,y,h,size)
         or not near(text:font_size(),size) then return false end
     local color=text:color()
     local title=name=="title"
-    if not near(color.a,1) or not near(color.r,1) or not near(color.g,title and GOLD_G or 1)
+    -- alpha() is local; Diesel color().a also includes the parent fade.
+    if not near(color.a,v.alpha) or not near(color.r,1) or not near(color.g,title and GOLD_G or 1)
         or not near(color.b,title and GOLD_B or 1) then return false end
     local w=v.label_width
     if not shape(text,v.padding,y,w,h) then return false,name.."_geometry" end
@@ -428,10 +430,7 @@ local function frame(v, alpha)
         end
     end
     if v.parent~=rt._root_panel or not attached(v) then return false end
-    if v.key=="announce" then
-        local valid,reason=announcement_ink(v)
-        if not valid then return false,reason end
-    elseif v.width ~= v.parent:w() or v.height ~= v.parent:h() or not readable(v.body,v.body_text) then
+    if v.key~="announce" and (v.width ~= v.parent:w() or v.height ~= v.parent:h() or not readable(v.body,v.body_text)) then
         return false
     end
     if v.key == "hint" and v.wave ~= M.wave then
@@ -443,6 +442,10 @@ local function frame(v, alpha)
         v.alpha=alpha
     end
     if not v.panel:visible() or not v.parent:visible() or not near(v.panel:alpha(),alpha) then return false,"fade" end
+    if v.key=="announce" then
+        local valid,reason=announcement_ink(v)
+        if not valid then return false,reason end
+    end
     if v.key~="hint" and not backdrop(v,alpha) then return false,"backdrop" end
     return true
 end
@@ -484,7 +487,8 @@ local function playback(v, seconds, hint)
             closing = closing-dt
             if closing <= 0 then release(v); return end
         end
-        local alpha=math.min(1,math.max(.01,elapsed/.12),closing and closing/.18 or 1)
+        -- Positive sub-byte remainders must not leave a blank frame before release.
+        local alpha=math.min(1,math.max(.01,elapsed/.12),closing and math.max(1/255,closing/.18) or 1)
         local valid
         if hint then
             local ok,shown=pcall(frame,v,opacity(alpha))

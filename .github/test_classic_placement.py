@@ -740,6 +740,40 @@ class IndependentBlocksTests(unittest.TestCase):
                 end
             """)
 
+    def test_bottom_score_owns_its_lane_when_caption_pushes_six_buffs(self):
+        for style in (1, 2):
+            with self.subTest(style=style):
+                vm = mounted()
+                vm.globals().style = style
+                vm.execute(r"""
+                    local s=kh.settings
+                    s.enable_buffs,s.show_total_score,s.show_best_streak=true,true,false
+                    s.combat_style,s.score_position_x,s.score_position_y=style,65,100
+                    s.buff_position_y,s.circle_radius=85,219
+                    for i=1,6 do kh:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
+                    kh._buffs.a1.label_text,kh._buffs.a1.label_placement='HP+',kh.BUFF_LABEL_TIMER
+                    kh:add_kill('Guard',26,false);tick(100.2)
+                    local score=assert(label('TOTAL SCORE'));local x,y=world(score)
+                    close(y+score.height,native.height-6-(style==1 and 2 or 3))
+                    local buff=assert(label('v3'));local baseline=top(buff)
+                    local function check()
+                        assert(label('TOTAL SCORE')==score and label('v3')==buff)
+                        close(top(score),y);close(world(score),x)
+                        local last=assert(label('HP+'))
+                        assert(top(last)+last.height<=y-2, 'buff over pinned score')
+                        assert(s.score_position_y==100 and label('Guard'))
+                    end
+                    reset_counts();caption.value='short';caption.height=562;caption.ink_h=32
+                    settle(100.3);check();assert(top(buff)~=baseline)
+                    caption.value='two lines';caption.height=567;caption.ink_h=50
+                    settle(100.7);check();assert(top(label('HP+'))+16<=518 or top(buff)>=568)
+                    caption.value='';settle(101.1);check();close(top(buff),baseline)
+                    assert(builds==0 and layouts==0 and violations==0)
+                    s.score_position_y=80;caption.value='second';settle(101.5)
+                    assert(top(label('TOTAL SCORE'))~=y)
+                    s.score_position_y=100;tick(101.9);close(top(label('TOTAL SCORE')),y)
+                """)
+
     def test_only_intersecting_score_moves_even_when_content_is_cached(self):
         mounted().execute(r"""
             kh.settings.show_total_score=true;kh:_record_heist_score(125);tick(100.2)
@@ -869,6 +903,52 @@ class IndependentBlocksTests(unittest.TestCase):
                 end
             end
         """)
+
+    def test_held_caption_moves_timer_strokes_faces_and_values_together(self):
+        from test_classic_optimizations import timers
+        for flat in (False, True):
+            with self.subTest(flat=flat):
+                vm = timers()
+                vm.globals().flat = flat
+                vm.execute(r"""
+                    local s,rt=kh.settings,kh.hud.runtime
+                    s.buff_position_y,s.buff_position_x=85,50
+                    s.show_total_score,s.show_best_streak=true,false
+                    s.score_position_x,s.score_position_y,s.icon_size,s.circle_radius=65,100,32,219
+                    if flat then reject=function() return true end end
+                    countdown(6);feed();tick(100.25)
+                    local icon,stroke=assert(bitmap('a1')),assert(leaves('polyline')[2])
+                    local x0,y0=world(icon)
+                    rt._root_panel,rt._parent_panel=native,kh._combat_parent
+                    kh.hud.interaction={active={parent=native,host_w=native:w(),host_h=native:h(),
+                        x=419,prompt_top=417,width=360,bottom=488}}
+                    caption.value='Two lines';caption.ink_w=1198;caption.height=562;caption.ink_h=53
+                    local team=element(20,622,630,52,safe.root);team.kids.name=element(20,622,630,52,team)
+                    hud._teammate_panels={{_panel=team}}
+                    reset_counts()
+                    for i=1,5 do
+                        tick(100.25+.06*i)
+                        local x,y=world(assert(bitmap('a1')))
+                        local timer=assert(label(string.format('%.1f',110-clock)))
+                        assert(top(timer)+timer.height<510 and top(label('Card'))>=563,'caption collision')
+                        close(world(timer),x);close(top(timer),y+34)
+                        close(world(label('v1')),x-5.12);close(top(label('v1')),y-19.56)
+                        local a,b=math.floor(x-5.12+.5),math.floor(x+32+5.12+.5)
+                        local line=assert(leaves('polyline')[2]);local left,top_y=world(line)
+                        close(left+line.points[1][1],(a+b)/2);close(top_y+line.points[1][2],math.floor(y-2.56+.5))
+                        local frames=0
+                        for _,q in ipairs(leaves('gradient')) do
+                            if world(q)==a and top(q)==math.floor(y-2.56+.5) then frames=frames+1 end
+                        end
+                        assert(frames>0 and #leaves('polyline')==12)
+                    end
+                    kh.hud.interaction.active=nil;caption.value='';tick(100.61)
+                    close(world(bitmap('a1')),x0);close(top(bitmap('a1')),y0)
+                    if not flat then
+                        assert(stroke==leaves('polyline')[2] and icon==bitmap('a1') and builds==0 and clears==0)
+                    end
+                    assert(violations==0)
+                """)
 
     def test_dynamic_frames_move_with_face_and_timer_on_both_paths(self):
         for flat in (False, True):

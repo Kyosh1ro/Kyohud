@@ -1,6 +1,7 @@
 """Closing In: real HUD feeds (including the offset), network and native fallback."""
 import unittest
 
+from hud_notice_fixture import game_chunks, notice_colors
 import test_hud_suspicion_native as native
 
 
@@ -59,7 +60,117 @@ def scene(*,host=True,enabled=True,size=(1198,674),before=''):
     return vm
 
 
+def held_scene(size=(1198,673.875), *, after_native=''):
+    return bind_hold(scene(size=size,before=interaction_sources()+after_native))
+
+
+def interaction_sources():
+    # Load both original relays before the manifest qualifies their sources.
+    source=game_chunks({'lib/managers/hudmanagerpd2': ' '.join('HUDManager:'+key for key in (
+        '_create_interaction','show_interact','show_interaction_bar','set_interaction_bar_width',
+        'hide_interaction_bar','remove_interact','_create_progress_timer','show_progress_timer',
+        'show_progress_timer_bar','set_progress_timer_bar_width','hide_progress_timer_bar',
+        'set_progress_timer_bar_valid','remove_progress_timer'))},('lib/managers/hud/hudinteraction',))
+    before='HUDInteraction=nil\n'
+    for key,src in source:
+        name='lib/managers/hudmanagerpd2' if key.startswith('HUDManager:') else key
+        before+='assert(loadstring([==['+src+']==],"@'+name+'.lua"))()\n'
+    return before
+
+
+def bind_hold(vm):
+    vm.execute("""
+        local P=getmetatable(panel_double).__index
+        local text=P.text
+        function P:text(cfg)
+            local t=text(self,cfg)
+            if type(cfg)=='table' then
+                if not cfg.w then t._w=self:w() end
+                t._valign_text=cfg.vertical
+            end
+            return t
+        end
+        function P:vertical() return self._valign_text end
+        P.gradient=P.gradient or P.rect
+        settings.enable_interaction_bar=true; settings.enable_killfeed=true
+        settings.circle_radius=219; settings.icon_size=32; settings.killfeed_size=5
+        hud:_create_interaction(s.player);hud:_create_progress_timer(s.player)
+        local ext={tweak_data='intimidate'}
+        local obj={interaction=function() return ext end}
+        managers.interaction={active_unit=function() return obj end}
+        local unit=managers.player:player_unit()
+        local movement=unit:movement()
+        local st=movement:current_state()
+        function movement:current_state() return st end
+        st._unit=unit;st._interaction=managers.interaction
+        st._interact_expire_t=3;st._interact_params={tweak_data=ext.tweak_data,object=obj,timer=3}
+        function hold()
+            hud:show_interact({text='ATTACHER [J]'})
+            hud:show_interaction_bar(0,3)
+            return s.player.panel:child('interact_text')
+        end
+        function mask()
+            st._interact_expire_t=nil;st._interact_params=nil;st._start_standard_expire_t=6
+            function movement:current_state_name() return 'mask_off' end
+            tweak_data.player=tweak_data.player or {};tweak_data.player.put_on_mask_time=1.5
+            hud:show_progress_timer_bar(0,1.5)
+            hud:show_progress_timer({text='MASQUE [K]'})
+            return s.player.panel:child('progress_timer_text')
+        end
+        function bar() return r._root_panel:child('kyohud_interaction_bar') end
+        assert(kyohud.hud.interaction)
+    """)
+    return vm
+
+
 class SuspicionMeter(unittest.TestCase):
+    def test_interaction_and_suspicion_share_space_without_overlapping(self):
+        for size in ((1198,673.875),(800,600),(1920,1080)):
+            for first in (True,False):
+                with self.subTest(size=size,meter_first=first):
+                    vm=held_scene(size);vm.globals().first=first
+                    vm.execute("""
+                        if first then hud:set_suspicion(.8);check('80%',.8,'orange') end
+                        local prompt=hold();local b=assert(bar())
+                        assert(b:visible() and prompt:visible() and prompt:text()=='ATTACHER [J]')
+                        if not first then hud:set_suspicion(.8) end
+                        local q=check('80%',.8,'orange')
+                        local function clear()
+                            assert(q:bottom()+4<=prompt:y(),'meter covers the prompt')
+                            assert(q:bottom()+4<=b:y() and b:visible() and b==bar(),'meter covers the hold')
+                            assert(not hud._hud_interaction._interact_circle and not k.panel:visible())
+                        end
+                        clear();hud:set_interaction_bar_width(1.5,3);s.frame(.001);clear()
+                        assert(b:child('fill'):w()==b:child('track'):w()/2)
+                        kyohud:add_kill('Patrouille',5,false)
+                        for _,rad in ipairs({219,128,291,219}) do
+                            settings.circle_radius=rad;settings.hud_scale=rad==128 and 1.05 or .95
+                            s.frame(.08);clear();assert(check('80%',.8,'orange')==q)
+                            local row=kyohud._killfeed_row.panel
+                            assert(row:visible() and row:y()>=b:bottom()+3.99,'card covers the hold')
+                        end
+                        hud:hide_interaction_bar(true);hud:remove_interact();s.frame(.01)
+                        local cue=r._root_panel:child('kyohud_hold_end')
+                        assert(cue:visible() and not b:visible() and q:bottom()<cue:y())
+                        s.frame(.61);s.frame(.001)
+                        assert(not cue:visible() and check('80%',.8,'orange')==q and q:y()>prompt:y())
+                        assert(events()=='hud_suspicion_start')
+                    """)
+
+    def test_progress_timer_reserves_space_before_prompt_and_releases_on_cancel(self):
+        vm=held_scene()
+        vm.execute("""
+            hud:set_suspicion(.6);local q=check('60%',.6,'yellow');local initial=q:y()
+            local prompt=mask();local b=assert(bar())
+            assert(b:visible() and prompt:visible() and q:bottom()+4<=prompt:y())
+            hud:set_progress_timer_bar_width(.5,1.5);hud:set_suspicion(true);s.frame(.001)
+            assert(check('!',1,'red')==q and q:bottom()+4<=prompt:y() and q:bottom()<b:y())
+            assert(not hud._progress_timer._interact_circle)
+            hud:hide_progress_timer_bar(false);hud:remove_progress_timer();s.frame(.001)
+            assert(not b:visible() and q:y()==initial and check('!',1,'red')==q)
+            assert(events()=='hud_suspicion_start,hud_suspicion_discovered')
+        """)
+
     def test_real_host_and_client_feeds_match_stock_wire_and_sound(self):
         for host,steps in ((True,native.HOST),(False,native.CLIENT)):
             vm=scene(host=host)
@@ -259,6 +370,7 @@ class SuspicionMeter(unittest.TestCase):
         for h in (899,673.875,511,456):
             with self.subTest(height=h):
                 vm=scene(size=(1198,h))
+                notice_colors(vm)
                 vm.execute("""
                     local P=getmetatable(panel_double).__index
                     function P:gradient(opt) local p=self:rect(opt); p._kind='gradient';return p end

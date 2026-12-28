@@ -95,7 +95,7 @@ class RoundedBackdropGeometryTests(unittest.TestCase):
                         local hy = P._downs_icon:y()
                         local hw = P._downs_icon:w()
                         local hh = P._downs_icon:h()
-                        assert(math.abs(hw - 16 * e) < .05 and math.abs(hh - 16 * e) < .05)
+                        assert(math.abs(hw - 24 * e) < .05 and math.abs(hh - 24 * e) < .05)
                         local nx = P._downs_text:x()
                         local nw = P._downs_text:w()
                         assert(math.abs(nw-32*e)<.05)

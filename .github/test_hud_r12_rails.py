@@ -63,7 +63,7 @@ class Cuts(unittest.TestCase):
                     dx2,th2=samples(data,*(b[i] for i in range(1,6)),x,y)
                     self.assertLess(max(dx1,dx2),.5)
                     self.assertLess(abs(th1-th2),.5)
-                    self.assertAlmostEqual(th2, 2.5228*min(w/1920,h/1080)*scale / math.hypot(1,SLOPE),delta=.04)
+                    self.assertAlmostEqual(th2, 1.5*2.5228*min(w/1920,h/1080)*scale / math.hypot(1,SLOPE),delta=.04)
                     self.assertEqual([a[i] for i in (6,7,8)], [b[i] for i in (6,7,8)])
 
     def test_independent_thresholds_including_narrow_tips_and_fallback(self):

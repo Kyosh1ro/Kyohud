@@ -74,6 +74,34 @@ def objective_vm(fault='', before=''):
 
 @unittest.skipUnless(os.getenv('BLT28') and os.getenv('KYOHUD_PD2_LUA'), 'SuperBLT and PAYDAY 2 sources')
 class ObjectiveRelay(unittest.TestCase):
+    def test_inherited_ink_on_activation_and_queued_reminder(self):
+        vm=objective_vm()
+        vm.execute("""
+            om:activate_objective('loot');om:_remind_objetive('loot')
+            local function opening(title)
+                local msg=shown(title)
+                local t,b,mark=msg:child('title'),msg:child('body'),msg:child('notice_band_1')
+                assert(mark:visible() and mark:x()<t:x() and t:font_size()<b:font_size())
+                assert(msg:alpha()>0 and msg:alpha()<.02 and t:color().a==msg:alpha())
+                a.step(.06,.06)
+                assert(shown(title)==msg and msg:alpha()>.48 and msg:alpha()<.52)
+                assert(t:alpha()==1 and b:alpha()==1 and b:color().a==msg:alpha())
+                a.step(.07,.07);assert(shown(title)==msg and msg:alpha()==1)
+                return msg
+            end
+            local first=opening('NOUVEL OBJECTIF :')
+            assert(#n.msg_owner._present_queue==1 and #n.sound==1)
+            for i=1,100 do
+                a.step(.05,.05)
+                if not alive(first) then break end
+                assert(shown('NOUVEL OBJECTIF :')==first)
+            end
+            assert(not alive(first) and #n.msg_owner._present_queue==0)
+            local reminder=opening('RAPPEL :')
+            a.steps(40)
+            assert(not alive(reminder) and not n.msg_owner._presenting and #n.sound==1)
+        """)
+
     def test_existing_blt_observer_survives_factory_and_replay(self):
         vm=objective_vm(before="""
             observations=0
@@ -158,6 +186,20 @@ class ObjectiveRelay(unittest.TestCase):
 
 
 class AnnouncementReadback(unittest.TestCase):
+    def test_wrong_effective_alpha_yields_even_with_opaque_local_text(self):
+        vm=portable()
+        fixture.notice_spaces(vm)
+        vm.execute("""
+            announce(4);notice_gui.advance(.03)
+            local m,e=continuous();local b=m:child('body')
+            assert(b:alpha()==1 and b:color().a==m:alpha() and m:alpha()<1)
+            function b:color() return Color(1,1,1,1) end
+            notice_gui.advance(.04)
+            assert(not alive(m) and not alive(e) and not finished)
+            local seconds=hud._hud_presenter.stock.seconds
+            assert(seconds>0 and seconds<4)
+        """)
+
     def test_fractional_metrics_do_not_abandon_an_announcement_during_fade(self):
         for fault in ('font', 'opacity', 'both'):
             for title, body in (('NOUVEL OBJECTIF :', 'DÉSACTIVEZ LE VERROUILLAGE'),

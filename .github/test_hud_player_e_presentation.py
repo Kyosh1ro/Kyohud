@@ -160,6 +160,13 @@ class PlayerEPresentationTests(unittest.TestCase):
                         P:render({health=huge,armor=huge},10)
                         assert(P:verify())
                         assert(gauge.health_text:text()=="123450")
+                        assert(gauge.armor_text:text()=="123450")
+                        assert(gauge._armor_bg:w()>=32*e-.001,'short rail under large numbers')
+                        for _,label in ipairs({gauge.health_text,gauge.armor_text}) do
+                            local _,_,tw,th=label:text_rect()
+                            assert(tw<=label:w() and th<=label:h())
+                            assert(math.abs(label:font_size()-27.6*e)<.001)
+                        end
                         assert(P._downs_text:text()=="--")
                         local oldx,oldy=root:x(),root:y()
                         panel_double:set_shape(0,0,1920,1080)

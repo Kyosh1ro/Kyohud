@@ -615,13 +615,15 @@ local function request_feed_layout()
     if not s then return end
     local feed = s.enable_killfeed and (KH._special_kill_banner or KH._medal_card
         or (KH._kill_combo and (KH._kill_combo.count or 0) >= 2) or (KH._kills and #KH._kills > 0)
-        or (KH._heist_score_recorded and s.show_total_score ~= false))
+        or (KH._heist_score_recorded and s.show_total_score ~= false and tonumber(s.score_position_y) ~= 100))
     if feed or (s.enable_buffs and KH._buffs and next(KH._buffs)) then
         -- Use the next HUD update, even if it would otherwise be throttled. Never
         -- run a combat redraw (or any gameplay callback) from the native animation.
         KH._update_acc = math.max(KH._update_acc or 0, 0.05)
     end
 end
+
+KH.RequestFeedLayout = request_feed_layout
 
 local notice = HudChallengeNotification
 if notice and type(notice.init) == "function" and type(notice.close) == "function"
@@ -923,6 +925,17 @@ local function guards(p)
     end
 end
 
+-- The native prompt and the owned bar share the safe root's coordinates.
+-- Read the live hold (or its short completion stroke), never an old draw's
+-- reservation: suspicion can be published before the next combat update.
+local function hold_lane(hud, parent, w, h)
+    local modules = hud.hud
+    local m = modules and modules.interaction
+    local v = m and (m.active or m.remaining and m.view)
+    if v and v.host_w == w and v.host_h == h and v.parent == modules.runtime._root_panel
+            and parent == modules.runtime._parent_panel then return v end
+end
+
 -- One collection per full draw, never in the intermediate animation callback.
 local function placement(hud, t, w, h, banner)
     local preview = hud._debug_preview_active
@@ -934,8 +947,13 @@ local function placement(hud, t, w, h, banner)
     end
     if p.ready then return p end
     p.ready, p.count, p.t, p.w, p.h = true, 0, t, w, h
-    p.buff_box = nil
+    p.buff_box, p.hold = nil, nil
     p.hud, p.parent, p.space = managers.hud, hud._combat_parent, hud._combat_space
+    local fixed = hud._fixed_score
+    if fixed then
+        reserve(p, fixed.left, fixed.top, fixed.right, fixed.bottom, "score")
+        p.score.target, p.score.start = nil, nil
+    end
     if preview then
         -- Preview shares KyoHUD geometry, never native game workspaces.
         p.native, p.eye, p.pending, p.instant = false, nil, nil, true
@@ -956,6 +974,15 @@ local function placement(hud, t, w, h, banner)
     -- Native page changes and the stock popup must clear on the first frame,
     -- including release. Poll only hosts without the coalesced presenter.
     p.instant, p.was_obstructed = p.was_obstructed or region or queue or p.eye, region or queue or p.eye
+    local hold = desktop and hold_lane(hud, p.parent, w, h)
+    if hold then
+        -- Both native prompts span the safe root. Their cancel/invalid text
+        -- can change between draws, including after the timer's first SHOW.
+        reserve(p, 0, hold.prompt_top, w, hold.bottom, "hold")
+        p.hold = p[p.count]
+        p.hold.bar_left, p.hold.bar_right = hold.x, hold.x + hold.width
+        p.instant, p.was_obstructed = true, true
+    end
     if queue then
         local ok, l, top, r, bottom = pcall(popup_bounds_in_feed, hud._combat_root or hud._panel)
         if ok and l then reserve(p, l, top, r, bottom, "notice") end
@@ -981,7 +1008,7 @@ local function overlaps(box, left, right, top, bottom)
     return left < box.right and right > box.left and top < box.bottom and bottom > box.top
 end
 
-local function free(p, left, right, top, bottom, dy)
+local function free(p, left, right, top, bottom, dy, replacing)
     top, bottom = top + dy, bottom + dy
     if top < 4 or bottom > p.h - 4 then return false end
     -- Check the path as well: never send the feed through the reticle to
@@ -994,7 +1021,7 @@ local function free(p, left, right, top, bottom, dy)
         end
     end
     for i = 1, p.count do
-        if overlaps(p[i], left, right, top, bottom) then return false end
+        if p[i] ~= replacing and overlaps(p[i], left, right, top, bottom) then return false end
     end
     return true
 end
@@ -1094,9 +1121,58 @@ local function move(track, t, target, immediate)
     return sample(track, t)
 end
 
+-- Only when a hold closes the last vertical lane. Split on whole slot
+-- boundaries, using measured widths, preserving order and the existing +N.
+-- Integer translations keep the two snapped edges of each timer intact.
+local function flank_buffs(p, offset)
+    local hold, box, layout = p.hold, p.buff_box, RENDER_CACHES.layout
+    if layout.flanked then return end
+    local slots, n = layout.positions, layout.slot_count
+    local target = math.floor(offset + hold.top - 8 - box.bottom)
+    local step = math.ceil(box.bottom - box.top) + 8
+    local count = p.count
+    -- One line where possible, at most two on wide rows. Test all groups
+    -- against this draw's guards before activating the per-slot offsets.
+    for groups = 2, 4, 2 do
+        local span = (box.right - box.left + layout.gap) / groups
+        local first = 1
+        for j = 1, groups do
+            local edge = box.left + j * span - layout.gap * .5
+            local last = first - 1
+            while last < n and slots[last + 1].x < edge do last = last + 1 end
+            if last >= first then
+                local l = slots[first].x - slots[first].w * .5
+                local r = slots[last].x + slots[last].w * .5
+                local dx = j % 2 == 1 and math.floor(hold.bar_left - 8 - r) or math.ceil(hold.bar_right + 8 - l)
+                local lift = j <= groups - 2 and step or 0
+                local dy = target - offset - lift
+                l, r = l + dx, r + dx
+                if l < 4 or r > p.w - 4 or not free(p, l, r, box.top, box.bottom, dy, box) then break end
+                for i = first, last do slots[i].dx, slots[i].lift = dx, lift end
+                if last == n then
+                    box.left, box.top, box.right, box.bottom = l, box.top + dy, r, box.bottom + dy
+                    layout.flanked = true
+                    p.buffs.target = p.buffs.target + target - offset
+                    return target
+                end
+                reserve(p, l, box.top + dy, r, box.bottom + dy, "buffs")
+                first = last + 1
+            end
+        end
+        -- Discard the partial plan; the nominal row is still reserved.
+        p.count = count
+    end
+end
+
 -- Buffs yield to crew and native obstacles first. Combat must clear the
--- painted row, not a future position. Score remains the last consumer.
+-- painted row, not a future position. Only a movable score goes last.
 function KH:ClassicOffset(key, w, h, x, y, width, height, band)
+    -- Don't collect native obstacles at all for an isolated pinned score.
+    local fixed = key == "score" and self._fixed_score
+    if fixed then
+        fixed.left, fixed.top, fixed.right, fixed.bottom = x, y, x + width, y + height
+        return 0
+    end
     local p = placement(self, self._placement_time, w, h)
     if not p then return 0 end
     if band and band.valid then
@@ -1105,11 +1181,12 @@ function KH:ClassicOffset(key, w, h, x, y, width, height, band)
         reserve(p, band.x, band.y, band.x + band.w, band.y + band.h, "guard")
     end
     local track = p[key]
-    local target = destination(p, x, x + width, y, y + height, track.target) or 0
-    local offset = move(track, p.t, target, p.instant or (band and band.valid))
+    local target = destination(p, x, x + width, y, y + height, track.target)
+    local offset = move(track, p.t, target or 0, p.instant or (band and band.valid))
     if key == "buffs" then
         reserve(p, x, y + offset, x + width, y + height + offset, key)
         p.buff_box = p[p.count]
+        if not target and p.hold then return flank_buffs(p, offset) or offset end
     end
     return offset
 end
@@ -1556,6 +1633,8 @@ function KH:suspicion_top(parent, w, h, width, height)
         local item_h = clamp(size * .72 + 6, 28, 42) * ((size - 1) / size)
         top = feed_top(h, size, radius, item_h, false)
     end
+    local hold = hold_lane(self, parent, w, h)
+    if hold then top = math.min(top, hold.prompt_top) end
     local y = math.floor(top - height - 8)
     if p then
         local left, right = (w - width) * .5, (w + width) * .5
@@ -1775,6 +1854,11 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         end
         local p = placement(self, t, w, h, banner_active)
         if p then
+            -- The meter can arrive between two draws. Keep the whole left
+            -- stack outside its column while the prompt fixes its height.
+            if p.hold and (banner_active or medal_card_active) then
+                stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(p.hold.bar_left - 4 - half)))
+            end
             local parts = p.parts
             parts.count = 0
             -- Reserve maximum intro extents through the entire fade so the
@@ -1810,6 +1894,16 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 if ok and upper then reserve(p, left, upper, right, lower, "eye") end
             end
             local target = destination(p, left, right, top, group_bottom, p.feed.target, parts)
+            -- A shorter row may itself fit below the page, leaving no room
+            -- for the cards. Reuse this draw's obstacles, never re-read them.
+            if not target and p.hold and p.buff_box and visible_count > 0 then
+                local layout = RENDER_CACHES.layout
+                local offset = flank_buffs(p, layout.offset)
+                if offset then
+                    layout.offset = offset
+                    target = destination(p, left, right, top, group_bottom, p.feed.target, parts)
+                end
+            end
             local notices = target
             -- A very short workspace can have less than the preferred
             -- padding left. Test both hard limits with all guards intact.

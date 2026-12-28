@@ -208,7 +208,8 @@ class ValueTextureTests(unittest.TestCase):
                             assert(bg:alpha()==.12 and bg:color().r==11/255 and bg:layer()<num:layer())
                             assert(math.abs(bg:w()-num:w()-8*g._reference_scale)<.01)
                             assert(math.abs(bg:x()+bg:w()/2-num:x()-num:w()/2)<.01)
-                            assert(math.abs(bg:h()-32*P._layout_cache.e)<.01)
+                            assert(math.abs(bg:h()-38*P._layout_cache.e)<.01)
+                            assert(math.abs(num:h()-bg:h())<.01 and math.abs(num:y()-bg:y())<.01)
                         end
                         assert(P:verify() and RT:_verify_local_backdrop())
                     end

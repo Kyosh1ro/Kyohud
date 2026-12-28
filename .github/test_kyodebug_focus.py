@@ -1,4 +1,5 @@
 """One event-driven development capture. Nothing here loads in the shipped mod."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -84,6 +85,72 @@ def boot(mode, path='@mods/kyodev/'):
 
 
 class FocusTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv('BLT28') and os.getenv('KYOHUD_PD2_LUA'), 'SuperBLT and PAYDAY 2 sources')
+    def test_interaction_capture_keeps_both_real_routes_and_stops(self):
+        from test_hud_r12_detection import held_scene, native
+        from test_hud_r12_side_effects import dispatcher
+        base = native.downed
+        read = base.read
+
+        def named(p):
+            src = read(p)
+            if p.suffix == '.lua' and (base.ROOT / 'lua') in p.parents:
+                return f"assert(loadstring([====[{src}]====],'@mods/kyodev/{p.relative_to(base.ROOT).as_posix()}'))()"
+            return src
+
+        states = []
+        for enabled in (False, True):
+            with patch.object(base, 'read', named):
+                vm = held_scene(after_native=dispatcher()+"""
+                    s.bind_hooks=function() end
+                    LogLevel={ERROR=1};BLT={Log=function(_,lvl,msg)
+                        if msg:find('interaction_bar') or msg:find('progress_timer_bar') then error(msg) end
+                    end}
+                """)
+            vm.execute("""
+                lines={};function log(s) lines[#lines+1]=s end
+                clocks=0;os.clock=function() clocks=clocks+1;return clocks*.001 end
+                local icons={equipment_cable_ties=0,pd2_mask_1=32}
+                function icons:get_icon_data(id) return 'test',{self[id],0,32,32} end
+                tweak_data.hud_icons=icons;tweak_data.interaction={intimidate={icon='equipment_cable_ties'}}
+                DB={has=function(_,kind,path) return path:key()=='test' end}
+            """)
+            if enabled:
+                load(vm, 'interaction')
+            states.append(vm.execute("""
+                local h=kyohud.hud.interaction
+                local paint,bind,retire,fade=h._paint,h._bind_icon,h._retire,h.animate_end
+                local action=Hooks:GetFunction(HUDManager,'show_interaction_bar')
+                local timer=Hooks:GetFunction(HUDManager,'show_progress_timer_bar')
+                s.frame(.06);s.frame(25);hud:set_suspicion(.8);assert(clocks==0 and #lines==0)
+                local prompt=hold();s.frame(.001);local b=bar();local icon=b:child('icon')
+                local q=check('80%',.8,'orange');assert(q:bottom()+4<prompt:y())
+                hud:set_interaction_bar_width(1.5,3);s.frame(.001)
+                assert(b:visible() and icon:visible() and icon._texture_rect[1]==0)
+                local w,y=b:child('fill'):w(),q:y();assert(w==b:child('track'):w()/2)
+                hud:hide_interaction_bar(true);hud:remove_interact();s.frame(.05)
+                assert(not b:visible() and h.line:visible());s.frame(.61);assert(not h.line:visible())
+                local p=mask();s.frame(.001);hud:set_progress_timer_bar_width(1,1.5)
+                assert(p:visible() and b==bar() and b:visible() and icon==b:child('icon') and icon._texture_rect[1]==32)
+                assert(not hud._progress_timer._interact_circle and not hud._hud_interaction._interact_circle)
+                hud:hide_progress_timer_bar(false);hud:remove_progress_timer();s.frame(.001);s.frame(20.1)
+                assert(not b:visible() and h._paint==paint and h._bind_icon==bind and h._retire==retire and h.animate_end==fade)
+                assert(action==Hooks:GetFunction(HUDManager,'show_interaction_bar'))
+                assert(timer==Hooks:GetFunction(HUDManager,'show_progress_timer_bar'))
+                local stop=clocks;mask();hud:hide_progress_timer_bar(false);s.frame(.1);assert(clocks==stop)
+                return w,y,events(),b:visible(),q:visible()
+            """))
+        self.assertEqual(states[0], states[1])
+        output = perf(vm)
+        self.assertEqual(output.count('PERF BEGIN'), 1)
+        self.assertEqual(output.count('PERF SUMMARY'), 1)
+        self.assertIn('triggers=interaction stop=elapsed', output)
+        for name, count in (('hold_icon', 2), ('hold_paint', 4), ('hold_retire', 2), ('hold_fade', 2)):
+            self.assertIn(f'phase={name} n={count} valid={count} ', output)
+        self.assertRegex(output, r'phase=suspicion_place n=[1-9]')
+        self.assertNotIn('ATTACHER', output)
+        self.assertLessEqual(output.count('PERF PHASE'), 48)
+
     def test_vitals_times_the_live_gauge_only_and_reports_lost_coverage(self):
         vm = boot('vitals')
         vm.execute('''

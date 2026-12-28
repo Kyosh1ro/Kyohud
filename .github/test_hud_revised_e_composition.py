@@ -3,8 +3,7 @@
 Approved A contract:
 - layout.local_loadout w380e h102e
 - assembled player canvas and gauge w426e
-- split footer numbers 24e, upper downs typography unchanged
-- numbers 24e and heart 16e
+- Balanced footer numbers 27.6e and heart 24e, upper downs typography unchanged
 - Weapons: native 2 left 1 right, no individual background visible
 - active 42/22, inactive 24/15
 - equipment right, gap 2e
@@ -163,9 +162,10 @@ class RevisedECompositionTests(unittest.TestCase):
                         assert(math.abs(P._root:w() - 426 * e) < .05, 'RED: player w426e')
                         assert(math.abs(P._gauge.root:w() - 426 * e) < .05, 'RED: gauge w426e')
                         local fs = P._gauge.health_text:font_size()
-                        assert(math.abs(fs - 24 * e) < .1, 'RED: numbers 24e')
+                        assert(math.abs(fs - 27.6 * e) < .1, 'Balanced numbers')
                         local icon_h = P._downs_icon:h()
-                        assert(math.abs(icon_h - 16 * e) < .05, 'RED: heart 16e')
+                        assert(math.abs(icon_h - 24 * e) < .05, 'larger heart')
+                        assert(P._downs_icon:y()+icon_h < P._downs_text:y())
                         for i = 1, 2 do
                             local cell_h = W._cards[i]._root:h()
                             assert(math.abs(cell_h - 60 * e) < .05, 'RED: cell body h60e')

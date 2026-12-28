@@ -115,7 +115,7 @@ class PlayerLegibilityTests(unittest.TestCase):
                     lua.execute('''
                         assert(not P._downs_label:visible(),"localized label retained but not drawn")
                         assert(math.abs(P._downs_text:font_size()-24*360/440*P._layout_cache.e)<.01)
-                        assert(P._gauge.health_text:font_size()==24*P._layout_cache.e)
+                        assert(math.abs(P._gauge.health_text:font_size()-27.6*P._layout_cache.e)<.01)
                         assert(P._downs_label:text()==downs_label)
                         assert(P:verify())
                         local x,y=root:x(),root:y()

@@ -70,34 +70,233 @@ def scene(*, client=False, enabled=True, size=(1920,1080), scale=1, before=''):
     return vm
 
 
+def dial_scene(size, scale, *, owned=True, client=False, extra=''):
+    # The subtitle host already drives the game clock and HUD dispatcher.
+    # Supply the stock dial and its manager writers before mod registration.
+    import test_hud_suspicion_native as dial
+    chunks = dict(dial.game_chunks())
+    before = '\n'.join('assert(loadstring([==[' + chunks[key] + ']==],"@lib/' +
+                       (dial.HUD if key == dial.HUD else 'managers/hudmanagerpd2') + '.lua"))()'
+                       for key in (dial.HUD, 'HUDManager:_create_suspicion', 'HUDManager:set_suspicion'))
+    vm=scene(before=before+'\n'+extra, size=size, scale=scale, enabled=owned, client=client)
+    vm.execute("""
+        settings=kyohud.settings
+        settings.enable_suspicion=true
+        local P=getmetatable(panel_double).__index
+        local rect=P.rect
+        function P:rect(cfg)
+            local q=rect(self,cfg);if cfg.alpha~=nil then q:set_alpha(cfg.alpha) end;return q
+        end
+        function P:center() return self:center_x(),self:center_y() end
+        function P:set_center(x,y) self:set_center_x(x);self:set_center_y(y) end
+        function P:top() return self:y() end
+        function P:set_texture_rect(...) self._crop={...} end
+        function managers.localization:to_upper_text(id) return string.upper(self:text(id)) end
+        sounds={}
+        hud._sound_source={post_event=function(_,event) sounds[#sounds+1]=event end}
+        hud:_create_suspicion()
+    """)
+    return vm
+
+
 class SubtitleFade(unittest.TestCase):
+    def test_crowded_hold_preserves_the_page_cards_and_every_buff(self):
+        from test_hud_r12_detection import bind_hold, interaction_sources
+        for size,scale,style,icon,count,labels in (
+                ((1920,1080),1,2,32,6,True), ((1280,720),.95,1,32,6,False),
+                ((2560,1080),1.05,2,40,6,True), ((1920,1080),1,1,40,10,True),
+                ((1920,1080),1,2,40,13,True), ((1600,900),1.05,1,32,24,True),
+                ((1920,1080),1,2,40,50,True)):
+            with self.subTest(size=size,style=style,icon=icon,count=count):
+                vm=bind_hold(dial_scene(size,scale,client=style==1,extra=interaction_sources()))
+                vm.globals().style,vm.globals().icon=style,icon
+                vm.globals().count,vm.globals().labels=count,labels
+                vm.execute("""
+                    local kh,g=kyohud,notice_gui
+                    settings.show_total_score=true;settings.show_best_streak=false
+                    settings.combat_style=style;settings.icon_size=icon
+                    settings.score_position_x=65;settings.score_position_y=100
+                    settings.buff_position_x=50;settings.buff_position_y=85;settings.enable_buffs=true
+                    -- Arrivals on the same tick use their id as tie breaker (a10 precedes a2).
+                    for i=1,count do kh:add_buff('a'..(10+i),{texture='a'..i},nil,nil,true,false,'v'..i) end
+                    if labels then kh._buffs.a11.label_text,kh._buffs.a11.label_placement='HP+',kh.BUFF_LABEL_TIMER end
+                    kh:add_kill('Patrouille',25,false);u.frame(.06,0)
+                    local score,row=kh._heist_score_view,kh._killfeed_row
+                    local function bounds(n)
+                        local x,y=g.origin(n);return x,y,x+n:w(),y+n:h()
+                    end
+                    local function label(text)
+                        local leaf
+                        g.walk_combat(function(n)
+                            if n._kind=='text' and n:text()==text and g.visible(n) and
+                                (not leaf or n:layer()>leaf:layer()) then leaf=n end
+                        end)
+                        return assert(leaf,text)
+                    end
+                    local first,score_text=label('v1'),label('SCORE TOTAL')
+                    -- Keep exactly the pre-hold inventory, including the existing
+                    -- row's +N cell when space was already exhausted.
+                    local total=count==50 and 44 or count
+                    local more=total<count and label('+'..(count-total))
+                    for i=1,total do label('v'..i) end
+                    local x0,y0=g.origin(first);local sx,sy=g.origin(score_text)
+                    local function check_score()
+                        local x,y=g.origin(score_text)
+                        assert(score==kh._heist_score_view and g.visible(score_text) and x==sx and y==sy)
+                        assert(row==kh._killfeed_row and g.visible(row.panel) and kh._heist_score_total==30)
+                    end
+                    local function page() u.drama:play_subtitle('long',5);u.frame(.003,.16) end
+                    if labels then page() end
+                    hud:set_suspicion(.8);local prompt=hold();hud:set_interaction_bar_width(1,3)
+                    if not labels then page() end
+                    local b=bar();local q=r._root_panel:child('kyohud_suspicion')
+                    local function crowded(ending)
+                        check(sm.__player.__previous_subtitle:string());check_score()
+                        local rect=assert(kh._subtitle_bounds)
+                        assert(g.visible(q) and q:bottom()+4<=prompt:y())
+                        assert(g.visible(b)~=ending and not hud._hud_interaction._interact_circle)
+                        local _,cy,_,cb=bounds(label('Patrouille'))
+                        assert(cb<=rect.t or cy>=rect.b,'killfeed over caption')
+                        local previous,last_y,last_bottom=0,0,0
+                        for i=1,total+(more and 1 or 0) do
+                            local n=i>total and more or label('v'..i)
+                            assert(g.visible(n))
+                            local x,y,right,bot=bounds(n)
+                            if y>=last_bottom then previous,last_bottom=0,0 end
+                            assert(y+.001>=last_y and x+.001>=previous and right<=r._root_panel:w(),'buff order/edge')
+                            previous,last_y=right,y
+                            if labels and i==1 then bot=select(4,bounds(label('HP+'))) end
+                            last_bottom=math.max(last_bottom,bot)
+                            assert(bot<=rect.t or y>=rect.b,'buff over caption')
+                            assert(right<=b:x() or x>=b:right() or bot<=prompt:y() or y>=b:bottom(),'buff over hold')
+                            assert(right<=q:x() or x>=q:right() or bot<=q:y() or y>=q:bottom(),'buff over suspicion')
+                            assert(bot<=cy or y>=cb,'buff over cards')
+                        end
+                    end
+                    u.frame(.001,.001);crowded(false)
+                    local allocations=_alloc_count()
+                    for i=1,12 do u.frame(1/60,0);crowded(false) end
+                    assert(_alloc_count()==allocations and label('v1')==first,'rebuilt stable display')
+                    u.toggle(false);u.frame(.001,0);check_score()
+                    assert(not kh._subtitle_bounds and first:world_x()==x0)
+                    u.toggle(true);u.frame(.001,0);crowded(false)
+                    hud:hide_interaction_bar(labels);hud:remove_interact();u.frame(.01,0)
+                    if labels then
+                        assert(g.visible(kh.hud.interaction.line));crowded(true)
+                        u.frame(.61,0);u.frame(.001,0);assert(not kh.hud.interaction.line:visible())
+                    end
+                    assert(first:world_x()==x0 and g.visible(first),'stale side offset')
+                    u.toggle(false);u.frame(.06,0);check_score()
+                    local x,y=g.origin(label('v1'));assert(x==x0 and y==y0 and label('v1')==first)
+                    assert(table.concat(sounds,',')=='hud_suspicion_start')
+                """)
+
+    def test_wide_native_prompts_leave_the_caption_and_buff_flanks_clear(self):
+        from test_hud_r12_detection import bind_hold, interaction_sources
+        for timer,late in ((False,False),(True,False),(False,True),(True,True)):
+            with self.subTest(timer=timer,late=late):
+                vm=bind_hold(dial_scene((1920,1080),1,extra=interaction_sources()))
+                vm.globals().timer,vm.globals().late=timer,late
+                vm.execute("""
+                    local kh,g=kyohud,notice_gui
+                    settings.enable_buffs,settings.buff_position_x,settings.buff_position_y=true,50,85
+                    settings.show_total_score,settings.score_position_y=true,100
+                    settings.combat_style,settings.icon_size=2,40
+                    for i=1,6 do kh:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
+                    kh._buffs.a1.label_text,kh._buffs.a1.label_placement='HP+',kh.BUFF_LABEL_TIMER
+                    u.frame(.06,0);u.drama:play_subtitle('long',5);u.frame(.003,.16)
+                    hud:set_suspicion(.8)
+                    local prompt=timer and mask() or hold()
+                    kh:_start_special_banner(s.time,{label='Alert',multikill_style=true},false)
+                    kh:_start_medal_card(s.time,{label='Award',icon={texture='mark',rect={0,0,20,20}}},false)
+                    -- Native tap/cancel wording can change between combat draws.
+                    if late then u.frame(.06,0) end
+                    local draws=g.draws
+                    if timer then
+                        hud:show_progress_timer({text='Maintenez [J] pour mettre votre masque'})
+                        hud:set_progress_timer_bar_width(.5,1.5)
+                    else
+                        hud:show_interact({text='Maintenez [J] pour attacher le civil'})
+                        hud:set_interaction_bar_width(1,3)
+                    end
+                    local _,_,w,h=prompt:text_rect()
+                    local x,y=prompt:center_x()-w/2,prompt:center_y()-h/2
+                    assert(w>bar():w() and g.visible(prompt) and g.visible(bar()))
+                    for _,dt in ipairs({.001,.06}) do
+                        u.frame(dt,0)
+                        if late and dt==.001 then assert(g.draws==draws,'unexpected extra draw') end
+                        local p,rect=kh._placement,assert(kh._subtitle_bounds)
+                        local buffs,cards=0,0
+                        for i=1,p.count do
+                            local a=p[i]
+                            if a.kind=='buffs' or a.kind=='cards' or a.kind=='banner' or a.kind=='medal' then
+                                assert(a.bottom<=rect.t or a.top>=rect.b,'over caption: '..a.kind)
+                                assert(a.right<=x or a.left>=x+w or a.bottom<=y or a.top>=y+h,'over prompt: '..a.kind)
+                                if a.kind=='buffs' then buffs=buffs+1 elseif a.kind=='cards' then cards=cards+1 end
+                            end
+                        end
+                        assert(buffs>0 and cards==1 and g.visible(kh._killfeed_row.panel))
+                        local root=g.combat()
+                        for i=1,6 do assert(g.count_in(root,'v'..i)>0) end
+                        assert(g.count_in(root,'ALERT')>0 and g.count_in(root,'AWARD')>0)
+                        assert(g.visible(r._root_panel:child('kyohud_suspicion')) and g.visible(bar()))
+                    end
+                """)
+
+    def test_banner_medal_and_five_kills_keep_the_live_meter_during_a_hold(self):
+        from test_hud_r12_detection import bind_hold, interaction_sources
+        for late in (False,True):
+            vm=bind_hold(dial_scene((2560,1080),1.05,extra=interaction_sources()))
+            vm.globals().late=late
+            vm.execute("""
+                local kh,g=kyohud,notice_gui
+                settings.combat_style,settings.icon_size=2,40
+                settings.score_position_x,settings.score_position_y=65,100
+                settings.show_total_score,settings.show_best_streak=true,false
+                settings.enable_buffs,settings.buff_position_x,settings.buff_position_y=true,50,85
+                for i=1,6 do kh:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
+                kh._buffs.a1.label_text,kh._buffs.a1.label_placement='HP+',kh.BUFF_LABEL_TIMER
+                for i=1,5 do kh:add_kill('Patrouille',25,false) end
+                u.frame(.06,0);u.drama:play_subtitle('long',5);u.frame(.003,.16)
+                if not late then hud:set_suspicion(.8) end
+                local prompt=hold();hud:set_interaction_bar_width(1,3)
+                kh:_start_special_banner(s.time,{label='Alert',multikill_style=true},false)
+                kh:_start_medal_card(s.time,{label='Award',icon={texture='mark',rect={0,0,20,20}}},false)
+                if late then u.frame(.06,.06);hud:set_suspicion(.8) end
+                local meter=assert(r._root_panel:child('kyohud_suspicion'))
+                assert(g.visible(meter) and meter:bottom()<prompt:y())
+                for i=1,6 do
+                    u.frame(.06,.06)
+                    assert(g.visible(meter) and meter:bottom()<prompt:y(),'lost detection on announcement')
+                    local seen={}
+                    g.walk_combat(function(n)
+                        if n._kind=='text' and g.visible(n) then seen[n:text()]=(seen[n:text()] or 0)+1 end
+                    end)
+                    assert(seen.ALERT and seen.AWARD and seen.Patrouille==5 and seen['HP+'])
+                    local p=kh._placement
+                    for j=1,p.count do
+                        local a=p[j]
+                        if a.kind=='medal' or a.kind=='banner' or a.kind=='cards' then
+                            assert(a.right<=meter:x() or a.left>=meter:right() or a.bottom<=meter:y() or a.top>=meter:bottom())
+                            for k=1,p.count do
+                                local b=p[k]
+                                if b.kind=='buffs' or b.kind=='hold' or b.kind=='caption' then
+                                    assert(a.right<=b.left or a.left>=b.right or a.bottom<=b.top or a.top>=b.bottom)
+                                end
+                            end
+                        end
+                    end
+                end
+                assert(table.concat(sounds,',')=='hud_suspicion_start')
+            """)
+
     def test_idle_meter_clears_the_current_page_without_a_combat_draw(self):
-        # The subtitle host already drives the game clock and HUD dispatcher.
-        # Supply the stock dial and its manager writers before mod registration.
-        import test_hud_suspicion_native as dial
-        chunks = dict(dial.game_chunks())
-        before = '\n'.join('assert(loadstring([==[' + chunks[key] + ']==],"@lib/' +
-                           (dial.HUD if key == dial.HUD else 'managers/hudmanagerpd2') + '.lua"))()'
-                           for key in (dial.HUD, 'HUDManager:_create_suspicion', 'HUDManager:set_suspicion'))
         for size, scale, radius in (((1920,1080),1,250), ((2560,1080),1.05,291), ((1280,720),.95,291)):
             for owned in (True, False):
                 with self.subTest(size=size, owned=owned):
-                    vm=scene(before=before, size=size, scale=scale, enabled=owned, client=not owned)
+                    vm=dial_scene(size,scale,owned=owned,client=not owned)
                     vm.globals().radius=radius
                     vm.execute("""
-                        local P=getmetatable(panel_double).__index
-                        local rect=P.rect
-                        function P:rect(cfg)
-                            local q=rect(self,cfg);if cfg.alpha~=nil then q:set_alpha(cfg.alpha) end;return q
-                        end
-                        function P:center() return self:center_x(),self:center_y() end
-                        function P:set_center(x,y) self:set_center_x(x);self:set_center_y(y) end
-                        function P:top() return self:y() end
-                        function P:set_texture_rect(...) self._crop={...} end
-                        function managers.localization:to_upper_text(id) return string.upper(self:text(id)) end
-                        local sounds={}
-                        hud._sound_source={post_event=function(_,event) sounds[#sounds+1]=event end}
-                        hud:_create_suspicion()
                         local kh=kyohud;local settings=kh.settings
                         settings.enable_killfeed=false;settings.enable_buffs=false;settings.circle_radius=radius
                         u.frame(6);hud:set_suspicion(.6)

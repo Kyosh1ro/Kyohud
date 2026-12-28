@@ -274,6 +274,8 @@ function P:_desired_layout(purpose)
     -- Downs content sits 12e from the right edge of the owned canvas.
     local downs_right = w - 12*e
     local center_x = joined and downs_right - 16*e or 46*e
+    local icon_y = joined and 130.5*e or h-41*e
+    local icon_size = 24*e
     local text_y = center_y-text_h/2
     local text_x = center_x-16*e
     local dl = {
@@ -284,7 +286,7 @@ function P:_desired_layout(purpose)
         downs_box = { x = text_x, y = joined and 114*e or h-box_h,
                       w = 32*e, h = joined and 60*e or box_h },
         downs_label = { x = text_x, y = text_y, w = 32*e, h = text_h },
-        downs_icon = { x = center_x-8*e, y = joined and 122.5*e or h-49*e, w = 16*e, h = 16*e },
+        downs_icon = { x = center_x-icon_size/2, y = icon_y-icon_size/2, w = icon_size, h = icon_size },
         downs_text = { x = text_x, y = text_y, w = 32*e, h = text_h },
         condition_text = {x=cx, y=cy, w=cw, h=ch},
         font = PLAYER_FONT,

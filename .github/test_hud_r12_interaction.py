@@ -1,6 +1,154 @@
 """A completed hold is not a successful repair or a successful pager."""
 import unittest
-from test_hud_exclusive_interaction_bar import boot
+from test_hud_exclusive_interaction_bar import MASK_READY, boot, contents
+
+
+def icon_scene():
+    vm=boot()
+    for path in ('lua/hud/equipment.lua','lua/hud/components/crew_card.lua'):
+        vm.execute(contents(path),name='@'+path)
+    vm.execute("""
+        reads,queries=0,0
+        function Idstring(s) return s end
+        DB={has=function(_,kind,path) queries=queries+1;return kind=='texture' and path=='atlas' end}
+        local icons={}
+        for i,k in ipairs({'equipment_drill','pd2_generic_interact','pd2_mask_1','pd2_car','equipment_sentry'}) do
+            icons[k]={texture='atlas',texture_rect={32*i,0,32,32}}
+        end
+        function icons:get_icon_data(id)
+            reads=reads+1;return self[id].texture,self[id].texture_rect
+        end
+        tweak_data.hud_icons=icons
+        tweak_data.interaction={drill_jammed={icon='equipment_drill'}}
+        tweak_data.equipments={sentry_gun={icon='equipment_sentry'}}
+        function symbol(id)
+            local p=assert(bar():child('icon'),'missing '..id)
+            assert(showing() and p:visible() and p:alpha()==1 and p:texture_name()=='atlas')
+            assert(p._texture_rect[1]==icons[id].texture_rect[1],id..' wrong crop')
+            return p
+        end
+    """)
+    return vm
+
+
+class HoldIcon(unittest.TestCase):
+    def test_hidden_icon_repairs_once_on_show_and_recovers_after_a_refused_resize(self):
+        icon_scene().execute("""
+            manager:show_interaction_bar(0,8)
+            local b,p=bar(),symbol('equipment_drill')
+            manager:hide_interaction_bar(false)
+            local alloc,shape,writes,refuse=_alloc_count(),p.set_shape,0,false
+            function p:set_shape(...)
+                assert(not b:visible(),'icon repair during a live hold')
+                writes=writes+1
+                if not refuse then return shape(self,...) end
+            end
+            local function reopen()
+                manager:show_interaction_bar(0,8)
+                assert(showing() and bar()==b and b:child('icon')==p and starts==0)
+                manager:set_interaction_bar_width(4,8)
+                assert(b:child('fill'):w()==b:child('track'):w()/2)
+            end
+            shape(p,0,0,1,1);reopen()
+            assert(p:visible() and p:x()==2 and p:y()==2 and p:w()==18 and p:h()==18,'lost icon after drift')
+            assert(writes==1 and symbol('equipment_drill')==p)
+            manager:hide_interaction_bar(false);reopen();assert(writes==1)
+            manager:hide_interaction_bar(false);shape(p,7,2,18,18);refuse=true;reopen()
+            assert(writes==2 and not p:visible(),'do not display an unrepaired icon')
+            manager:hide_interaction_bar(false);refuse=false;reopen()
+            assert(writes==3 and symbol('equipment_drill')==p and p:x()==2)
+            assert(_alloc_count()==alloc and reads==1 and queries==1)
+        """)
+
+    def test_hidden_track_drift_is_repaired_on_reopen_or_yields_to_stock(self):
+        icon_scene().execute("""
+            manager:show_interaction_bar(0,8)
+            local b,p=bar(),symbol('equipment_drill')
+            local track=b:child('track');local w=track:w()
+            manager:hide_interaction_bar(false);track:set_shape(0,0,1,1)
+            manager:show_interaction_bar(0,8)
+            assert(showing() and bar()==b and symbol('equipment_drill')==p and starts==0)
+            assert(track:x()==22 and track:w()==w and track:h()==4)
+            manager:hide_interaction_bar(false);track:set_shape(0,0,1,1)
+            function track:set_shape() end
+            manager:show_interaction_bar(0,8)
+            assert(not showing() and starts==1 and native._interact_circle and prompt:visible())
+        """)
+
+    def test_idle_widths_and_identical_reopens_do_not_rebuild_or_refit(self):
+        icon_scene().execute("""
+            manager:show_interaction_bar(0,8)
+            local b,p=bar(),symbol('equipment_drill')
+            local allocations,images,layouts=_alloc_count(),0,0
+            local image=p.set_image
+            function p:set_image(...) images=images+1;return image(self,...) end
+            for _,part in ipairs({b,b:child('bg'),b:child('track'),b:child('seconds')}) do
+                local shape=part.set_shape
+                function part:set_shape(...) layouts=layouts+1;return shape(self,...) end
+            end
+            for i=1,1000 do manager:set_interaction_bar_width(i*.004,8) end
+            assert(b:child('fill'):w()==b:child('track'):w()/2 and b:child('seconds'):text()=='4,0 s')
+            manager:hide_interaction_bar(false)
+            for i=1,128 do
+                manager:show_interaction_bar(0,8);assert(symbol('equipment_drill')==p)
+                manager:hide_interaction_bar(false)
+            end
+            assert(reads==1 and queries==1 and images==0 and _alloc_count()==allocations)
+            assert(layouts==0,layouts..' redundant static shape writes')
+            params.timer=300;manager:show_interaction_bar(0,300)
+            assert(symbol('equipment_drill')==p and b:child('seconds'):w()==76)
+            params.timer=8;manager:set_interaction_bar_width(4,8)
+            assert(showing() and b:child('seconds'):w()==64 and b:child('fill'):w()==b:child('track'):w()/2)
+        """)
+
+    def test_unknown_actions_and_unavailable_textures_never_replay_the_last_icon(self):
+        icon_scene().execute("""
+            local function change(id)
+                manager:hide_interaction_bar(false);params.tweak_data=id;ext.tweak_data=id
+                manager:show_interact({text='PAGER [G]'})
+                manager:show_interaction_bar(0,8);manager:set_interaction_bar_width(2,8)
+                assert(showing() and starts==0 and prompt:visible() and prompt:text()=='PAGER [G]')
+                assert(bar():child('fill'):w()==bar():child('track'):w()/4)
+            end
+            manager:show_interaction_bar(0,8);local p=symbol('equipment_drill')
+            for i=1,64 do change('mod_drill_'..i);assert(symbol('pd2_generic_interact')==p) end
+            assert(reads==2 and queries==2)
+            tweak_data.hud_icons.invalid={texture='unavailable',texture_rect={8,0,32,32}}
+            tweak_data.interaction.invalid={icon='invalid'};change('invalid')
+            assert(symbol('pd2_generic_interact')==p)
+            local db=DB;DB=nil;change('drill_jammed');assert(not p:visible())
+            DB=db;change('drill_jammed');assert(symbol('equipment_drill')==p)
+            local image=p.set_image
+            function p:texture_rect() return unpack(self._texture_rect) end
+            function p:set_image() end
+            change('unbound');assert(not p:visible())
+            p.set_image=image;change('unbound');assert(symbol('pd2_generic_interact')==p)
+            function p:set_image() error('bitmap refused') end
+            change('drill_jammed');assert(not p:visible())
+            p.set_image=image;change('drill_jammed');assert(symbol('equipment_drill')==p)
+        """)
+
+    def test_mask_exit_and_deployment_take_their_own_crop_before_the_prompt(self):
+        icon_scene().execute(MASK_READY+"""
+            local function timer(id)
+                mask_prompt:set_visible(false);manager:show_progress_timer_bar(0,1.5)
+                local p=symbol(id)
+                mask_prompt:set_text('TIMER');mask_prompt:set_visible(true)
+                manager:set_progress_timer_bar_width(.75,1.5)
+                assert(symbol(id)==p and not progress._interact_circle and starts==0)
+                manager:hide_progress_timer_bar(false);assert(not showing())
+                return p
+            end
+            local p=timer('pd2_mask_1')
+            state._start_standard_expire_t=nil;mode='driving';PlayerDriving={EXIT_VEHICLE_TIMER=1.5}
+            state._exit_vehicle_expire_t=43;assert(timer('pd2_car')==p)
+            state._exit_vehicle_expire_t=nil;mode='carry';state._use_item_expire_t=53
+            function managers.player:selected_equipment_deploy_timer() return 1.5 end
+            function managers.player:selected_equipment_id() return 'sentry_gun' end
+            assert(timer('equipment_sentry')==p)
+            function managers.player:selected_equipment_id() return 'unknown' end
+            assert(timer('pd2_generic_interact')==p)
+        """)
 
 
 class EndOfHold(unittest.TestCase):

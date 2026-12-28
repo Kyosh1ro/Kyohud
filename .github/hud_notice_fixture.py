@@ -27,6 +27,23 @@ def game_chunks(methods, full):
     return chunks
 
 
+def notice_colors(lua):
+    # Diesel returns the inherited alpha in color(), but alpha() stays local.
+    # Only model the two fading surfaces here, never mutate shared tint tables.
+    lua.execute("""
+        local P=getmetatable(panel_double).__index
+        local color=P.color
+        function P:color()
+            local c=color(self)
+            local parent=self:parent()
+            if c and parent and (parent:name()=='kyohud_announce' or parent:name()=='kyohud_notice_edges') then
+                return Color(c.a*parent:alpha(),c.r,c.g,c.b)
+            end
+            return c
+        end
+    """, name='@notice/opacity')
+
+
 def scene(hosts, chunks, *, mod, contexts, fault=None, before_mod=None):
     lua = LuaRuntime(unpack_returned_tuples=True)
     lua.globals().ModPath = downed.ROOT.as_posix() + '/'
@@ -34,6 +51,8 @@ def scene(hosts, chunks, *, mod, contexts, fault=None, before_mod=None):
     for path in (downed.FIXTURE / 'host.lua', *(HERE / name for name in hosts)):
         lua.execute(downed.read(path), chunks is not None, name='@' + path.name)
     lua.execute('s=scene; hud=s.hud')
+    if 'hud_notice_gui.lua' in hosts:
+        notice_colors(lua)
     if chunks is None:
         lua.execute(downed.read(downed.FIXTURE / 'portable.lua'), name='@portable/gui')
     else:
@@ -161,7 +180,7 @@ def notice_spaces(lua):
                 local u,v=notice_gui.origin(p);near(u*fm.scale+fm.x,a);near(v*fm.scale+fm.y,t)
                 near(p:w()*fm.scale,z-a);near(p:h()*fm.scale,b-t)
                 local c=p:color();near(c.r,ink.r);near(c.g,ink.g);near(c.b,ink.b)
-                near(c.a*edges:alpha(),ink.a*msg:alpha())
+                near(p:alpha(),ink.a);near(c.a,ink.a*msg:alpha())
             end
             edge('left',0,l,bg._points[2]);edge('right',r,width,bg._points[6])
             return msg,edges

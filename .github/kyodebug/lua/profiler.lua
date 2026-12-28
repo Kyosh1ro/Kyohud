@@ -16,7 +16,7 @@ local blocked, next_check
 -- profiler. A malformed selection never silently starts the automatic windows.
 local options = { arrival="enable_crew", vitals="enable_player", ability="enable_equipment",
     bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives",
-    announcement="enable_hud_foundation", peer="enable_crew" }
+    announcement="enable_hud_foundation", peer="enable_crew", interaction="enable_interaction_bar" }
 local function selection()
     if type(ModPath) ~= "string" or not io or type(io.open) ~= "function" then return end
     local f = io.open(ModPath .. "r12_capture.txt", "rb")
@@ -343,6 +343,18 @@ local function watch_focus(c, hud)
     phase("native_visibility", "release", "native_release")
     phase("runtime", "_apply_native_priority", "priority")
     phase("runtime", "_coordinate_h5_native_duplicates", "coordination")
+    if focus == "interaction" then
+        -- Observe the owned rendering only. The identity of each manager
+        -- relay and HUDInteraction writer is checked on every takeover.
+        phase("interaction", "_paint", "hold_paint")
+        phase("interaction", "_bind_icon", "hold_icon")
+        phase("interaction", "_retire", "hold_retire")
+        phase("interaction", "animate_end", "hold_fade")
+        phase("suspicion", "paint", "suspicion_paint")
+        watch(c, c.kh, "suspicion_top", "ky_killfeed_render", "suspicion_place")
+        watch(c, c.kh, "render_killfeed", "ky_killfeed_render", "killfeed")
+        watch(c, c.kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
+    end
     if focus == "arrival" or focus == "bag" or focus == "vitals" or focus == "ability" or focus == "peer" then
         phase("runtime", "_sync_local_backdrop", "backdrop")
         phase("runtime", "_verify_local_backdrop", "backdrop_check")
@@ -673,6 +685,9 @@ end
 -- publication, not the native writer, transport, or events before a live HUD.
 -- Never look up a panel or mutate a source to qualify the diagnostic.
 local function qualifies(kh, hud, key, a, b, d, e)
+    if focus == "interaction" then
+        return finite(a) and finite(b) and b > 0 and owned(method(kh.hud.interaction, "_paint"), "hud/interaction")
+    end
     if focus == "vip" then return a == "vip" and b == true end
     if focus == "pnr" then return a == nil or a == "noreturn" end
     -- Both objectives and reminders call present_mid_text before the
@@ -858,7 +873,7 @@ if focus then
         ability = {"activate_teammate_ability_radial", "set_teammate_ability_radial", "set_copr_indicator"},
         bag = {"temp_show_carry_bag", "set_teammate_carry_info", "add_teammate_special_equipment"},
         vip = {"set_buff_enabled"}, pnr = {"show_point_of_no_return_timer"}, reminder = {"remind_objective"},
-        announcement = {"present_mid_text"}
+        announcement = {"present_mid_text"}, interaction = {"show_interaction_bar", "show_progress_timer_bar"}
     }
     for _, key in ipairs(events[focus]) do arm(key) end
 else

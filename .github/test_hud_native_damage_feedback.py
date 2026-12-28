@@ -71,7 +71,8 @@ class NativeDamageFeedbackTests(unittest.TestCase):
             if _geometry then
                 local ax, ay = _GAUGE:x() + _ABG:x(), _GAUGE:y() + _ABG:y()
                 local aw, ah = _ABG:w(), _ABG:h()
-                local th = 5 * P._layout_cache.e / 3
+                assert(math.abs(ah-7.5*P._layout_cache.e)<.01)
+                local th = 2 * P._layout_cache.e
                 _geometry = _g_shape(_FBROOT, ax, ay, aw, ah)
                     and _g_shape(edges[1], 0, 0, aw, th)
                     and _g_shape(edges[2], 0, ah - th, aw, th)
@@ -85,7 +86,7 @@ class NativeDamageFeedbackTests(unittest.TestCase):
                 end
                 local ax, ay = _GAUGE:x() + _ABG:x(), _GAUGE:y() + _ABG:y()
                 local aw, ah = _ABG:w(), _ABG:h()
-                local th = 5 * P._layout_cache.e / 3
+                local th = 2 * P._layout_cache.e
                 return _g_shape(f.root, ax, ay, aw, ah)
                     and _g_shape(f.edges[1], 0, 0, aw, th)
                     and _g_shape(f.edges[2], 0, ah - th, aw, th)
