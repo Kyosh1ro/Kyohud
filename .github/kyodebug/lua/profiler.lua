@@ -17,7 +17,7 @@ local blocked, next_check
 local options = { arrival="enable_crew", vitals="enable_player", ability="enable_equipment",
     bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives",
     announcement="enable_hud_foundation", peer="enable_crew", interaction="enable_interaction_bar",
-    flicker="enable_hud_foundation", chat="enable_wide_chat" }
+    flicker="enable_hud_foundation", chat="enable_wide_chat", impact="enable_killfeed" }
 local function selection()
     if type(ModPath) ~= "string" or not io or type(io.open) ~= "function" then return end
     local f = io.open(ModPath .. "r12_capture.txt", "rb")
@@ -77,11 +77,15 @@ local function bucket(c, name)
     return row
 end
 
--- Attribute a whole draw to its newest visible card, not to the current
--- mission mode. Mixed rows still count once. No game manager queries here.
-local function feed_kind(kh)
+local function latest(kh)
     local kills = kh._kills
-    local last = type(kills) == "table" and kills[#kills]
+    return type(kills) == "table" and kills[#kills]
+end
+
+-- Attribute a whole draw to its newest entry, not to the current mission
+-- mode. Mixed rows still count once. No game manager queries here.
+local function feed_kind(kh)
+    local last = latest(kh)
     if type(last) ~= "table" or not kh.settings or not kh.settings.enable_killfeed then return "idle" end
     if last.action == "pager_answered" then return "pager" end
     return last.stealth and "stealth" or "other"
@@ -189,12 +193,20 @@ local function attach(c, object, key, original, name, split)
     -- Native visibility inherits its methods: restore the original *slot*, including nil.
     p.object, p.key, p.original = object, key, rawget(object, key)
     local short = split and bucket(c, name .. "_short")
-    local feed
-    if name == "killfeed" and not c.rt then
+    local feed, impact
+    local counted = focus == "impact" and name == "kill_event"
+    if name == "killfeed" and (not c.rt or focus == "impact") then
         feed = {}
         for _, kind in ipairs({"idle", "other", "stealth", "pager", "build", "reuse"}) do
             feed[kind] = bucket(c, "feed_" .. kind)
         end
+        if focus == "impact" then
+            feed.single, feed.group = bucket(c, "feed_single"), bucket(c, "feed_group")
+            feed.coexist = bucket(c, "feed_coexist")
+        end
+    elseif name == "impact_draw" then
+        impact = {build=bucket(c, "impact_build"), reuse=bucket(c, "impact_reuse"),
+            unretained=bucket(c, "impact_unretained")}
     end
     -- Only the vitals window wraps get_actor. Route by the requested channel,
     -- not by its return value: an absent source still needs a fresh lookup.
@@ -227,7 +239,24 @@ local function attach(c, object, key, original, name, split)
             if feed then
                 record(feed[feed_kind(object)], ms)
                 local row = object._killfeed_row
-                if row then record(previous == row and feed.reuse or feed.build, ms) end
+                if row and not row.retiring then record(previous == row and feed.reuse or feed.build, ms) end
+                if feed.group then
+                    if c.pending > 0 then record(c.pending > 1 and feed.group or feed.single, ms) end
+                    c.pending = 0
+                    local view = object._dynamic_feed or row
+                    local banner, medal = object._feed_banner_view, object._feed_medal_view
+                    if view and not view.retiring and banner and not banner.retiring and medal and not medal.retiring then
+                        record(feed.coexist, ms)
+                    end
+                end
+            elseif counted then
+                -- Count accepted publications, not retained cards (the queue can be full).
+                local entry = latest(object)
+                if entry and entry ~= previous then c.pending = math.min(2, c.pending + 1) end
+            elseif impact then
+                local view = object._dynamic_feed
+                if not view or view.retiring then record(impact.unretained, ms)
+                else record(previous == view and impact.reuse or impact.build, ms) end
             end
         end
         return ...
@@ -235,6 +264,7 @@ local function attach(c, object, key, original, name, split)
     function p.wrapper(...)
         if current ~= c then return original(...) end
         local previous = feed and object._killfeed_row
+        if impact then previous = object._dynamic_feed elseif counted then previous = latest(object) end
         local row = channels and channels[select(3, ...)] or p
         -- Count requested paints on short frames, not successful certificates.
         -- Keep the actual verifier and the whole return tuple untouched.
@@ -344,6 +374,28 @@ local function watch_focus(c, hud)
     phase("native_visibility", "release", "native_release")
     phase("runtime", "_apply_native_priority", "priority")
     phase("runtime", "_coordinate_h5_native_duplicates", "coordination")
+    if focus == "impact" then
+        local kh, render = c.kh, "ky_killfeed_render"
+        c.pending = 0
+        c.draw = watch(c, kh, "draw", "core", "draw")
+        watch(c, kh, "RefreshHUD", "core", "feed_refresh")
+        watch(c, kh, "_record_feed_entry", "core", "feed_entry")
+        watch(c, kh, "add_kill", "core", "kill_event")
+        watch(c, kh, "render_killfeed", render, "killfeed")
+        watch(c, kh, "render_dynamic_feed", render, "impact_draw")
+        watch(c, kh, "animate_dynamic_feed", render, "impact_motion")
+        watch(c, kh, "clear_dynamic_feed", render, "impact_retire")
+        watch(c, kh, "animate_killfeed", render, "feed_motion")
+        watch(c, kh, "clear_killfeed_row", render, "feed_retire")
+        watch(c, kh, "render_feed_banner", render, "feed_banner")
+        watch(c, kh, "render_feed_medal", render, "feed_medal")
+        watch(c, kh, "animate_notices", render, "notice_motion")
+        watch(c, kh, "animate_placement", render, "placement_motion")
+        watch(c, kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
+        phase("subtitles", "step", "subtitle_step")
+        phase("suspicion", "paint", "suspicion_paint")
+        phase("interaction", "_paint", "hold_paint")
+    end
     if focus == "chat" then
         -- Observe only KyoHUD methods. Never wrap HUDChat itself, its
         -- receiver slot, the input callbacks or the message dispatcher.
@@ -855,6 +907,19 @@ local function observe_blocks(kh, t)
     f.player,f.crew,f.held,f.generation=player,crew,held,rt._generation
 end
 
+-- Wake at the first HUD update with a live elimination. The opening kill
+-- predates the bracket. No scans, timing reads or scoring hooks while waiting.
+local impact_until, impact_samples = nil, 0
+local function impact_ready(t)
+    impact_until = impact_until or t + 600
+    if t >= impact_until or impact_samples >= 90000 then focus_done = true; return end
+    impact_samples = impact_samples + 1
+    local kh = rawget(_G, "kyohud")
+    local entry = type(kh) == "table" and latest(kh)
+    return type(entry) == "table" and not entry.action and finite(entry.start_t)
+        and entry.start_t <= t and finite(entry.t_end) and entry.t_end > t
+end
+
 local function update(hud, t)
     if focus_done then return end
     if not managers or managers.hud ~= hud then
@@ -880,7 +945,10 @@ local function update(hud, t)
     last = t
     if current and t >= current.until_t then finish("elapsed") end
     if current and current.frames >= (focus and 1200 or MAX_FRAMES) then finish("frame_limit") end
-    if focus_done or (focus and focus ~= "flicker" and not current) then return end
+    if focus_done then return end
+    if focus and focus ~= "flicker" and not current then
+        if focus ~= "impact" or not impact_ready(t) then return end
+    end
     if not focus and not current then
         if serial >= MAX_CAPTURES then return end
         -- Waiting for a live player or a later combat event: no profiling clocks.
@@ -915,6 +983,7 @@ local function update(hud, t)
             if not ok then finish("unreadable"); blocked=true; return end
         end
         if not active(kh) then finish("disabled"); return end
+        if focus == "impact" and not current then start(kh, t, focus) end
     else
         warm = warm or t
         if not used.start and (not kh.hud or t - warm >= WARMUP) then start(kh, t, "start") end
@@ -957,7 +1026,7 @@ end
 Hooks:PreHook(HUDManager, "update", "KyoDebug_Update", update)
 if focus then
     local events = {
-        chat = {"set_chat_focus"}, flicker = {}, arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
+        impact = {}, chat = {"set_chat_focus"}, flicker = {}, arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
         peer = {"activate_teammate_ability_radial"},
         ability = {"activate_teammate_ability_radial", "set_teammate_ability_radial", "set_copr_indicator"},
         bag = {"temp_show_carry_bag", "set_teammate_carry_info", "add_teammate_special_equipment"},
