@@ -136,9 +136,18 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         return hud:ClassicOffset("score", w, h, x, y, width, height)
     end
 
+    -- Only a bottom anchor inside the opening can use it. Keep X fixed,
+    -- including when the crew is temporarily yielding to a combat surface.
+    local function score_budget(band, w, settings)
+        if not band or not band.valid or not band.player_left then return end
+        local anchor = w * clamp(tonumber(settings.score_position_x) or 100, 0, 100) / 100
+        local radius = math.min(anchor - band.x - band.w, band.player_left - anchor)
+        if radius > 2 then return math.floor(2 * (radius - 2)) end
+    end
+
     -- Renders the full heist score widget: total score, best streak (if enabled),
     -- and all supporting text elements. Called from KH:draw when the score is recorded.
-    local function paint_widget(hud, panel, panel_w, panel_h, size, alpha, settings)
+    local function paint_widget(hud, panel, panel_w, panel_h, size, alpha, settings, budget)
         local labels = heist_score_labels(settings.language)
         local total = hud._heist_score_total or 0
         local best_streak = hud._heist_score_best_streak or 0
@@ -167,6 +176,21 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         local best_value_w = show_best_streak
             and approximate_text_width(best_streak_text, best_value_font_size)
             or 0
+        -- In the gap between the crew and the local loadout, byte counts
+        -- can overestimate a translated label or clip a tall native glyph.
+        -- Measure only while repainting, not while replaying the view.
+        local lw, lh, vw, vh, blw, blh, bvw, bvh
+        if budget then
+            lw, lh = KH.MeasureCombatInk(hud, labels.total, font, label_font_size)
+            vw, vh = KH.MeasureCombatInk(hud, total_text, font, value_font_size)
+            label_w, value_w = math.max(label_w, lw), math.max(value_w, vw)
+            if show_best_streak then
+                blw, blh = KH.MeasureCombatInk(hud, labels.best_short, font, best_label_font_size)
+                bvw, bvh = KH.MeasureCombatInk(hud, best_streak_text, font, best_value_font_size)
+                best_label_w, best_value_w = math.max(best_label_w, blw), math.max(best_value_w, bvw)
+            end
+            row_h = math.max(row_h, lh, vh, blh or 0, bvh or 0)
+        end
         local best_group_w = best_label_w
             + (show_best_streak and best_group_gap or 0)
             + best_value_w
@@ -180,6 +204,35 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             math.max(1, panel_w - C.HEIST_SCORE_EDGE_MARGIN * 2)
         )
         local block_h = math.ceil(row_h + pad_y * 2)
+        local best_h, column_gap, stack_total, stack_best
+        local row_gap = 2
+        if budget and block_w > budget then
+            -- Share two columns across total and record. Drop the decorative
+            -- seam first, then stack whole labels and values if necessary.
+            label_w, value_w = lw, vw
+            best_label_w, best_value_w = blw or 0, bvw or 0
+            local names, numbers = math.max(lw, best_label_w), math.max(vw, best_value_w)
+            column_gap, pad_x = classic and 8 or 18, 9
+            if names + numbers + column_gap + 2 * pad_x > budget then
+                column_gap, pad_x = 6, 6
+            end
+            block_w = names + numbers + column_gap + 2 * pad_x
+            if show_best_streak then best_h = math.max(blh, bvh) end
+            if block_w > budget then
+                -- A long translation need not split the other pair. Use the
+                -- measured rows independently before spending a fourth line.
+                pad_x, column_gap = 4, best_group_gap
+                local inner = budget - 2 * pad_x
+                local total_w = lw + column_gap + vw
+                local best_w = best_h and blw + column_gap + bvw or 0
+                stack_total, stack_best = total_w > inner, show_best_streak and best_w > inner
+                if stack_total then row_h, total_w = lh + vh + 1, math.max(lw, vw) end
+                if stack_best then best_h, best_w = blh + bvh + 1, math.max(blw, bvw) end
+                if best_h and (stack_total or stack_best) then pad_y, row_gap = 1, 1 end
+                block_w = math.max(total_w, best_w) + 2 * pad_x
+            end
+            block_h = row_h + (best_h and best_h + row_gap or 0) + 2 * pad_y
+        end
         local anchor_x = panel_w * clamp(tonumber(settings.score_position_x) or 100, 0, 100) / 100
         local anchor_y = panel_h * clamp(tonumber(settings.score_position_y) or 75, 0, 100) / 100
         local x = clamp(
@@ -208,34 +261,50 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         -- overlap or exit the frame.
         local content_left = math.min(x + pad_x, x + block_w)
         local content_right = math.max(content_left, x + block_w - pad_x)
-        local label_x = content_left
-
-        value_w = math.min(value_w, math.max(0, content_right - content_left))
-        local value_x = content_right - value_w
+        local row_y = y + pad_y
+        local label_x, value_x, best_label_x, best_value_x
+        local label_y, value_y, best_label_y, best_value_y = row_y, row_y, row_y, row_y
+        local label_h, value_h = row_h, row_h
+        local best_label_h, best_value_h = best_h or row_h, best_h or row_h
+        local seam
+        if column_gap then
+            label_x, value_x = content_left, content_right - value_w
+            best_label_x, best_value_x = content_left, content_right - best_value_w
+            -- Keep the total on the bottom line when the record is toggled.
+            if best_h then label_y, value_y = row_y + best_h + row_gap, row_y + best_h + row_gap end
+            if stack_total then
+                label_x, value_x = x + (block_w - label_w) / 2, x + (block_w - value_w) / 2
+                label_h, value_h = lh, vh
+                value_y = label_y + lh + 1
+            end
+            if stack_best then
+                best_label_x, best_value_x = x + (block_w - best_label_w) / 2, x + (block_w - best_value_w) / 2
+                best_label_h, best_value_h = blh, bvh
+                best_value_y = best_label_y + blh + 1
+            end
+            seam = column_gap >= 18 and math.min(value_x, best_value_x) - 14 or x
+        else
+            label_x = content_left
+            value_w = math.min(value_w, math.max(0, content_right - content_left))
+            value_x = content_right - value_w
+            seam = value_x - 14
+            local cursor_x = value_x
+            if show_best_streak then
+                cursor_x = math.max(content_left, cursor_x - value_gap)
+                best_value_w = math.min(best_value_w, cursor_x - content_left)
+                best_value_x = cursor_x - best_value_w
+                cursor_x = math.max(content_left, best_value_x - best_group_gap)
+                best_label_w = math.min(best_label_w, cursor_x - content_left)
+                best_label_x = cursor_x - best_label_w
+                cursor_x = best_label_x
+            end
+            label_w = math.min(label_w, math.max(0, cursor_x - label_gap - label_x))
+        end
         if classic then
             draw_classic_frame(panel, x, y, block_w, block_h, total_color, alpha, 101)
         else
-            draw_heist_score_frame(panel, x, y, block_w, block_h, value_x - 14, total_color, alpha)
+            draw_heist_score_frame(panel, x, y, block_w, block_h, seam, total_color, alpha)
         end
-        local cursor_x = value_x
-        local best_value_x = cursor_x
-        local best_label_x = cursor_x
-
-        if show_best_streak then
-            cursor_x = cursor_x - math.min(value_gap, math.max(0, cursor_x - content_left))
-            best_value_w = math.min(best_value_w, math.max(0, cursor_x - content_left))
-            best_value_x = cursor_x - best_value_w
-            cursor_x = best_value_x
-
-            cursor_x = cursor_x - math.min(best_group_gap, math.max(0, cursor_x - content_left))
-            best_label_w = math.min(best_label_w, math.max(0, cursor_x - content_left))
-            best_label_x = cursor_x - best_label_w
-            cursor_x = best_label_x
-        end
-
-        cursor_x = cursor_x - math.min(label_gap, math.max(0, cursor_x - content_left))
-        label_w = math.min(label_w, math.max(0, cursor_x - label_x))
-        local row_y = y + pad_y
 
         panel:text({
             text = labels.total,
@@ -245,9 +314,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             align = "left",
             vertical = "center",
             x = label_x,
-            y = row_y,
+            y = label_y,
             w = label_w,
-            h = row_h,
+            h = label_h,
             layer = 103,
             alpha = classic and alpha * 0.85 or alpha,
         })
@@ -259,9 +328,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             align = "right",
             vertical = "center",
             x = value_x,
-            y = row_y,
+            y = value_y,
             w = value_w,
-            h = row_h,
+            h = value_h,
             layer = 103,
             alpha = alpha,
         })
@@ -275,9 +344,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 align = "right",
                 vertical = "center",
                 x = best_label_x,
-                y = row_y,
+                y = best_label_y,
                 w = best_label_w,
-                h = row_h,
+                h = best_label_h,
                 layer = 103,
                 alpha = alpha * (classic and 0.6 or 0.78),
             })
@@ -289,9 +358,9 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
                 align = "right",
                 vertical = "center",
                 x = best_value_x,
-                y = row_y,
+                y = best_value_y,
                 w = best_value_w,
-                h = row_h,
+                h = best_value_h,
                 layer = 103,
                 alpha = classic and alpha * 0.85 or alpha,
             })
@@ -300,13 +369,14 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
 
     -- A score change can affect every text width, the frame and the penalty
     -- tint. Repaint the owned widget as a unit, never the killfeed's score.
-    local function draw_heist_score_widget(hud, panel, w, h, size, alpha, settings)
+    local function draw_heist_score_widget(hud, panel, w, h, size, alpha, settings, band)
+        local budget = score_budget(band, w, settings)
         if hud._combat_root and panel == hud._panel then
             local view = hud._heist_score_view
             local best = settings.show_best_streak ~= false and (hud._heist_score_best_streak or 0)
             local font = tweak_data.menu.pd2_small_font
             local loc = managers and managers.localization
-            if view and view.style == settings.combat_style
+            if view and view.style == settings.combat_style and view.budget == budget
                     and view.total == hud._heist_score_total and view.best == best
                     and view.w == w and view.h == h and view.size == size and view.alpha == alpha
                     and view.x == settings.score_position_x and view.y == settings.score_position_y
@@ -319,8 +389,8 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             end
             if view then
                 if (#view == 0 or pcall(view.reset, view))
-                        and pcall(paint_widget, hud, view, w, h, size, alpha, settings) then
-                    view.style = settings.combat_style
+                        and pcall(paint_widget, hud, view, w, h, size, alpha, settings, budget) then
+                    view.style, view.budget = settings.combat_style, budget
                     view.total, view.best = hud._heist_score_total, best
                     view.w, view.h, view.size, view.alpha = w, h, size, alpha
                     view.x, view.y = settings.score_position_x, settings.score_position_y
@@ -332,7 +402,7 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
             end
         end
         if panel == hud._panel then hud._transient_dirty = true end
-        paint_widget(hud, panel, w, h, size, alpha, settings)
+        paint_widget(hud, panel, w, h, size, alpha, settings, budget)
     end
     KH.DrawHeistScoreWidget = draw_heist_score_widget
 

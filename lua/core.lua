@@ -2460,14 +2460,14 @@ local function present_timer(hud, idx, x, y, w, h, intensity, progress, tint, al
     return not (removed or cleared)
 end
 
--- Resolve only our buff row against at most three nominal owned card bounds.
+-- Resolve buffs and return the shared footer band, including for a score alone.
 -- Crew never follows the buff row, including while its overlap fallback is hidden.
 function KH:_yield_buffs_to_crew(layout, panel, label_height)
-    if layout.slot_count == 0 then return end
     local crew = self.hud and self.hud.crew
     if not crew or type(crew.get_buff_exclusions) ~= "function" then return end
     local ok, exclusions = pcall(crew.get_buff_exclusions, crew, panel)
     if not ok or not exclusions then return end
+    if not layout or layout.slot_count == 0 then return nil, exclusions.band end
     local positions = layout.positions
     local scale = layout.scale
     local last = positions[layout.slot_count]
@@ -2498,7 +2498,7 @@ function KH:_yield_buffs_to_crew(layout, panel, label_height)
         end
         if next_y == y then break end
         -- An impossible layout yields to the existing conservative overlap guard.
-        if next_y < top_extent then return end
+        if next_y < top_extent then return nil, band end
         y = next_y
     end
     -- The classic layout is cached. Never move its nominal anchor.
@@ -2506,8 +2506,7 @@ function KH:_yield_buffs_to_crew(layout, panel, label_height)
 end
 
 -- Include only the value/label/timer lines actually occupied by visible slots.
-local function buff_offset(hud, list, layout, w, h)
-    local clearance, band = hud:_yield_buffs_to_crew(layout, hud._combat_root or hud._panel, layout.top_height)
+local function buff_offset(hud, list, layout, w, h, clearance, band)
     clearance = clearance or 0
     if not hud.ClassicOffset then return clearance end
     local pos = layout.positions[1]
@@ -2602,21 +2601,23 @@ end
 -- Dessin du HUD
 -- ═══════════════════════════════════════════════════
 -- Measure a hidden, owned Text only on a real content/typography change.
-local function measure_buff_ink(hud, text, font, em)
+local function measure_combat_ink(hud, text, font, em)
     local panel = hud._panel
     local probe = panel:text({text=text, font=font, font_size=em, alpha=0,
         visible=false, wrap=false, word_wrap=false})
     if not alive(probe) then return end
-    local ok, _, _, width = pcall(probe.text_rect, probe)
+    local ok, _, _, width, height = pcall(probe.text_rect, probe)
     if panel:remove(probe) == false then hud._transient_dirty = true end
-    if ok and type(width) == "number" and width > 0 and width < math.huge then return width end
+    if ok and type(width) == "number" and width > 0 and width < math.huge then return width, height end
 end
 
 local function ink_width(hud, text, font, em)
-    local ok, width = pcall(measure_buff_ink, hud, text, font, em)
+    local ok, width, height = pcall(measure_combat_ink, hud, text, font, em)
     if not ok then hud._transient_dirty = true end
-    return math.ceil(ok and width or #text * em * 0.75) + 2
+    local h = type(height) == "number" and height > 0 and height < math.huge and height or em
+    return math.ceil(ok and width or #text * em * 0.75) + 2, math.ceil(h)
 end
+KH.MeasureCombatInk = ink_width
 
 -- One record per buff ID, not per changing value or row position. Timers
 -- and short counters never cause measurements on this path.
@@ -2844,14 +2845,20 @@ function KH:draw()
     -- the buff row. Use its actual painted bounds, including on cache hits.
     local show_score = s.enable_killfeed and s.show_total_score ~= false and self._heist_score_recorded
     self._fixed_score = show_score and tonumber(s.score_position_y) == 100 and RENDER_CACHES.fixed_score
+    -- Sample the crew band once, even when the pinned score is alone.
+    local clearance, band
+    if #buff_list > 0 or self._fixed_score then
+        clearance, band = self:_yield_buffs_to_crew(#buff_list > 0 and layout,
+            self._combat_root or self._panel, layout.top_height)
+    end
     if self._fixed_score then
-        KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s)
+        KH.DrawHeistScoreWidget(self, self._panel, w, h, size, alpha, s, band)
     end
 
     -- Reserve the actual buff cells before placing the other combat surfaces.
     if #buff_list > 0 then
         layout.flanked = nil
-        layout.offset = buff_offset(self, buff_list, layout, w, h)
+        layout.offset = buff_offset(self, buff_list, layout, w, h, clearance, band)
     end
     -- Killfeed rendering delegated to ky_killfeed_render.lua
     KH:render_killfeed(self._panel, w, h, size, alpha, radius)

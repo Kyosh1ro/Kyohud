@@ -174,6 +174,7 @@ function P:_create_primitives()
         local ok, prim = pcall(function()
             return self._root:text({
                 name = DOWNS_LABEL_NAME,
+                align = "center", vertical = "center",
                 layer = 1,
                 font = "fonts/font_medium_mf",
                 text = self._exp_downs_label_text,
@@ -253,6 +254,7 @@ function P:_desired_layout(purpose)
     local ge = (360 / 440) * e
     local box_h = 54 * e
     local joined = lc.joined
+    local split = self._dock_count ~= nil
     local text_fs, text_h = 24*ge, 24*ge
     local metrics = self._downs_metrics
     if metrics and metrics.primitive==self._downs_text and metrics.text==self._exp_downs_text
@@ -264,7 +266,8 @@ function P:_desired_layout(purpose)
         local rr = retained_verify_layout.root
         local rdt = retained_verify_layout.downs_text
         if rr.x == x and rr.y == lc.y and rr.w == w and rr.h == h and rdt.h == text_h
-            and retained_verify_layout.joined == joined and retained_verify_layout.downs_text_fs == text_fs
+            and retained_verify_layout.joined == joined and retained_verify_layout.split == split
+            and retained_verify_layout.downs_text_fs == text_fs
             and retained_verify_layout.condition_text.x == cx and retained_verify_layout.condition_text.y == cy then
             return retained_verify_layout
         end
@@ -275,23 +278,25 @@ function P:_desired_layout(purpose)
     local downs_right = w - 12*e
     local center_x = joined and downs_right - 16*e or 46*e
     local icon_y = joined and 130.5*e or h-41*e
-    local icon_size = 24*e
+    local icon_size = (split and 15 or 24)*e
+    local icon_x = center_x - (split and 16*e or icon_size/2)
     local text_y = center_y-text_h/2
     local text_x = center_x-16*e
     local dl = {
-        joined = joined,
+        joined = joined, split = split,
         root = { x = x, y = lc.y, w = w, h = h },
         gauge = { x = joined and 0 or DOWNS_RESERVE * e, y = h-box_h, w = joined and w or gauge_w, h = box_h },
         gauge_scale = ge,
         downs_box = { x = text_x, y = joined and 114*e or h-box_h,
                       w = 32*e, h = joined and 60*e or box_h },
-        downs_label = { x = text_x, y = text_y, w = 32*e, h = text_h },
-        downs_icon = { x = center_x-icon_size/2, y = icon_y-icon_size/2, w = icon_size, h = icon_size },
+        downs_label = split and { x = center_x, y = icon_y-11*e, w = 16*e, h = 22*e }
+            or { x = text_x, y = text_y, w = 32*e, h = text_h },
+        downs_icon = { x = icon_x, y = icon_y-icon_size/2, w = icon_size, h = icon_size },
         downs_text = { x = text_x, y = text_y, w = 32*e, h = text_h },
         condition_text = {x=cx, y=cy, w=cw, h=ch},
         font = PLAYER_FONT,
 
-        downs_label_fs = 24*ge,
+        downs_label_fs = split and 14*e or 24*ge,
         downs_text_fs = text_fs,
         condition_text_fs = 22*e,
     }
@@ -304,8 +309,7 @@ function P:_apply_layout()
     self:sync_subtitle_condition(false)
     local dl = self:_desired_layout()
     if not dl then return end
-    -- Retain the localized label primitive hidden for lifecycle compatibility.
-    -- Only the live count or the matching status clock occupies the value line.
+    -- The secondary value is only shown alongside a downed or cuffed clock.
     self._downs_measure_valid = false
     if self._downs_text and panel_alive(self._downs_text) then
         local ok, measured = pcall(function()
@@ -449,7 +453,7 @@ function P:_fit_downs_text()
     local p=self._downs_text
     local dl=self:_desired_layout()
     if not dl or not panel_alive(p) then return end
-    local fs,source=dl.downs_label_fs,self._exp_downs_text
+    local fs,source=24*dl.gauge_scale,self._exp_downs_text
     local metrics=self._downs_metrics
     if not metrics or metrics.primitive~=p or metrics.text~=source or metrics.fs~=fs then
         safe_call(p,"set_font_size",fs)
@@ -485,6 +489,32 @@ end
 -- The timer denotes a duration (including zero), never proof that the
 -- native revive counter is covered. No estimate when the clock is missing.
 local normal_value, last_value, zero_value
+local function count_color(text)
+    return text=="0" and zero_value or text=="1" and last_value or normal_value
+end
+
+-- Use the retained label for a second, independently qualified value. The
+-- native counter is not replaced when the live revive count is unavailable.
+local function sync_dock_count(self, count, checked)
+    if checked and self._dock_count == count then return end
+    self._dock_count = count
+    self._dock_label = count and count.."x" or nil
+    self._dock_color = count_color(count)
+    local p, dl = self._downs_label, self:_desired_layout()
+    if not dl or not panel_alive(p) then return end
+    local r=dl.downs_label
+    safe_call(p,"set_shape",r.x,r.y,r.w,r.h)
+    safe_call(p,"set_font_size",dl.downs_label_fs)
+    safe_call(p,"set_text",self._dock_label or self._exp_downs_label_text)
+    safe_call(p,"set_color",self._dock_color)
+    safe_call(p,"set_alpha",1)
+    safe_call(p,"set_visible",count~=nil)
+    if panel_alive(self._downs_icon) then
+        r=dl.downs_icon
+        safe_call(self._downs_icon,"set_shape",r.x,r.y,r.w,r.h)
+    end
+end
+
 function P:sync_down_dock(snapshot, checked)
     if not normal_value then
         normal_value,last_value,zero_value=Color(1,1,1),Color(1,.65,.25),Color(1,.32,.25)
@@ -492,6 +522,8 @@ function P:sync_down_dock(snapshot, checked)
     local kind=self._status_kind
     local down, cuff = kind=="mugshot_downed", kind=="mugshot_cuffed"
     local seconds = snapshot and snapshot.local_seconds
+    local count = (down or cuff) and self:_resolve_downs_str(snapshot)
+    sync_dock_count(self, count and count~="--" and count or nil, checked)
     local text, color
     if down or cuff or kind=="mugshot_in_custody" then
         if not (down or cuff) or not is_finite(seconds) or seconds<0 then seconds=nil end
@@ -502,7 +534,7 @@ function P:sync_down_dock(snapshot, checked)
     else
         seconds=nil
         text=self:_resolve_downs_str(snapshot)
-        color=text=="0" and zero_value or text=="1" and last_value or normal_value
+        color=count_color(text)
     end
     self._status_seconds=seconds
     local n=self._downs_text
@@ -550,6 +582,15 @@ local function same_rgb(c, target)
         and math.abs(c.b-target.b)<.001
 end
 
+local function verify_dock_count(self, dl)
+    local p=self._downs_label
+    if not panel_alive(p) or p:parent()~=self._root or self._root:child(DOWNS_LABEL_NAME)~=p
+        or not p:visible() or p:layer()<=0 or p:alpha()~=1 or not same_rgb(p:color(),self._dock_color)
+        or p:text()~=self._dock_label then return false end
+    local _,_,w,h=p:text_rect()
+    return is_finite(w) and w>0 and w<=dl.downs_label.w+.5 and is_finite(h) and h>0 and h<=dl.downs_label.h+.5
+end
+
 local function verify_downs_style(self, dl)
     local bg, icon, n, label = self._downs_bg, self._downs_icon, self._downs_text, self._condition_text
     if not self._status_valid or not panel_alive(n) or not panel_alive(label) or not bg:visible()
@@ -557,6 +598,7 @@ local function verify_downs_style(self, dl)
         or not same_rgb(bg:color(),self._tile_color) or not (math.abs(bg:alpha()-self._tile_alpha)<.001)
         or bg:layer() ~= 0 or n:layer() <= bg:layer() or n:parent() ~= self._root or n:alpha() ~= 1 then return false end
     if not same_rgb(n:color(),self._value_color) or self._root:child(DOWNS_NAME) ~= n then return false end
+    if dl.split and not verify_dock_count(self,dl) then return false end
     if self._exp_condition_text ~= "" then
         if label:parent() ~= self._root or not label:visible() or label:alpha() ~= 1
             or not same_rgb(label:color(),self._status_color) then return false end
@@ -639,7 +681,7 @@ local function chk_text_item(self, prim, rect, exp_text, fs)
         return false
     end
     local visible=chk_visible(prim)
-    if (prim==self._downs_label and visible) or (prim~=self._downs_label and not visible) then
+    if visible ~= (prim~=self._downs_label or self._dock_count~=nil) then
         self._render_verified = false
         return false
     end
@@ -716,7 +758,7 @@ function P:verify()
         self._render_verified = false
         return false
     end
-    if not chk_text_item(self, self._downs_label, dl.downs_label, self._exp_downs_label_text, dl.downs_label_fs) then return false end
+    if not chk_text_item(self, self._downs_label, dl.downs_label, self._dock_label or self._exp_downs_label_text, dl.downs_label_fs) then return false end
     if not chk_text_item(self, self._downs_text, dl.downs_text, self._exp_downs_text, dl.downs_text_fs) then return false end
     if not chk_text_item(self, self._condition_text, dl.condition_text, self._exp_condition_text, dl.condition_text_fs) then return false end
     local fit_ok,fit=pcall(verify_downs_text_fit, self, dl)
@@ -1145,6 +1187,7 @@ function P:unmount(manager, rebuilding)
     self._downs_text = nil
     self._condition_text, self._status_kind, self._status_seconds = nil, nil, nil
     self._downs_label = nil
+    self._dock_count,self._dock_label,self._dock_color = nil,nil,nil
     self._downs_label_width = nil
     self._downs_bg = nil
     self._downs_icon = nil

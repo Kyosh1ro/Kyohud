@@ -21,6 +21,17 @@ local function add_fallbacks(loc)
         ky_opt_language_auto      = "Detection AUTO",
         ky_opt_language_english   = "English",
         ky_opt_language_french    = "Français",
+        ky_opt_language_german    = "Deutsch",
+        ky_opt_language_italian   = "Italiano",
+        ky_opt_language_spanish   = "Español (España)",
+        ky_opt_language_dutch     = "Nederlands",
+        ky_opt_language_russian   = "Русский",
+        ky_opt_language_japanese  = "日本語",
+        ky_opt_language_schinese  = "简体中文",
+        ky_opt_language_latam     = "Español (Latinoamérica)",
+        ky_opt_language_korean    = "한국어",
+        ky_opt_language_polish    = "Polski",
+        ky_opt_language_portuguese= "Português (Brasil)",
         ky_opt_enable_killfeed      = "Enable KillFeed",
         ky_opt_enable_killfeed_desc = "Show eliminated enemies beneath the crosshair; scores and counters continue while the killfeed is hidden",
         ky_opt_killfeed_size        = "Killfeed Size",
@@ -68,6 +79,8 @@ local function add_fallbacks(loc)
         ky_opt_enable_assault_desc  = "Show police assault status panel. Requires HUD Foundation. Experimental; no native alert coverage. Default off.",
         ky_opt_enable_alerts        = "Enable Alerts (Dev)",
         ky_opt_enable_alerts_desc   = "Show Point of No Return and casing alerts. Requires HUD Foundation. Covers normal and civilian casing and standard Point of No Return only. Independent of Assault. Default off; unsupported states remain native.",
+        ky_opt_enable_wide_chat = "Wider chat",
+        ky_opt_enable_wide_chat_desc = "Widen the message area during heists to reduce line breaks. The input field stays the same. Requires HUD Foundation.",
         ky_opt_enable_subtitles = "Subtitles — Fade",
         ky_opt_enable_subtitles_desc = "Frame dialogue with a soft gradient. Uses the game’s subtitle preference, pages and timing. Requires HUD Foundation.",
         ky_opt_subtitle_size = "Subtitle size",
@@ -83,7 +96,9 @@ local function add_fallbacks(loc)
         ky_opt_suspicion_percent = "Show suspicion percentage",
         ky_opt_suspicion_percent_desc = "Show the level reported by the game between the bars. The detection warning is always shown.",
         ky_opt_enable_interaction_bar = "Interaction bar",
-        ky_opt_enable_interaction_bar_desc = "Replace the circle for your timed interactions, including pagers, with a progress bar showing seconds remaining on the right. On by default with HUD Foundation.",
+        ky_opt_enable_interaction_bar_desc = "Show the time left on interactions and pagers in blue, and on revives you receive in orange. On by default with HUD Foundation.",
+        ky_hud_rescuer = "%s is reviving you",
+        ky_hud_being_revived = "Being revived",
         ky_interaction_decimal      = ".",
         ky_opt_enable_player        = "Enable Player HUD (Dev)",
         ky_opt_enable_player_desc   = "Show a local player status panel with health, armor and down counts. Requires HUD Foundation. Experimental; no native hiding. Local values only. Default off.",
@@ -336,7 +351,7 @@ local function add_fallbacks(loc)
         ky_hud_sniper_scope_breaker  = "SCOPE BREAKER",
         ky_hud_sniper_longshot_denied = "LONGSHOT DENIED",
 
-        -- Streak tiers by weapon family. Like other banner labels, these medals remain in English for both languages.
+        -- Streak tiers by weapon family.
         ky_hud_streak_shotgun_5      = "SHOTGUN SPREE",
         ky_hud_streak_shotgun_10     = "OPEN SEASON",
         ky_hud_streak_shotgun_15     = "BUCK WILD",
@@ -394,6 +409,24 @@ local function add_fallbacks(loc)
         ky_hud_event_medal_tied_civilian = "Under Control",
         ky_hud_event_medal_tied_civilian_2 = "Hold Still",
         ky_hud_event_medal_tied_civilian_3 = "Nicely Tied",
+        ky_unit_heavy_swat = "Heavy SWAT",
+        ky_unit_shield = "Shield",
+        ky_unit_sniper = "Sniper",
+        ky_unit_taser = "Taser",
+        ky_unit_cloaker = "Cloaker",
+        ky_unit_medic = "Medic",
+        ky_unit_tank = "Bulldozer",
+        ky_unit_tank_hw = "Headless Dozer",
+        ky_unit_city_swat = "GenSec Elite",
+        ky_unit_fbi = "FBI",
+        ky_unit_fbi_heavy_swat = "FBI Heavy",
+        ky_unit_gangster = "Gangster",
+        ky_unit_cop = "Cop",
+        ky_unit_security = "Guard",
+        ky_unit_swat = "SWAT",
+        ky_unit_marshal = "Marshal",
+        ky_unit_civilian = "Civilian",
+        ky_unit_enemy = "Enemy",
         ky_hud_stealth_kill_label = "STEALTH",
         ky_hud_pager_answered = "Pager answered",
         ky_hud_pager_banner_1 = "PAGER ANSWERED",
@@ -410,6 +443,38 @@ local function add_fallbacks(loc)
     })
 end
 
+-- Persisted positions follow menu/menu.json. Auto is 1; keep EN/FR at 2/3.
+local languages = {"english", "french", "german", "italian", "spanish", "dutch", "russian",
+    "japanese", "schinese", "latam", "korean", "polish", "portuguese"}
+local aliases = {
+    fr="french", de="german", it="italian", es="spanish", nl="dutch", ru="russian",
+    ja="japanese", chs="schinese", ["zh-cn"]="schinese", ["es-419"]="latam", ko="korean",
+    pl="polish", ["pt-br"]="portuguese", brazilian="portuguese", latem="latam",
+}
+
+local function game_language()
+    if not SystemInfo or not SystemInfo.language or not Idstring then return end
+    local key = SystemInfo:language():key()
+    for _, name in ipairs(languages) do
+        if Idstring(name):key() == key then return name end
+    end
+    if Idstring("latem"):key() == key then return "latam" end
+    if Idstring("brazilian"):key() == key then return "portuguese" end
+end
+
+local function automatic_language()
+    -- SuperBLT defaults to en even in a localized game. A non-English game
+    -- takes priority; retain BLT as an override for an English/default game.
+    local ok, game = pcall(game_language)
+    if ok and game and game ~= "english" then return game end
+    local blt = BLT and BLT.Localization and BLT.Localization._current
+    local code = tostring(blt or ""):lower():gsub("_", "-")
+    for _, name in ipairs(languages) do
+        if code == name then return name end
+    end
+    return aliases[code] or aliases[code:match("^(%a%a)%-")] or "english"
+end
+
 Hooks:Add("LocalizationManagerPostInit", "KH_Localization", function(loc)
     -- Use MY_MOD_PATH (captured at load) and NOT the global ModPath
     local base = MY_MOD_PATH .. "loc/"
@@ -417,13 +482,14 @@ Hooks:Add("LocalizationManagerPostInit", "KH_Localization", function(loc)
 
     logi("Searching for files in: " .. tostring(base))
 
-    -- Fallbacks FIRST: add_localized_strings OVERWRITES existing keys, so files loaded subsequently (english then french) take priority.
+    -- SuperBLT overwrites by default: internal strings, English, preferred language.
     add_fallbacks(loc)
 
     -- Read this setting here because the localization hook precedes ky_options.lua.
     local language = 1
     local settings_paths = {
         SavePath .. "kyohud_settings.json",
+        SavePath .. "kyohud_settings.json.bak",
         SavePath .. "kyosh1ro_hud_settings.json",
     }
     for _, settings_path in ipairs(settings_paths) do
@@ -433,8 +499,8 @@ Hooks:Add("LocalizationManagerPostInit", "KH_Localization", function(loc)
             settings_file:close()
             local ok, data = pcall(json.decode, raw)
             if ok and type(data) == "table" then
-                local saved_language = math.floor(tonumber(data.language) or 1)
-                if saved_language >= 1 and saved_language <= 3 then
+                local saved_language = tonumber(data.language)
+                if saved_language and languages[saved_language - 1] then
                     language = saved_language
                 end
             end
@@ -442,27 +508,9 @@ Hooks:Add("LocalizationManagerPostInit", "KH_Localization", function(loc)
         end
     end
 
-    -- Detect BLT language for automatic mode.
-    local blt_lang = ""
-    if BLT and BLT.Localization and BLT.Localization._current then
-        blt_lang = tostring(BLT.Localization._current):lower()
-    end
-
-    -- Detect game language
-    local game_french = false
-    pcall(function()
-        game_french = (SystemInfo:language():key() == Idstring("french"):key())
-    end)
-
-    -- Load the appropriate language file
-    local try_files = {}
-    local auto_french = blt_lang:match("^fr") or blt_lang:match("french") or game_french
-    local wants_french = language == 3 or (language == 1 and auto_french)
-
-    table.insert(try_files, base .. "english.json")
-    if wants_french then
-        table.insert(try_files, base .. "french.json")
-    end
+    local selected = languages[language - 1] or automatic_language()
+    local try_files = {base .. "english.json"}
+    if selected ~= "english" then try_files[2] = base .. selected .. ".json" end
 
     for _, path in ipairs(try_files) do
         local readable = false
@@ -480,9 +528,9 @@ Hooks:Add("LocalizationManagerPostInit", "KH_Localization", function(loc)
         end
 
         if readable then
-            loc:load_localization_file(path)
-            logi("Loaded: " .. path)
-            loaded = true
+            local ok = pcall(loc.load_localization_file, loc, path)
+            logi((ok and "Loaded: " or "Failed to load: ") .. path)
+            loaded = loaded or ok
         else
             logi("Not found: " .. path)
         end

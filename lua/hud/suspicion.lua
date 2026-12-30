@@ -137,6 +137,15 @@ local function write_child(v,key,q,method,...)
         and q[method](q,...)~=false
 end
 
+-- The alert always needs the wider centre, even with percentages off.
+-- Combat can reserve this envelope before the first published reading.
+local function dimensions(scale,number)
+    local arm=math.floor(93*scale+.5)
+    local gap=number and math.floor(66*scale+.5) or 10
+    return arm*2+gap,math.floor(32*scale+.5),arm
+end
+M.max_width,M.max_height=dimensions(1.05,true)
+
 -- Centre the meter above the kill row even while it has no cards.
 -- No rebuilt tracks, strings or colours during a stable publication.
 function M:paint(v,ratio,alpha)
@@ -164,10 +173,9 @@ function M:paint(v,ratio,alpha)
             or not attached(box,"right_track",v.right_track) then return false end
     end
     if layout then
-        local gap=number and math.floor(66*scale+.5) or 10
         v.width,v.height,v.scale,v.show_number=w,h,scale,number
-        v.arm,v.line=math.floor(93*scale+.5),math.floor(5*scale+.5)
-        v.w,v.h=v.arm*2+gap,math.floor(32*scale+.5)
+        v.w,v.h,v.arm=dimensions(scale,number)
+        v.line=math.floor(5*scale+.5)
         v.font_size=math.floor(22*scale+.5)
         v.x=(w-v.w)*.5
         v.row=math.floor((v.h-v.line)*.5)

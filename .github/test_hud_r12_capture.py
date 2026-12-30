@@ -237,7 +237,7 @@ SCENES = {
         assert(obj.reminder_fired=='collect' and notices==1 and not o._reminder)
         return row.text:text(),notices,a,b,row.marker:y()
     '''),
-    'announcement': (objective_vm, 'announcement_open announcement_frame', '''
+    'announcement': (objective_vm, 'announcement_open announcement_frame announcement_margins', '''
         s.time=1.20  -- Continue mounted()'s HUD clock in the native animation loop.
         om:activate_objective('loot')
     ''', '''
@@ -341,6 +341,57 @@ def capture(which, active, overlay=None):
 
 @unittest.skipUnless(os.getenv('BLT28') and os.getenv('KYOHUD_PD2_LUA'), 'SuperBLT and PAYDAY 2 sources')
 class RealWindow(unittest.TestCase):
+    def test_flicker_waits_for_a_real_loss_and_counts_presentable_recovery_once(self):
+        from test_hud_e_native_replacement import _radial_runtime
+
+        for capture in (False, True):
+            with patch.dict(SCENES, flicker=(_radial_runtime, '', '', '')):
+                vm = mounted('flicker', capture)
+            vm.execute("""
+                local h=kyohud.hud
+                local p,w,c=h.player._root,h.weapons._root,h.crew._root
+                local leaf=rad:bitmap({name='radial_rip'})
+                leaf:set_shape(5,5,5,5);leaf:set_visible(true)
+                local function sample(t,dt,visible)
+                    pulse(t,dt)
+                    assert(p:visible()==visible and w:visible()==visible and c:visible())
+                    assert((debug_rt._h5_groups~=nil and debug_rt._h5_groups.local_p_p~=nil)==visible)
+                end
+                sample(45,.1,true);sample(45.01,.01,true)
+                assert(saved_update==debug_rt.update and #lines==0)
+                leaf:set_shape(w:x()+1,w:y()+1,5,5)
+                sample(45.02,.01,false);sample(45.03,.01,false);sample(45.13,.1,false)
+                leaf:set_shape(5,5,5,5);sample(45.14,.01,false);sample(45.24,.1,true);sample(45.35,.11,true)
+                assert(p==h.player._root and w==h.weapons._root and c==h.crew._root)
+                assert(leaf:visible() and leaf:alpha()==1)
+                pulse(66,.1);assert(saved_update==debug_rt.update)
+                local n=#lines;leaf:set_shape(w:x()+1,w:y()+1,5,5)
+                sample(67,.1,false);sample(68,.1,false);assert(n==#lines)
+            """)
+            report=perf(vm)
+            if not capture:
+                self.assertEqual(report,'')
+                continue
+            self.assertEqual(report.count('PERF SUMMARY'),1)
+            self.assertIn('triggers=flicker stop=elapsed',report)
+            self.assertIn('player_drops=1 player_returns=1 crew_drops=0 crew_returns=0',report)
+            self.assertIn('local_held=1->0',report)
+            self.assertRegex(report,r'phase=priority n=[1-9]')
+            self.assertRegex(report,r'phase=player_short n=[1-9]')
+
+    def test_flicker_wait_expires_without_a_trigger(self):
+        from test_hud_e_native_replacement import _radial_runtime
+        with patch.dict(SCENES, flicker=(_radial_runtime, '', '', '')):
+            vm=mounted('flicker',True)
+        vm.execute("""
+            pulse(2,.1);pulse(603,.1)
+            local w=kyohud.hud.weapons._root
+            local leaf=rad:bitmap({name='radial_rip'})
+            leaf:set_shape(w:x()+1,w:y()+1,5,5);leaf:set_visible(true)
+            pulse(604,.1);pulse(605,.1)
+            assert(not w:visible() and saved_update==debug_rt.update and #lines==0)
+        """)
+
     def test_vitals_times_debt_and_gauge_without_changing_the_lease_or_phase_limit(self):
         from test_hud_local_stoic import combat
 

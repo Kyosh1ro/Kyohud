@@ -14,9 +14,20 @@
       "items": [
         "ky_opt_language_auto",
         "ky_opt_language_english",
-        "ky_opt_language_french"
+        "ky_opt_language_french",
+        "ky_opt_language_german",
+        "ky_opt_language_italian",
+        "ky_opt_language_spanish",
+        "ky_opt_language_dutch",
+        "ky_opt_language_russian",
+        "ky_opt_language_japanese",
+        "ky_opt_language_schinese",
+        "ky_opt_language_latam",
+        "ky_opt_language_korean",
+        "ky_opt_language_polish",
+        "ky_opt_language_portuguese"
       ],
-      "item_values": [1, 2, 3],
+      "item_values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
       "value": "language",
       "default_value": 1
     },
@@ -274,6 +285,16 @@
       "callback": "KY_ToggleInteractionBar",
       "value": "enable_interaction_bar",
       "default_value": true,
+      "enabled_by": "enable_hud_foundation"
+    },
+    {
+      "type": "toggle",
+      "id": "ky_enable_wide_chat",
+      "title": "ky_opt_enable_wide_chat",
+      "description": "ky_opt_enable_wide_chat_desc",
+      "callback": "KY_ToggleWideChat",
+      "value": "enable_wide_chat",
+      "default_value": false,
       "enabled_by": "enable_hud_foundation"
     },
     {

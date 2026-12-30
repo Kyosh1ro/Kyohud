@@ -179,6 +179,14 @@ class SubtitleFade(unittest.TestCase):
                     assert(_alloc_count()==allocations and label('v1')==first,'rebuilt stable display')
                     u.toggle(false);u.frame(.001,0);check_score()
                     assert(not kh._subtitle_bounds and first:world_x()==x0)
+                    if icon==40 and count<=13 then
+                        -- The larger tile leaves a narrow lane. The centered row
+                        -- must clear both the cards and the real crew exclusion.
+                        local band=assert(kh.hud.crew:get_buff_exclusions(kh._combat_root or kh._panel)).band
+                        local _,_,_,last=bounds(label('HP+'))
+                        assert(band.valid and last<=band.y and row.panel:world_y()>=b:bottom()+3.99)
+                        assert(first:world_y()>=row.panel:world_y()+row.panel:h()+1)
+                    end
                     u.toggle(true);u.frame(.001,0);crowded(false)
                     hud:hide_interaction_bar(labels);hud:remove_interact();u.frame(.01,0)
                     if labels then

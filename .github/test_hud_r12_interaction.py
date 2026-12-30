@@ -1,6 +1,6 @@
 """A completed hold is not a successful repair or a successful pager."""
 import unittest
-from test_hud_exclusive_interaction_bar import MASK_READY, boot, contents
+from test_hud_exclusive_interaction_bar import MASK_READY, ROOT, boot, contents
 
 
 def icon_scene():
@@ -32,6 +32,42 @@ def icon_scene():
 
 
 class HoldIcon(unittest.TestCase):
+    def test_native_atlases_are_resolved_at_open_not_from_prompt_or_pager_reward(self):
+        vm=icon_scene()
+        vm.globals().ModPath=ROOT.as_posix()+'/'
+        vm.execute(contents('lua/core.lua'),name='@lua/core.lua')
+        vm.execute('''
+            local i=tweak_data.interaction
+            i.custom={action_text_id='hud_action_picking_lock',icon='equipment_drill'}
+            tweak_data.skilltree={skills={second_chances={icon_xy={2,5}}}}
+            tweak_data.preplanning={gui={type_icons_path='native-clock'},get_type_texture_rect=function(_,id)
+                assert(id==15);return {11,12,48,48} end}
+            local unavailable=true
+            function DB:has(_,path)
+                queries=queries+1
+                return not (unavailable and path=='guis/textures/pd2/specialization/icons_atlas')
+            end
+            function kyohud:GetPagerIconDescriptor() error('reward is not action art') end
+            local function change(id,x,y,side)
+                manager:hide_interaction_bar(false);params.tweak_data=id;ext.tweak_data=id
+                manager:show_interaction_bar(0,8)
+                local p=assert(bar():child('icon'))
+                local r=p._texture_rect
+                assert(p:visible() and r[1]==x and r[2]==y and r[3]==side and r[4]==side,id)
+                local q=queries
+                for j=1,20 do manager:set_interaction_bar_width(j/4,8) end
+                assert(queries==q and starts==0)
+                return p
+            end
+            local icon=change('custom',160,400,80)
+            assert(change('unknown',11,12,48)==icon and icon:texture_name()=='native-clock')
+            assert(change('corpse_alarm_pager',11,12,48)==icon)
+            unavailable=false
+            assert(change('corpse_alarm_pager',64,256,64)==icon)
+            local q=queries
+            assert(change('custom',160,400,80)==icon and change('unknown',11,12,48)==icon and queries==q)
+        ''')
+
     def test_hidden_icon_repairs_once_on_show_and_recovers_after_a_refused_resize(self):
         icon_scene().execute("""
             manager:show_interaction_bar(0,8)
@@ -50,10 +86,10 @@ class HoldIcon(unittest.TestCase):
                 assert(b:child('fill'):w()==b:child('track'):w()/2)
             end
             shape(p,0,0,1,1);reopen()
-            assert(p:visible() and p:x()==2 and p:y()==2 and p:w()==18 and p:h()==18,'lost icon after drift')
+            assert(p:visible() and p:x()==2 and p:y()==2 and p:w()==32 and p:h()==32,'lost icon after drift')
             assert(writes==1 and symbol('equipment_drill')==p)
             manager:hide_interaction_bar(false);reopen();assert(writes==1)
-            manager:hide_interaction_bar(false);shape(p,7,2,18,18);refuse=true;reopen()
+            manager:hide_interaction_bar(false);shape(p,7,2,32,32);refuse=true;reopen()
             assert(writes==2 and not p:visible(),'do not display an unrepaired icon')
             manager:hide_interaction_bar(false);refuse=false;reopen()
             assert(writes==3 and symbol('equipment_drill')==p and p:x()==2)
@@ -68,7 +104,7 @@ class HoldIcon(unittest.TestCase):
             manager:hide_interaction_bar(false);track:set_shape(0,0,1,1)
             manager:show_interaction_bar(0,8)
             assert(showing() and bar()==b and symbol('equipment_drill')==p and starts==0)
-            assert(track:x()==22 and track:w()==w and track:h()==4)
+            assert(track:x()==40 and track:w()==w and track:h()==4)
             manager:hide_interaction_bar(false);track:set_shape(0,0,1,1)
             function track:set_shape() end
             manager:show_interaction_bar(0,8)

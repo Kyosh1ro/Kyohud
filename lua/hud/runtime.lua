@@ -320,9 +320,11 @@ function RT:_do_refresh()
     end
     self._needs_refresh = failed or nil
     layout_announcement(should_show and not failed)
+    if kyohud.hud.chat then kyohud.hud.chat:refresh() end
 end
 
 function RT:unmount()
+    if kyohud.hud.chat then kyohud.hud.chat:release(true) end
     if kyohud.hud.suspicion then kyohud.hud.suspicion:unmount() end
     self._local_radial_conflict = nil
     self:_release_delayed_replacement(true)
@@ -441,6 +443,7 @@ function RT:destroy(manager)
         return
     end
     self._civilian_gear = nil
+    if kyohud.hud.chat then kyohud.hud.chat:release(false) end
     if kyohud.hud.pickups then kyohud.hud.pickups._pending = nil end
     if kyohud.hud.interaction then kyohud.hud.interaction:destroy() end
     if kyohud.hud.suspicion then kyohud.hud.suspicion:destroy() end
@@ -491,6 +494,7 @@ function RT:update(manager, t, dt)
     local pickups = kyohud.hud.pickups
     if pickups and pickups._pending then pickups:finish_pending(true) end
     local interaction = kyohud.hud.interaction
+    if interaction and interaction.rescue then interaction:advance_rescue(manager, dt) end
     if interaction and interaction.remaining then interaction:animate_end(dt) end
     if kyohud.settings.enable_hud_foundation == true and kyohud.settings.enable_objectives == true then
         local objectives = kyohud.hud.objectives
@@ -1951,6 +1955,12 @@ end
 
 local function h5_player_downs_known(P)
     if not P then return false end
+    if P._dock_count then
+        -- Even between presentations require both the clock and a distinct,
+        -- readable count before retaining the existing three revive leaves.
+        local ok, valid = pcall(P.verify, P)
+        return ok and valid == true and finite(tonumber(P._dock_count))
+    end
     if P._status_seconds ~= nil then return false end
     local exp = P._exp_downs_text
     if not finite(tonumber(exp)) then return false end

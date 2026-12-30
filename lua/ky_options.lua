@@ -110,6 +110,7 @@ KH._defaults = {
     passive_health_regen = true,
     enable_hud_foundation = false,
     enable_interaction_bar = true,
+    enable_wide_chat = false,
     enable_subtitles = true,
     subtitle_size = 20,
     subtitle_offset = 0,
@@ -240,6 +241,14 @@ local function overlay_number(key, value)
     return math.max(bounds[1], math.min(bounds[2], math.floor(value + 0.5)))
 end
 
+-- Choice 1 is automatic. Keep legacy EN/FR indices and reject invalid saves
+-- rather than silently selecting the last language in the menu.
+local function language_choice(value)
+    local n = tonumber(value)
+    if n and n >= 1 and n <= 14 and n == math.floor(n) then return n end
+    return KH._defaults.language
+end
+
 function KH.Load()
     local f = io.open(KH._settings_path, "r")
     local loaded_legacy_settings = false
@@ -265,10 +274,12 @@ function KH.Load()
                 end
             end
 
+            local saved_language = KH.settings.language
+            KH.settings.language = language_choice(saved_language)
             for key in pairs(overlay_limits) do
                 KH.settings[key] = overlay_number(key, KH.settings[key])
             end
-            for _, key in ipairs({"enable_subtitles", "subtitle_shadow", "enable_suspicion", "suspicion_percent"}) do
+            for _, key in ipairs({"enable_wide_chat", "enable_subtitles", "subtitle_shadow", "enable_suspicion", "suspicion_percent"}) do
                 if type(KH.settings[key]) ~= "boolean" then KH.settings[key] = KH._defaults[key] end
             end
 
@@ -323,6 +334,7 @@ function KH.Load()
 
             if loaded_legacy_settings or data.buff_duration ~= nil
                     or data.buff_categories ~= nil or data.buff_toggles ~= nil
+                    or saved_language ~= KH.settings.language
                     or saved_radius ~= normalized_radius
                     or saved_scale ~= normalized_scale
                     or saved_limit ~= normalized_limit
@@ -383,8 +395,7 @@ MenuCallbackHandler.KY_SetCombatStyle = function(self, item)
     if KH.RefreshHUD then KH:RefreshHUD() end
 end
 MenuCallbackHandler.KY_SetLanguage = function(self, item)
-    local value = math.floor(tonumber(item:value()) or KH._defaults.language)
-    KH.settings.language = math.max(1, math.min(3, value))
+    KH.settings.language = language_choice(item:value())
     KH.Save()
 end
 MenuCallbackHandler.KY_SetKillfeedSize = function(self, item)
@@ -451,6 +462,7 @@ local function overlay_callback(key)
     end
 end
 
+MenuCallbackHandler.KY_ToggleWideChat = overlay_callback("enable_wide_chat")
 MenuCallbackHandler.KY_ToggleSubtitles = overlay_callback("enable_subtitles")
 MenuCallbackHandler.KY_SetSubtitleSize = overlay_callback("subtitle_size")
 MenuCallbackHandler.KY_SetSubtitleOffset = overlay_callback("subtitle_offset")

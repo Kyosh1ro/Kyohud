@@ -1,4 +1,4 @@
--- Local timed holds only. HUDInteraction owns the prompt, binding and cancel hints.
+-- Timed holds and received revives. HUDInteraction keeps local prompts, bindings and cancel hints.
 -- The bar never decides success, including for pager responses.
 local CONTEXT = "lib/managers/hudmanagerpd2"
 if RequiredScript ~= CONTEXT or _G.IS_VR then return end
@@ -36,15 +36,18 @@ end
 
 local M = {}
 H.interaction = M
-local NAME = "kyohud_interaction_bar"
-local MAX_WIDTH, HEIGHT, FONT_SIZE = 360, 22, 20
-local TRACK_X, TRACK_H = 22, 4
+local NAME, RESCUER = "kyohud_interaction_bar", "kyohud_rescuer"
+local REVIVE, HELP = "debug_interact_being_revived", "interaction_help"
+-- Keep the thin, optically centred rail. Only the leading tile projects
+-- beyond it; the full tile height belongs to the feed/detection reservation.
+local MAX_WIDTH, HEIGHT, FONT_SIZE = 376, 36, 20
+local RAIL_Y, RAIL_H, ICON = 7, 22, 32
+local TRACK_X, TRACK_H = HEIGHT + 4, 4
 local TRACK_Y = (HEIGHT - TRACK_H) / 2
 local FILL_R, FILL_G, FILL_B = .35, .70, .95 -- KyoHUD crew blue
 -- Equal gaps around the time column. Inset its top by one HUD unit to
 -- lower the font's optical center by half a unit without clipping it.
-local TIME_PAD, TIME_TOP = 4, 1
-local TIME_H = HEIGHT - TIME_TOP
+local TIME_PAD, TIME_TOP, TIME_H = 4, RAIL_Y+1, RAIL_H-1
 local function enabled()
     local s = kyohud.settings
     return s and s.enable_hud_foundation == true and s.enable_interaction_bar == true and not _G.IS_VR
@@ -145,8 +148,15 @@ local function build(view)
     view.root = root
     if not attached(parent, NAME, root) then return false end
     view.bg = root:rect({name="bg", color=Color(.86, .03, .04, .055)})
+    local rim = Color(.50, .72, .87, 1)
+    view.top = root:rect({name="top", color=rim, layer=1})
+    view.bottom_edge = root:rect({name="bottom", color=rim, layer=1})
+    view.right = root:rect({name="right", color=rim, layer=1})
+    view.tile = root:rect({name="tile", w=HEIGHT, h=HEIGHT, color=Color(.95, .045, .12, .18)})
+    view.ink, view.orange = Color(1, .57, .86, 1), false
     view.track = root:rect({name="track", layer=1, color=Color(1, .23, .25, .28)})
-    view.fill = root:rect({name="fill", layer=2, color=Color(1, FILL_R, FILL_G, FILL_B)})
+    view.blue, view.warm = Color(1, FILL_R, FILL_G, FILL_B), Color(1, 1, .60, .10)
+    view.fill = root:rect({name="fill", layer=2, color=view.blue})
     view.seconds = root:text({name="seconds", text="", layer=2, font=tweak_data.hud_present.text_font,
         font_size=FONT_SIZE, align="center", vertical="center", color=Color(1, 1, 1, 1)})
     return true
@@ -227,7 +237,26 @@ local function family(key)
     end
 end
 
+-- Only these three atlas cells are outside HudIconsTweakData. Keep successful
+-- resolutions with this view; missing textures can recover on the next SHOW.
+local NIMBLE = {skill_id="second_chances", skills_new={10,4}}
+local BURGLAR = {perks={1,4}} -- menu_deck7_7, not the score entry for a confirmed answer
+local CLOCK = {preplanning=15}
+local function cell(v, spec)
+    if v[spec] then return v[spec] end
+    if not kyohud.get_icon_data then return end
+    local ok, texture, r = pcall(kyohud.get_icon_data, spec)
+    if ok and type(texture)=="string" and type(r)=="table"
+        and finite(r[1]) and r[1]>=0 and finite(r[2]) and r[2]>=0
+        and finite(r[3]) and r[3]>0 and finite(r[4]) and r[4]>0 then
+        local art = {texture=texture, rect=r}
+        v[spec] = art
+        return art
+    end
+end
+
 local function action_art(v)
+    if v.damage then return atlas(HELP) end
     if v.deadline == MASK then return atlas("pd2_mask_1") end
     if v.deadline == EXIT then return atlas("pd2_car") end
     local gear, id = tweak_data.equipments, v.action_id
@@ -237,21 +266,19 @@ local function action_art(v)
         local item = gear and gear[selected]
         return item and atlas(item.icon)
     end
-    if id == "corpse_alarm_pager" then
-        if v.pager then return v.pager end
-        local art = kyohud.GetPagerIconDescriptor and kyohud:GetPagerIconDescriptor()
-        if art and art.rect then v.pager = art; return art end
-        return atlas("pd2_phone")
-    end
+    if id == "corpse_alarm_pager" then return cell(v, BURGLAR) end
     local data = tweak_data.interaction and tweak_data.interaction[id]
     if type(data) ~= "table" then return end
+    -- open_door_with_keys shares the key art and even the lockpicking flag.
+    if data.action_text_id == "hud_action_picking_lock" or data.action_text_id == "hud_action_trai_toolsafe_lockpick"
+        or id == "man_trunk_picklock" then return cell(v, NIMBLE) end
     local item = gear and gear[devices[id] or id]
     local specials = gear and gear.specials
     local pickup = specials and specials[data.special_equipment_block]
     local tool = specials and specials[data.special_equipment]
     local icon = replacements[id] or data.icon
     local art = item and atlas(item.icon) or pickup and atlas(pickup.icon)
-        or icon ~= "equipment_ticket" and atlas(icon) or tool and atlas(tool.icon)
+        or icon ~= "equipment_ticket" and icon ~= "pd2_generic_interact" and atlas(icon) or tool and atlas(tool.icon)
     if art then return art end
     -- Check the specific object before accepting a generic pickup verb.
     local kind = family(data.action_text_id or data.text_id)
@@ -259,24 +286,25 @@ local function action_art(v)
     return atlas(kind)
 end
 
--- A single optional bitmap fits in the existing left inset. Rebind it while
+-- A single optional bitmap sits above the square tile. Rebind it while
 -- the bar is hidden, including switches between crops on the same texture.
 function M._bind_icon(v)
     if not DB or not H.equipment or not H.crew_card or not tweak_data.hud_icons then return end
-    local art = action_art(v) or atlas("pd2_generic_interact")
+    local art = action_art(v) or cell(v, CLOCK) or atlas("pd2_generic_interact")
     if not art then return end
     local root, p, crop = v.root, v.icon, art.rect
     if not alive(p) then
         if root:child("icon") then return end
         p = root:bitmap({name="icon", texture=art.texture, texture_rect=crop, layer=2,
-            x=2, y=2, w=18, h=18, color=Color(1,1,1,1), visible=false})
+            x=2, y=2, w=ICON, h=ICON, color=v.ink, visible=false})
         if not attached(root, "icon", p) then return end
         v.icon = p
     elseif not attached(root, "icon", p) then return
     elseif v.art ~= art and p:set_image(art.texture, crop[1], crop[2], crop[3], crop[4]) == false then
         return
     end
-    if not H.crew_card.condition_art_matches(p, art) or not shape(p,2,2,18,18,true) then return end
+    if not H.crew_card.condition_art_matches(p, art) or not shape(p,2,2,ICON,ICON,true) then return end
+    p:set_color(v.damage and v.warm or v.ink)
     if not p:visible() then p:set_visible(true) end
     v.art = art
     return visible(p)
@@ -289,23 +317,32 @@ local function lane_changed()
     if H.suspicion and H.suspicion.active then H.suspicion:step() end
 end
 
+local caption
 function M._paint(v, current, total, opening)
     local rt, parent, native = H.runtime, v.parent, v.native
-    local panel = native._hud_panel
-    if not rt._mounted or rt._root_panel ~= parent or rt._parent_panel ~= panel or not alive(panel)
-        or not attached(panel, "kyohud_root_panel", parent) or not visible(parent)
-        or native._interact_circle or v.manager[v.channel.field] ~= native then return false end
-    local prompt = panel:child(v.invalid and v.channel.invalid or v.channel.prompt)
+    local panel = rt._parent_panel
+    if not rt._mounted or rt._root_panel ~= parent or not alive(panel)
+        or not attached(panel, "kyohud_root_panel", parent) or not visible(parent) then return false end
+    local w, h = size(parent)
+    local prompt = v.caption
+    if v.damage then
+        if v.manager._pd2_hud_interaction or not attached(parent, RESCUER, prompt) then return false end
+        if opening or w ~= v.host_w or h ~= v.host_h then
+            if not caption(v,w,h) then return false end
+        elseif prompt:text() ~= v.label or not shape(prompt,12,v.caption_y,w-24,36) then return false end
+    else
+        if native._hud_panel ~= panel or native._interact_circle or v.manager[v.channel.field] ~= native then return false end
+        prompt = panel:child(v.invalid and v.channel.invalid or v.channel.prompt)
+    end
     if not alive(prompt) then return false end
     local pw, ph = size(prompt)
     if not (pw > 0 and ph > 0) then return false end
     -- Timer actions publish the prompt immediately AFTER opening progress.
     -- Its existing text box gives the anchor; require the text from the first width.
     if not (opening and v.channel == TIMER) and (not visible(prompt) or prompt:text() == "") then return false end
-    local w, h = size(parent)
     local width = math.min(math.floor(w * .6), MAX_WIDTH)
     local center = prompt:center_y()
-    local x, y = math.floor((w-width)/2), math.ceil(center+prompt:font_size()/2+5)
+    local x, y = math.floor((w-width)/2), math.ceil(center+(v.damage and ph or prompt:font_size())/2+5)
     if width < 220 or y <= h/2 or y+HEIGHT > h then return false end
     if not v.root and not build(v) then return false end
     local root, seconds = v.root, v.seconds
@@ -321,7 +358,10 @@ function M._paint(v, current, total, opening)
     local refit = moved or time_w ~= v.time_w
     if refit then
         root:set_shape(x, y, width, HEIGHT)
-        v.bg:set_shape(0, 0, width, HEIGHT)
+        v.bg:set_shape(HEIGHT, RAIL_Y, width-HEIGHT, RAIL_H)
+        v.top:set_shape(HEIGHT, RAIL_Y, width-HEIGHT, 1)
+        v.bottom_edge:set_shape(HEIGHT, RAIL_Y+RAIL_H-1, width-HEIGHT, 1)
+        v.right:set_shape(width-1, RAIL_Y+1, 1, RAIL_H-2)
         v.track:set_shape(TRACK_X, TRACK_Y, track, TRACK_H)
         seconds:set_shape(time_x, TIME_TOP, time_w, TIME_H)
         v.x, v.y, v.width, v.time_w = x, y, width, time_w
@@ -342,7 +382,12 @@ function M._paint(v, current, total, opening)
         if tw <= 0 or tw > time_w or th <= 0 or th > TIME_H then return false end
         v.ticks = ticks
     end
+    local tint = v.damage and v.warm or v.blue
     if opening then
+        if v.orange ~= (v.damage ~= nil) then
+            v.fill:set_color(tint)
+            v.orange = v.damage ~= nil
+        end
         local ok, bound = pcall(M._bind_icon, v)
         if not ok or not bound then
             v.art = nil
@@ -356,10 +401,10 @@ function M._paint(v, current, total, opening)
     if moved and not opening then lane_changed() end
     local c = v.fill:color()
     local reopen = opening and not refit
-    return visible(root) and shape(root,x,y,width,HEIGHT,reopen) and visible(v.bg) and shape(v.bg,0,0,width,HEIGHT,reopen)
+    return visible(root) and shape(root,x,y,width,HEIGHT,reopen) and visible(v.bg) and shape(v.bg,HEIGHT,RAIL_Y,width-HEIGHT,RAIL_H,reopen)
         and visible(v.track) and shape(v.track,TRACK_X,TRACK_Y,track,TRACK_H,reopen)
         and visible(v.fill) and shape(v.fill,TRACK_X,TRACK_Y,fill,TRACK_H)
-        and math.abs(c.r-FILL_R) < .005 and math.abs(c.g-FILL_G) < .005 and math.abs(c.b-FILL_B) < .005
+        and math.abs(c.r-tint.r) < .005 and math.abs(c.g-tint.g) < .005 and math.abs(c.b-tint.b) < .005
         and visible(seconds) and seconds:text() == v.text and seconds:font_size() == FONT_SIZE
         and seconds:align() == "center" and seconds:vertical() == "center" and shape(seconds,time_x,TIME_TOP,time_w,TIME_H,reopen)
 end
@@ -372,9 +417,17 @@ local function close(v, discard)
         M.view = nil
     end
 end
+local function remove_caption(v)
+    if alive(v.parent) and attached(v.parent, RESCUER, v.caption) then
+        v.caption:set_visible(false)
+        v.parent:remove(v.caption)
+    end
+end
 function M._retire(v, discard)
     local active = M.active
-    M.active = nil
+    M.active, M.rescue = nil, nil
+    if v.caption then pcall(remove_caption, v) end
+    v.caption, v.label, v.damage, v.helpers = nil, nil, nil, nil
     pcall(close, v, discard)
     if active and not M.remaining and kyohud.RequestFeedLayout then kyohud.RequestFeedLayout() end
     v.manager, v.native, v.channel = nil, nil, nil
@@ -460,14 +513,156 @@ function M:animate_end(dt)
     if not ok or not shown then stop_end() end
 end
 
+-- Received revives have no WIDTH relay. The game starts one progress clock
+-- for the first helper and stops it on interruption or confirmation, not at
+-- 100%. Never start/stop gameplay timers or infer a revive from elapsed time.
+local function rescuer(v)
+    if v.damage._downed_paused_counter ~= 1 then return end
+    local id = next(v.helpers)
+    if id == nil or next(v.helpers, id) ~= nil then return end
+    if id then
+        local session = managers.network:session()
+        local peer = session and session:peer(id)
+        if peer and peer:id() == id and v.damage:get_paused_counter_name_by_peer(id) == "downed" then
+            return peer:name(), tweak_data.chat_colors[id]
+        end
+        return
+    end
+    -- Team AI sends no peer ID. An assigned objective alone is not a pause;
+    -- a civilian can also perform this action without a peer.
+    local unit = v.damage._unit
+    local state = alive(unit) and unit:movement():current_state()
+    local so = state and state._revive_SO_data
+    local bot = so and so.unit == unit and not so.sympathy_civ and so.rescuer
+    local cm = managers.criminals
+    if not bot or not alive(bot) or not cm then return end
+    local data = cm:character_data_by_unit(bot)
+    local name = data and data.ai and cm:character_name_by_unit(bot)
+    if name then return managers.localization:text("menu_"..name), tweak_data.chat_colors[cm:character_color_id_by_unit(bot)] end
+end
+
+function caption(v, w, h)
+    local p, label = v.caption, v.generic
+    if not alive(v.parent) or not attached(v.parent, RESCUER, p) then return false end
+    local ok, name, color = pcall(rescuer, v)
+    local first, last
+    if ok and color and type(name) == "string" and name:find("%S") and not name:find("%c") then
+        local a, b = v.format:find("%s", 1, true)
+        if a then
+            local prefix = v.format:sub(1, a-1)
+            label = prefix .. name .. v.format:sub(b+1)
+            first = utf8.len(prefix)
+            last = first + utf8.len(name)
+        end
+    end
+    local width, y = w-24, math.floor(h*.5)+46
+    p:set_shape(12, y, width, 36)
+    p:set_text(label)
+    p:set_font_size(24)
+    local _,_,tw,th = p:text_rect()
+    if not finite(tw) or not finite(th) or tw<=0 or th<=0 then return false end
+    if tw>width or th>36 then
+        p:set_font_size(math.max(14, math.floor(24*math.min(width/tw,36/th))))
+        _,_,tw,th = p:text_rect()
+        if not finite(tw) or not finite(th) or tw<=0 or tw>width or th<=0 or th>36 then return false end
+    end
+    if first then p:set_range_color(first,last,color) end
+    v.label, v.caption_y = label, y
+    p:set_visible(true)
+    return visible(p) and p:text()==label and shape(p,12,y,width,36)
+end
+
+local function yield_rescue(v)
+    local manager, down, damage = v.manager, v.native, v.damage
+    local remaining = math.max(0, v.total-v.current)
+    M._retire(v, true)
+    -- The stock coroutine always starts at zero regardless of current. Use
+    -- only the remaining duration. A different HUD/unit must never inherit it.
+    if remaining > 0 and manager == managers.hud and manager == H.runtime._manager and manager._hud_player_downed == down
+        and not manager._pd2_hud_interaction and damage._downed_paused_counter > 0
+        and damage._unit == managers.player:player_unit() and alive(damage._unit) and alive(down._hud_panel) then
+        stock.pd_start_progress(manager, 0, remaining, REVIVE, HELP)
+    end
+end
+
+function M:helper_changed(damage, peer_id, joining)
+    local v = self.rescue
+    if not v or v.damage ~= damage then return end
+    v.helpers[peer_id or false] = joining or nil
+    local ok, shown = pcall(caption, v, v.host_w, v.host_h)
+    if not ok or not shown then yield_rescue(v) end
+end
+
+function M:advance_rescue(manager, dt)
+    local v = self.rescue
+    if not v or v.manager ~= manager then return end
+    if manager ~= managers.hud or manager ~= H.runtime._manager or v.damage._downed_paused_counter <= 0
+        or manager._hud_player_downed ~= v.native or v.damage._unit ~= managers.player:player_unit()
+        or not alive(v.damage._unit) then self._retire(v, true); return end
+    if enabled() and finite(dt) and dt >= 0 then
+        v.current = math.min(v.total, v.current+dt)
+        local ok, shown = pcall(M._paint, v, v.current, v.total, false)
+        if ok and shown then return end
+    end
+    yield_rescue(v)
+end
+
+local function view_for(parent)
+    local v = M.view
+    if not v or v.parent ~= parent or not alive(v.root) then
+        v = {parent=parent}
+        M.view = v
+    end
+    local decimal = managers.localization:text("ky_interaction_decimal") == "," and "," or "."
+    if v.decimal ~= decimal then v.decimal, v.ticks = decimal, nil end
+    return v
+end
+
+function M._open_rescue(manager, total)
+    local down, parent = manager._hud_player_downed, H.runtime._root_panel
+    local unit = managers.player:player_unit()
+    local damage = alive(unit) and unit:character_damage()
+    if not damage or damage._unit ~= unit or damage._downed_paused_counter ~= 1 or not damage:need_revive()
+        or not down or not alive(down._hud_panel) or not down._hud or down._hud.panel ~= down._hud_panel
+        or manager:script(PlayerBase.PLAYER_DOWNED_HUD) ~= down._hud or manager._pd2_hud_interaction
+        or manager.pd_stop_progress ~= routes.pd_stop_progress or not H.runtime._mounted
+        or not alive(parent) or parent:child(RESCUER) then return false end
+    if M.remaining then stop_end() end
+    local v = view_for(parent)
+    v.manager, v.native, v.damage, v.helpers = manager, down, damage, {}
+    v.current, v.total = 0, total
+    v.format = managers.localization:text("ky_hud_rescuer")
+    v.generic = managers.localization:text("ky_hud_being_revived")
+    if not v.generic or v.generic=="" or v.generic=="ky_hud_being_revived" then return false end
+    v.caption = parent:text({name=RESCUER, layer=3, text="", visible=false, align="center", vertical="center",
+        font=tweak_data.hud_present.text_font, font_size=24, color=Color(1,1,1,1)})
+    if not M._paint(v, 0, total, true) then return false end
+    M.active, M.rescue = v, v
+    lane_changed()
+    down:hide_timer()
+    return true
+end
+
+local function receive(manager, current, total, msg, icon, ...)
+    if enabled() and manager == H.runtime._manager and manager == managers.hud and not M.active
+        and msg == REVIVE and icon == HELP and current == 0 and finite(total) and total > 0 then
+        local ok, shown = pcall(M._open_rescue, manager, total)
+        if ok and shown then return end
+        if M.view and M.view.damage then M._retire(M.view, true) end
+    end
+    return stock.pd_start_progress(manager, current, total, msg, icon, ...)
+end
+
 function M:refresh_settings(manager)
     if self.remaining and not enabled() then stop_end() end
-    if self.active and self.active.manager == manager and not enabled() then handoff(self.active) end
+    if self.active and self.active.manager == manager and not enabled() then
+        if self.rescue then yield_rescue(self.rescue) else handoff(self.active) end
+    end
 end
 
 function M:destroy()
     -- The foundation owns the tree during teardown. Never revive a circle here.
-    self.active, self.view, self.remaining, self.line, self.line_parent = nil, nil, nil, nil, nil
+    self.active, self.view, self.remaining, self.line, self.line_parent, self.rescue = nil, nil, nil, nil, nil, nil
 end
 
 -- HUDInteraction:set_bar_valid unconditionally sets the circle image before
@@ -475,12 +670,7 @@ end
 -- consume only the image change, never attach a fake circle to the native HUD.
 local image_sink = {set_image=function() end}
 local function open(manager, channel, current, total, state, params, deadline)
-    local parent = H.runtime._root_panel
-    local v = M.view
-    if not v or v.parent ~= parent or not alive(v.root) then
-        v = {parent=parent}
-        M.view = v
-    end
+    local v = view_for(H.runtime._root_panel)
     v.manager, v.native, v.channel = manager, manager[channel.field], channel
     v.state, v.params, v.object = state, params, params and params.object
     v.deadline = deadline
@@ -488,8 +678,6 @@ local function open(manager, channel, current, total, state, params, deadline)
     if deadline == DEPLOY then
         v.validity = setmetatable({_interact_circle=image_sink}, {__index=v.native})
     end
-    local decimal = managers.localization:text("ky_interaction_decimal") == "," and "," or "."
-    if v.decimal ~= decimal then v.decimal, v.ticks = decimal, nil end
     if not M._paint(v, current, total, true) then return false end
     v.current, v.total = current, total
     M.active = v
@@ -571,6 +759,17 @@ local function install(channel)
     end
 end
 install(ACTION)
+-- A PostHook on pd_start_progress would already have constructed the ring.
+-- Leave pd_stop_progress intact: it restores the native custody timer.
+stock.pd_start_progress = original(HUDManager, "pd_start_progress", "lib/managers/hudmanager")
+if stock.pd_start_progress and original(HUDManager, "pd_stop_progress", "lib/managers/hudmanager")
+    and type(Hooks.PreHook)=="function" then
+    Hooks:PreHook(HUDManager, "pd_stop_progress", "KH_RescueStop", function(manager)
+        if M.rescue and M.rescue.manager == manager then M._retire(M.rescue) end
+    end)
+    routes.pd_stop_progress = HUDManager.pd_stop_progress
+    Hooks:OverrideFunction(HUDManager, "pd_start_progress", receive)
+end
 -- A missing or replaced timer relay must not disable normal object holds.
 for _, step in ipairs(steps) do
     local method = TIMER[step]

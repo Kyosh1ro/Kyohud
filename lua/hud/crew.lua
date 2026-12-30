@@ -119,6 +119,7 @@ function C:_compute_layout(parent_w, parent_h)
         state_h = state_h,
         card_w = card_w, card_h = card_h,
         gap = gap, total_w = total_w, offsets = {}, widths = {},
+        player_left = lp.x - lp.downs_column,
         parent_w = parent_w, parent_h = parent_h,
     }
 end
@@ -1082,6 +1083,7 @@ local function buff_exclusions(self, panel, rt)
     if band_top ~= nil then
         band.x = dx + lc.x
         band.w = lc.total_w
+        band.player_left = dx + lc.player_left
         band.y = band_top
         band.h = (dy + lc.y + lc.card_h) - band_top
         band.gap = 12 * lc.card_h / 120

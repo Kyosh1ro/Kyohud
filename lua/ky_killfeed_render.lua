@@ -572,6 +572,7 @@ local function project(p, source, node, kind, align, checked, suffix)
     if l and t and r and b and l > -math.huge and t > -math.huge and r < math.huge and b < math.huge
             and r > l and b > t then
         reserve(p, l - ox, t - oy, r - ox, b - oy, kind)
+        return p[p.count]
     end
 end
 
@@ -671,6 +672,42 @@ local function project_screen_box(hud, parent, origin, source, x, y, w, h, requi
         and r > l and b > t and finite_coord(px) and finite_coord(py) then
         return l - px, t - py, r - px, b - py
     end
+end
+
+-- Compare the nominal page with the same safe-area regions as combat.
+-- Never use its displaced position to decide whether it can return.
+local function page_contact(page, left, top, right, bottom)
+    if left < page.r and page.l < right and top < page.b and page.t < bottom then page.hit = true end
+end
+
+function KH:chat_caption_y(v, chat, parent)
+    local hud = managers.hud
+    if not hud or not alive(parent) then return end
+    local page = v.chat_page
+    local scale = self.settings.hud_scale
+    if not page or page.hud ~= hud or page.parent ~= parent or page.scale ~= scale
+            or self._pending_subtitle_layout then
+        v.chat_page = nil
+        local w, h = parent:w(), parent:h()
+        if not finite_coord(w) or not finite_coord(h) then return end
+        local x, y = v.parent:world_position()
+        local l, t, r, b = project_screen_box(hud, parent, parent, v.ws, x + v.x, y + v.home, v.w, v.h, true)
+        if not l then return end
+        -- Keep a whole page beneath the corner blocks, above the sight.
+        local corner = self.hud.layout.mission_objectives(w, h, scale, true, true)
+        if not corner then return end
+        local top = math.ceil(corner.objectives_y + corner.objectives_h) + 4
+        local target = math.ceil(v.home + (top - t) * v.h / (b - t))
+        if not finite_coord(target) or target < 0 or target + v.h > v.parent:h()
+                or b + (target - v.home) * (b - t) / v.h > h * .5 - 64 then return end
+        page = page or {}
+        v.chat_page = page
+        page.hud, page.parent, page.scale, page.w, page.h = hud, parent, scale, w, h
+        page.l, page.t, page.r, page.b, page.target = l, t, r, b, target
+    end
+    page.hit = false
+    chat:reserve(page, page_contact)
+    if page.hit then return page.target end
 end
 
 local function popup_bounds_in_feed(panel)
@@ -882,8 +919,8 @@ local function suspicion(p, module)
             return
         end
     end
-    project(p, ws, ring:child("suspicion_left"), "ring", nil, ring)
-    project(p, ws, ring:child("suspicion_right"), "ring", nil, ring)
+    local left = project(p, ws, ring:child("suspicion_left"), "ring", nil, ring)
+    local right = project(p, ws, ring:child("suspicion_right"), "ring", nil, ring)
     project(p, ws, ring:child("suspicion_detected"), "detected", .5, ring)
     local misc = module._misc_panel
     if visible(misc, ring) then
@@ -891,6 +928,7 @@ local function suspicion(p, module)
         project(p, ws, misc:child("hud_stealth_eye"), "eye", nil, misc)
         project(p, ws, misc:child("hud_stealth_exclam"), "exclamation", nil, misc)
     end
+    if left and right then return math.max(left.right, right.right) end
 end
 
 -- Only constrain a proposed move. Transparent teammate and interaction
@@ -936,6 +974,9 @@ local function hold_lane(hud, parent, w, h)
             and parent == modules.runtime._parent_panel then return v end
 end
 
+-- Meter and combat share the same lower edge of the sight and card gap.
+local METER_TOP, METER_GAP = 35, 8
+
 -- One collection per full draw, never in the intermediate animation callback.
 local function placement(hud, t, w, h, banner)
     local preview = hud._debug_preview_active
@@ -947,7 +988,9 @@ local function placement(hud, t, w, h, banner)
     end
     if p.ready then return p end
     p.ready, p.count, p.t, p.w, p.h = true, 0, t, w, h
-    p.buff_box, p.hold = nil, nil
+    p.buff_box, p.hold, p.chat, p.chat_top = nil, nil, nil, nil
+    p.meter_half, p.meter_bottom, p.dial_right = nil, nil, nil
+    p.page_bottom, p.buff_prefix = nil, nil
     p.hud, p.parent, p.space = managers.hud, hud._combat_parent, hud._combat_space
     local fixed = hud._fixed_score
     if fixed then
@@ -974,6 +1017,23 @@ local function placement(hud, t, w, h, banner)
     -- Native page changes and the stock popup must clear on the first frame,
     -- including release. Poll only hosts without the coalesced presenter.
     p.instant, p.was_obstructed = p.was_obstructed or region or queue or p.eye, region or queue or p.eye
+    local chat = desktop and hud.hud and hud.hud.chat
+    if chat and chat.owner then
+        local before = p.count
+        pcall(chat.reserve, chat, p, reserve)
+        if p.count > before then
+            -- Messages precede the wider editor. Keep the top of the
+            -- first visible region even when both are on screen.
+            p.chat, p.instant, p.was_obstructed = p[p.count], true, true
+            p.chat_top = p[before + 1].top
+            -- Leave a lane above the cards for a reading between draws.
+            local meter = hud.settings.enable_suspicion and hud.hud.suspicion
+            if meter then
+                p.meter_half = math.ceil(meter.max_width * .5) + 5
+                p.meter_bottom = math.ceil(h * .5 + METER_TOP) + meter.max_height + METER_GAP
+            end
+        end
+    end
     local hold = desktop and hold_lane(hud, p.parent, w, h)
     if hold then
         -- Both native prompts span the safe root. Their cancel/invalid text
@@ -989,9 +1049,18 @@ local function placement(hud, t, w, h, banner)
     elseif p.native and popup and popup_hud == p.hud then
         pcall(notification, p)
     end
-    if p.native and dial and not p.eye then pcall(suspicion, p, dial) end
+    if p.native and dial and (p.chat or not p.eye) then
+        -- With chat, the notices can sit beside an already running dial.
+        -- Keep the broad fallback unless both native halves were projected.
+        local ok, edge = pcall(suspicion, p, dial)
+        if p.chat and ok and edge then
+            p.dial_right = edge + 4
+            p.eye = nil
+        end
+    end
     if region and region.parent == p.parent then
         local l, top, r, bottom = region.l, region.t, region.r, region.b
+        if p.chat and bottom < h * .5 - 64 then p.page_bottom = bottom end
         if region.advance then
             reserve(p, l + region.inset1, top, r - region.inset1, bottom - region.advance, "caption")
             reserve(p, l + region.inset2, top + region.advance, r - region.inset2, bottom, "caption")
@@ -1005,7 +1074,10 @@ local function placement(hud, t, w, h, banner)
 end
 
 local function overlaps(box, left, right, top, bottom)
-    return left < box.right and right > box.left and top < box.bottom and bottom > box.top
+    -- A projecting hold tile can leave a subpixel gap without intersecting.
+    -- Apply the same clearance to the preferred lane as to a displaced row.
+    local edge = box.kind == "hold" and box.bottom + 4 or box.bottom
+    return left < box.right and right > box.left and top < edge and bottom > box.top
 end
 
 local function free(p, left, right, top, bottom, dy, replacing)
@@ -1015,7 +1087,7 @@ local function free(p, left, right, top, bottom, dy, replacing)
     -- an otherwise valid free strip on the opposite side of the screen.
     if left < p.w * .5 + 64 and right > p.w * .5 - 64 then
         local center = p.h * .5
-        if top < center + 64 and bottom > center - 64 then return false end
+        if top < (p.meter_bottom or center + 64) and bottom > center - 64 then return false end
         if (top - dy >= center and bottom <= center) or (bottom - dy <= center and top >= center) then
             return false
         end
@@ -1040,6 +1112,13 @@ local function clear_group(p, parts, dy)
         if not free(p, a.left, a.right, a.top, a.bottom, dy) then return false end
     end
     return true
+end
+
+local function collect_guards(p)
+    if p.native and not p.guarded then
+        p.guarded = true
+        pcall(guards, p)
+    end
 end
 
 local function destination(p, left, right, top, bottom, previous, parts)
@@ -1067,10 +1146,7 @@ local function destination(p, left, right, top, bottom, previous, parts)
         end
     end
     if not hit and (not parts or clear_group(p, parts, 0)) then return 0 end
-    if p.native and not p.guarded then
-        p.guarded = true
-        pcall(guards, p)
-    end
+    collect_guards(p)
     local best, cost
     for i = 1, p.count do
         local box = p[i]
@@ -1121,19 +1197,87 @@ local function move(track, t, target, immediate)
     return sample(track, t)
 end
 
--- Only when a hold closes the last vertical lane. Split on whole slot
+-- An upper caption can close the staggered plan above a long chat.
+-- Fit whole slots into two right-hand rows, from the end (including +N).
+-- Any remaining prefix goes on the left, beside the intact notice stack.
+local function suffix_start(slots, last, width)
+    local edge = slots[last].x + slots[last].w * .5
+    local first = last + 1
+    while first > 1 do
+        local slot = slots[first - 1]
+        if edge - (slot.x - slot.w * .5) > width then break end
+        first = first - 1
+    end
+    return first
+end
+
+local function page_flanks(p, offset, layout, box)
+    local slots, n = layout.positions, layout.slot_count
+    local step = math.ceil(box.bottom - box.top) + 6
+    local shift = math.ceil(p.page_bottom + 4 - box.top)
+    local upper = math.max(p.w * .5 + 64, p.dial_right or 0)
+    local lower = upper
+    if p.meter_half and box.bottom + shift + step + 4 > p.h * .5 + METER_TOP then
+        lower = math.max(lower, p.w * .5 + p.meter_half)
+    end
+    -- Keep one unit of slack for rounding the horizontal translation.
+    local first, second = suffix_start(slots, n, p.w - 5 - upper), n + 1
+    if first > 1 then
+        second = suffix_start(slots, n, p.w - 5 - lower)
+        if second > n then return end
+        first = suffix_start(slots, second - 1, p.w - 5 - upper)
+    end
+    local count, prefix = p.count
+    for j = 1, 3 do
+        local from = j == 1 and 1 or j == 2 and first or second
+        local last = j == 1 and first - 1 or j == 2 and second - 1 or n
+        if last >= from then
+            local l = slots[from].x - slots[from].w * .5
+            local r = slots[last].x + slots[last].w * .5
+            local dx = math.ceil((j == 1 and 4 or j == 2 and upper or lower) - l)
+            if j == 3 then shift = shift + step end
+            l, r = l + dx, r + dx
+            if r > p.w - 4 or not free(p, l, r, box.top, box.bottom, shift, box) then break end
+            local lift = j < 3 and second <= n and step or 0
+            for i = from, last do slots[i].dx, slots[i].lift = dx, lift end
+            if last == n then
+                box.left, box.top, box.right, box.bottom = l, box.top + shift, r, box.bottom + shift
+                layout.flanked, p.buff_prefix = true, prefix
+                p.buffs.target = p.buffs.target + shift
+                return offset + shift
+            end
+            reserve(p, l, box.top + shift, r, box.bottom + shift, "buffs")
+            if j == 1 then prefix = p[p.count] end
+        end
+    end
+    p.count = count
+end
+
+-- A hold or chat can close the last vertical lane. Split on whole slot
 -- boundaries, using measured widths, preserving order and the existing +N.
 -- Integer translations keep the two snapped edges of each timer intact.
-local function flank_buffs(p, offset)
+local function flank_buffs(p, offset, chat)
     local hold, box, layout = p.hold, p.buff_box, RENDER_CACHES.layout
     if layout.flanked then return end
     local slots, n = layout.positions, layout.slot_count
-    local target = math.floor(offset + hold.top - 8 - box.bottom)
-    local step = math.ceil(box.bottom - box.top) + 8
+    -- Flank the prompt on both sides, or keep the entire row to the
+    -- right of chat. The final group always carries the overflow cell.
     local count = p.count
-    -- One line where possible, at most two on wide rows. Test all groups
-    -- against this draw's guards before activating the per-slot offsets.
-    for groups = 2, 4, 2 do
+    -- With a hold, a tall history closes only the left lane. Place the
+    -- four groups right / both / right in reading order, leaving room
+    -- for the banner and medal below the objectives. Fall back to the
+    -- symmetric split if the extra right lane is obstructed.
+    local stagger = not chat and p.chat_top and p.chat_top < hold.top
+    for attempt = 1, (chat or stagger) and 3 or 2 do
+        local asymmetric = stagger and attempt == 2
+        local groups = chat and attempt or (attempt == 1 and 2 or 4)
+        local gap = groups == 4 and 4 or 8
+        local step = math.ceil(box.bottom - box.top) + gap
+        local edge_y = chat and chat.bottom - 4 or hold.top - gap
+        if not chat and p.chat_top then
+            edge_y = math.min(edge_y, p.chat_top - gap + (asymmetric and step or 0))
+        end
+        local target = math.floor(offset + edge_y - box.bottom)
         local span = (box.right - box.left + layout.gap) / groups
         local first = 1
         for j = 1, groups do
@@ -1143,9 +1287,27 @@ local function flank_buffs(p, offset)
             if last >= first then
                 local l = slots[first].x - slots[first].w * .5
                 local r = slots[last].x + slots[last].w * .5
-                local dx = j % 2 == 1 and math.floor(hold.bar_left - 8 - r) or math.ceil(hold.bar_right + 8 - l)
-                local lift = j <= groups - 2 and step or 0
+                local left, lift
+                if chat then
+                    lift = (groups - j) * step
+                elseif asymmetric then
+                    left = j == 2
+                    lift = j == 1 and step * 2 or (j < 4 and step or 0)
+                else
+                    left = j % 2 == 1
+                    lift = j <= groups - 2 and step or 0
+                end
                 local dy = target - offset - lift
+                local dx
+                if chat then
+                    -- Keep the strip just below chat free for the cards. A
+                    -- tall row that reaches the reticle must clear it on X.
+                    local x = math.max(chat.right + 8, box.left, p.dial_right or 0)
+                    if p.meter_half then x = math.max(x, p.w * .5 + p.meter_half)
+                    elseif box.top + dy < p.h * .5 + 64 then x = math.max(x, p.w * .5 + 64) end
+                    dx = math.ceil(x - l)
+                elseif left then dx = math.floor(hold.bar_left - 8 - r)
+                else dx = math.ceil(hold.bar_right + 8 - l) end
                 l, r = l + dx, r + dx
                 if l < 4 or r > p.w - 4 or not free(p, l, r, box.top, box.bottom, dy, box) then break end
                 for i = first, last do slots[i].dx, slots[i].lift = dx, lift end
@@ -1186,7 +1348,16 @@ function KH:ClassicOffset(key, w, h, x, y, width, height, band)
     if key == "buffs" then
         reserve(p, x, y + offset, x + width, y + height + offset, key)
         p.buff_box = p[p.count]
-        if not target and p.hold then return flank_buffs(p, offset) or offset end
+        -- Even a clear nominal row can leave no lane for the cards below
+        -- the hold. Check native guards before trying a lateral move.
+        if p.hold and p.page_bottom and (target ~= 0 or (self.settings.enable_killfeed and #self._kills > 0)) then
+            collect_guards(p)
+            local shift = page_flanks(p, offset, RENDER_CACHES.layout, p.buff_box)
+            if shift then return shift end
+        end
+        if not target then
+            return (p.hold and flank_buffs(p, offset)) or (p.chat and flank_buffs(p, offset, p.chat)) or offset
+        end
     end
     return offset
 end
@@ -1635,7 +1806,7 @@ function KH:suspicion_top(parent, w, h, width, height)
     end
     local hold = hold_lane(self, parent, w, h)
     if hold then top = math.min(top, hold.prompt_top) end
-    local y = math.floor(top - height - 8)
+    local y = math.floor(top - height - METER_GAP)
     if p then
         local left, right = (w - width) * .5, (w + width) * .5
         -- Include the immediate-mode cards and any overlapping medal. Never
@@ -1643,12 +1814,12 @@ function KH:suspicion_top(parent, w, h, width, height)
         for i = 1, p.count do
             local a = p[i]
             if a.kind ~= "cards" and overlaps(a, left, right, y, y + height + 4) then
-                y = math.floor(a.top - height - 8)
+                y = math.floor(a.top - height - METER_GAP)
             elseif not row and a.kind == "cards" then
-                y = math.min(y, math.floor(a.top - height - 8))
+                y = math.min(y, math.floor(a.top - height - METER_GAP))
             end
         end
-        if y < top - height - 9 then
+        if y < top - height - METER_GAP - 1 then
             for i = 1, p.count do
                 if overlaps(p[i], left, right, y, y + height) then return end
             end
@@ -1659,10 +1830,10 @@ function KH:suspicion_top(parent, w, h, width, height)
         -- reservations. A presenter change above may have cleared the page.
         local page = self._subtitle_bounds
         if page and page.parent == parent and page:intersects((w - width) * .5, y, width, height + 4) then
-            y = math.floor(page.t - height - 8)
+            y = math.floor(page.t - height - METER_GAP)
         end
     end
-    if y >= h * .5 + 35 and y + height < h - 16 then return y end
+    if y >= h * .5 + METER_TOP and y + height < h - 16 then return y end
 end
 
 function KH:render_killfeed(panel, w, h, size, alpha, radius)
@@ -1859,6 +2030,12 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             if p.hold and (banner_active or medal_card_active) then
                 stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(p.hold.bar_left - 4 - half)))
             end
+            if p.meter_half then
+                stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(center - p.meter_half - half)))
+            end
+            if p.buff_prefix and p.chat_top < h * .5 + METER_TOP then
+                stack_x = math.max(stack_x, math.ceil(p.buff_prefix.right + half + 8))
+            end
             local parts = p.parts
             parts.count = 0
             -- Reserve maximum intro extents through the entire fade so the
@@ -1897,8 +2074,33 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             -- A shorter row may itself fit below the page, leaving no room
             -- for the cards. Reuse this draw's obstacles, never re-read them.
             if not target and p.hold and p.buff_box and visible_count > 0 then
+                local layout, box = RENDER_CACHES.layout, p.buff_box
+                -- Try the narrow lane under the icon before splitting the buffs.
+                -- Move whole pixels, leaving the nominal slots and pinned score alone.
+                local dy = p.hold.bottom + 4 - feed_y
+                local push = math.ceil(bottom + dy + 1 - box.top)
+                if not layout.flanked and push > 0 and push < item_h
+                        and free(p, box.left, box.right, box.top, box.bottom, push, box) then
+                    local y1, y2 = box.top, box.bottom
+                    box.top, box.bottom = y1 + push, y2 + push
+                    if clear_group(p, parts, dy) then
+                        layout.offset = layout.offset + push
+                        p.buffs.target = p.buffs.target + push
+                        target = dy
+                    else
+                        box.top, box.bottom = y1, y2
+                    end
+                end
+            end
+            if not target and (p.hold or p.chat) and p.buff_box and visible_count > 0 then
                 local layout = RENDER_CACHES.layout
-                local offset = flank_buffs(p, layout.offset)
+                local offset = p.hold and flank_buffs(p, layout.offset)
+                -- If only the notices hit chat, try the independent move
+                -- below instead of disturbing an otherwise readable row.
+                if not offset and p.chat and not layout.flanked and (notices_count == 0
+                        or not destination(p, card_row_x, row_right, feed_y, bottom, p.feed.target)) then
+                    offset = flank_buffs(p, layout.offset, p.chat)
+                end
                 if offset then
                     layout.offset = offset
                     target = destination(p, left, right, top, group_bottom, p.feed.target, parts)
@@ -1907,18 +2109,28 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             local notices = target
             -- A very short workspace can have less than the preferred
             -- padding left. Test both hard limits with all guards intact.
-            local upper = h * .5 + 64 - feed_y
+            local upper = (p.meter_bottom or h * .5 + 64) - feed_y
             local lower = h - 4 - bottom
+            local tight
             if not target and visible_count > 0 then
                 if clear_group(p, parts, upper) then target = upper
-                elseif clear_group(p, parts, lower) then target = lower end
+                elseif clear_group(p, parts, lower) then target = lower
+                elseif p.chat and self._fixed_score then
+                    -- The strip between the editor and a tall total can fit
+                    -- the cards but not their usual gap. Keep every guard.
+                    local dy = (p.chat.bottom + self._fixed_score.top - item_h) * .5 - feed_y
+                    if free(p, card_row_x, row_right, feed_y, bottom, dy) then
+                        tight = dy
+                        if notices_count == 0 then target = dy end
+                    end
+                end
                 notices = target
             end
             if (not target or (target ~= 0 and not p.eye)) and visible_count > 0 and notices_count > 0 then
                 -- A popup can clip just the new inner edge. Prefer a shorter
                 -- row translation when the stack can clear it independently.
                 parts.count = notices_count
-                local dy = destination(p, card_row_x, row_right, feed_y, bottom, p.feed.target)
+                local dy = destination(p, card_row_x, row_right, feed_y, bottom, p.feed.target) or tight
                 if not dy and free(p, card_row_x, row_right, feed_y, bottom, upper) then dy = upper end
                 if not dy then dy = lower end
                 if (not target or math.abs(dy) < math.abs(target))

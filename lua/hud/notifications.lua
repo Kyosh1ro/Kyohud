@@ -108,8 +108,11 @@ local function side(e,name,x,w,h,opacity,fade)
     if not alive(p) or panel:child(name)~=p or p:parent()~=panel or not p:visible()
         or not shape(p,x,0,w,h) then return false end
     local c=p:color()
+    -- The two local alphas are already bytes. Their product need not be:
+    -- color().a may return the composited byte rather than the float product.
+    local effective=opacity*fade
     return near(p:alpha(),opacity) and near(c.r,BG_R) and near(c.g,BG_G) and near(c.b,BG_B)
-        and near(c.a,opacity*fade)
+        and (near(c.a,effective) or near(c.a,math.floor(effective*255+.5)/255))
 end
 
 local function margins(v)
@@ -146,7 +149,7 @@ local function margins(v)
     return parent,-px,t-py,width,b-t,l,r
 end
 
-local function extend(v,alpha)
+function M.extend_margins(v,alpha)
     if M.retiring and not M:retry_edges() then return end
     local parent,x,y,w,h,l,r=margins(v)
     if not parent or parent==true then return parent end
@@ -174,10 +177,26 @@ local function backdrop(v,alpha)
     local bg=v.gradient
     if not alive(bg) or bg:parent()~=v.panel or v.panel:child("notice_gradient")~=bg
         or not bg:visible() or not near(bg:alpha(),1) or bg:layer()~=0 then return false end
-    local ok,wide=pcall(extend,v,alpha)
+    local ok,wide=pcall(M.extend_margins,v,alpha)
     if not ok or not wide then drop_edges(v) end
-    -- With unqualified margins show one deliberately inset, symmetric plate.
-    local x=ok and wide and 0 or v.inset
+    -- An unqualified fullscreen script must not turn a strong, opaque edge
+    -- into a crop at the safe-area boundary. Fade out before either edge;
+    -- keep the same text, stroke, surface, queue position and animation clock.
+    local soft=not (ok and wide)
+    local x=0
+    if bg.set_gradient_points then
+        if soft~=v.soft then
+            if soft and not v.soft_points then
+                local edge=math.min(.04,(v.padding-22*v.scale)/v.width)
+                local a=v.wide_points
+                v.soft_points={0,Color(0,BG_R,BG_G,BG_B),edge,a[2],.52,a[4],1-edge,a[6],1,Color(0,BG_R,BG_G,BG_B)}
+            end
+            if bg:set_gradient_points(soft and v.soft_points or v.wide_points)==false then return false end
+            v.soft=soft
+        end
+    elseif soft then
+        x=v.inset
+    end
     local w,h=v.width-2*x,v.panel:h()
     if shape(bg,x,0,w,h) then return true end
     bg:set_shape(x,0,w,h)
@@ -359,8 +378,10 @@ local function compose(v, title, body)
         local x = math.max(w*.052,(w-1440*e)/2)
         v.inset=math.floor(math.min(w*.02,x-24*e)+.5)
         v.top=origin(top,p:y())
+        v.scale,v.soft,v.soft_points=e,false,nil
+        v.wide_points={0,Color(LEFT_ALPHA,BG_R,BG_G,BG_B),.52,Color(.67,BG_R,BG_G,BG_B),1,Color(RIGHT_ALPHA,BG_R,BG_G,BG_B)}
         v.gradient=p:gradient({name="notice_gradient",x=0,y=0,w=w,h=height,layer=0,orientation="horizontal",
-            gradient_points={0,Color(LEFT_ALPHA,BG_R,BG_G,BG_B),.52,Color(.67,BG_R,BG_G,BG_B),1,Color(RIGHT_ALPHA,BG_R,BG_G,BG_B)}})
+            gradient_points=v.wide_points})
         strip(p,"notice_band_1",x-19*e,10*e,5*e,50*e,gold,9*e)
         local split = title and title ~= "" and math.floor(27*e+.5) or 0
         v.split,v.band_height=split,height

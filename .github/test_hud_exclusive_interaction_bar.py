@@ -469,7 +469,19 @@ class InteractionBar(unittest.TestCase):
                 local b=bar()
                 local t,s=b:child('track'),b:child('seconds')
                 local edge=t:x()+t:w()
-                assert(t:x()==22 and b:child('fill'):x()==t:x(), 'expected 33 px left inset at 1080p')
+                assert(t:x()==40 and b:child('fill'):x()==t:x())
+                local tile,bg=b:child('tile'),b:child('bg')
+                assert(tile:w()==36 and tile:h()==b:h() and tile:x()+tile:w()==bg:x())
+                assert(bg:y()==7 and bg:h()==22 and bg:w()+bg:x()==b:w())
+                assert(bg:center_y()==t:center_y() and bg:x()+4==t:x())
+                for _,name in ipairs({'top','bottom','right'}) do
+                    local edge=b:child(name)
+                    assert(edge:visible() and edge:alpha()>0 and edge:color().a>0 and edge:layer()>bg:layer())
+                    assert(edge:x()+edge:w()==b:w() and edge:y()>=bg:y())
+                    if name=='right' then assert(edge:w()==1 and edge:h()==bg:h()-2)
+                    else assert(edge:x()==bg:x() and edge:h()==1) end
+                end
+                assert(b:child('top'):y()==bg:y() and b:child('bottom'):y()==bg:y()+bg:h()-1)
                 assert(s:x()-edge==4 and b:w()-s:x()-s:w()==4)
                 for _, current in ipairs({0,total-1.05,total}) do
                     manager:set_interaction_bar_width(current,total)
@@ -508,7 +520,7 @@ class InteractionBar(unittest.TestCase):
                         assert(fill:visible() and fill:w()/track:w()==0.5625)
                         local c = fill:color()
                         assert(c.a==1 and c.r==0.35 and c.g==0.70 and c.b==0.95, 'expected KyoHUD blue')
-                        assert(b:w()==360 and b:h()==22 and track:h()==4, 'expected a slim interaction bar')
+                        assert(b:w()==376 and b:h()==36 and track:h()==4, 'slim track and projecting icon')
                         assert(track:center_y()==b:h()/2 and fill:center_y()==track:center_y())
                         assert(seconds:visible() and seconds:text()==expected and seconds:align()=='center')
                         local tx,ty,tw,th = seconds:text_rect()
@@ -548,7 +560,7 @@ class InteractionBar(unittest.TestCase):
             function prompt:size() sizes=sizes+1; return self._w,self._h end
             for i=1,20 do manager:set_interaction_bar_width(0,8) end
             assert(showing() and shapes==100 and sizes==40 and scalars==0, shapes..'/'..sizes..'/'..scalars)
-            b:child('track').shape=function() return 22,9,nil,4 end
+            b:child('track').shape=function() return 40,16,nil,4 end
             manager:set_interaction_bar_width(4,8)
             assert(not showing() and starts==1 and native._interact_circle:color().r==.5)
         ''')
@@ -637,9 +649,12 @@ class GameRelayTests(unittest.TestCase):
             local function unused() end
             TweakData._init_pd2({hud_icons=icons,_setup_point_of_no_returns=unused,
                 _setup_scene_poses=unused,_setup_scene_pose_items=unused})
+            local nimble={texture='guis/textures/pd2/skilltree_2/icons_atlas_2',texture_rect={800,320,80,80}}
             local expected={intimidate='equipment_cable_ties',intimidate_and_search='equipment_cable_ties',
                 drill_jammed='equipment_drill',security_station='equipment_hack_ipad',revive='interaction_help',
-                free='interaction_free',first_aid_kit='equipment_first_aid_kit',pick_lock_easy='equipment_bank_manager_key',
+                free='interaction_free',first_aid_kit='equipment_first_aid_kit',pick_lock_easy=nimble,
+                open_door_with_keys='equipment_bank_manager_key',man_trunk_picklock=nimble,
+                trai_hold_picklock_toolsafe=nimble,pick_lock_hard_no_skill=nimble,lockpick_locker=nimble,
                 take_ticket='equipment_ticket',take_tape='equipment_tape',corpse_dispose='equipment_body_bag',
                 bodybags_bag='equipment_bodybags_bag',grenade_crate='equipment_grenade_crate',sentry_gun='equipment_sentry',
                 sentry_gun_revive='equipment_sentry',spy_camera_pickup='equipment_spy_camera',
@@ -649,7 +664,7 @@ class GameRelayTests(unittest.TestCase):
                 cas_start_drill='equipment_drill',driving_drive='pd2_car',carry_drop='pd2_loot',
                 hold_open_vault='pd2_door',disarm_bomb='pd2_c4',gage_assignment='pd2_loot',
                 hold_open_door='pd2_door',reboot_computer='pd2_computer',huge_lance='equipment_drill',
-                pent_pick_lock='equipment_generic_key',pent_glass_cutting='equipment_glasscutter',
+                pent_pick_lock=nimble,pent_glass_cutting='equipment_glasscutter',
                 hold_born_untie='interaction_free',cash_register='interaction_money_wrap',
                 hold_cut_cable='pd2_wirecutter',trai_fix_cable='pd2_fix',sand_help_vlad='interaction_help',
                 hold_open_bomb_case='pd2_c4',hold_search_c4='pd2_generic_look',
@@ -670,9 +685,10 @@ class GameRelayTests(unittest.TestCase):
                 hold_take_diamond_briefcase='interaction_diamond',uno_hold_pku_gold='interaction_gold',
                 gen_pku_body='equipment_body_bag',ranc_turret_part_carry='equipment_sentry',
                 trai_printing_plates_carry='equipment_plates',pent_gnome_carry='pd2_loot',
-                invisible_interaction_open='pd2_generic_interact',
-                corpse_alarm_pager={texture='guis/dlcs/deep/textures/pd2/pre_planning/preplan_icon_types',
-                    texture_rect={96,48,48,48}}}
+                invisible_interaction_open={texture='guis/dlcs/deep/textures/pd2/pre_planning/preplan_icon_types',
+                    texture_rect={0,192,48,48}},
+                corpse_alarm_pager={texture='guis/textures/pd2/specialization/icons_atlas',
+                    texture_rect={64,256,64,64}}}
             local retained
             covered={}
             for id, data in pairs(catalog) do
@@ -687,10 +703,12 @@ class GameRelayTests(unittest.TestCase):
                     local symbol=assert(bar():child('icon'),id..' has no icon')
                     retained=retained or symbol
                     assert(symbol==retained and symbol:visible() and symbol:alpha()==1 and symbol:parent()==bar())
-                    assert(symbol:w()>=18 and symbol:w()==symbol:h() and symbol:layer()>bar():child('bg'):layer())
+                    assert(symbol:w()==32 and symbol:w()==symbol:h() and symbol:layer()>bar():child('tile'):layer())
+                    local tint=symbol:color()
+                    assert(tint.b==1 and tint.r<tint.g and tint.g<tint.b and tint.a==1)
                     assert(symbol:x()>0 and symbol:x()+symbol:w()<bar():child('track'):x())
                     assert(symbol:y()>0 and symbol:y()*2+symbol:h()==bar():h())
-                    local art=icons[expected[id]] or expected[id]
+                    local art=data.action_text_id=='hud_action_picking_lock' and nimble or icons[expected[id]] or expected[id]
                     if art then
                         assert(symbol:texture_name()==art.texture,id..' wrong atlas')
                         for i=1,4 do assert(symbol._texture_rect[i]==art.texture_rect[i],id..' wrong crop') end

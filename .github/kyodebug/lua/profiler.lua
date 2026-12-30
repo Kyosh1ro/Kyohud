@@ -16,7 +16,8 @@ local blocked, next_check
 -- profiler. A malformed selection never silently starts the automatic windows.
 local options = { arrival="enable_crew", vitals="enable_player", ability="enable_equipment",
     bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives",
-    announcement="enable_hud_foundation", peer="enable_crew", interaction="enable_interaction_bar" }
+    announcement="enable_hud_foundation", peer="enable_crew", interaction="enable_interaction_bar",
+    flicker="enable_hud_foundation", chat="enable_wide_chat" }
 local function selection()
     if type(ModPath) ~= "string" or not io or type(io.open) ~= "function" then return end
     local f = io.open(ModPath .. "r12_capture.txt", "rb")
@@ -343,6 +344,31 @@ local function watch_focus(c, hud)
     phase("native_visibility", "release", "native_release")
     phase("runtime", "_apply_native_priority", "priority")
     phase("runtime", "_coordinate_h5_native_duplicates", "coordination")
+    if focus == "chat" then
+        -- Observe only KyoHUD methods. Never wrap HUDChat itself, its
+        -- receiver slot, the input callbacks or the message dispatcher.
+        phase("chat", "layout", "chat_layout")
+        phase("chat", "reserve", "chat_reserve")
+        phase("chat", "refresh", "chat_refresh")
+        phase("chat", "release", "chat_release")
+        -- The score and buffs share one footer sample. Count recovery redraws
+        -- separately; a stable footer should not need one.
+        phase("crew", "get_buff_exclusions", "crew_bounds")
+        phase("crew", "_settle_combat_layout", "crew_settle")
+        watch(c, c.kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
+        watch(c, c.kh, "MeasureCombatInk", "core", "score_ink")
+        -- Both overlays follow the chat even between full combat draws.
+        phase("subtitles", "publish", "subtitle_page")
+        phase("subtitles", "step", "subtitle_step")
+        phase("suspicion", "paint", "suspicion_paint")
+        watch(c, c.kh, "chat_caption_y", "ky_killfeed_render", "chat_caption")
+        watch(c, c.kh, "suspicion_top", "ky_killfeed_render", "suspicion_place")
+        watch(c, c.kh, "RequestFeedLayout", "ky_killfeed_render", "feed_request")
+        watch(c, c.kh, "ClassicOffset", "ky_killfeed_render", "combat_offset")
+        watch(c, c.kh, "render_killfeed", "ky_killfeed_render", "killfeed")
+        watch(c, c.kh, "animate_killfeed", "ky_killfeed_render", "feed_motion")
+        watch(c, c.kh, "animate_placement", "ky_killfeed_render", "placement_motion")
+    end
     if focus == "interaction" then
         -- Observe the owned rendering only. The identity of each manager
         -- relay and HUDInteraction writer is checked on every takeover.
@@ -350,12 +376,15 @@ local function watch_focus(c, hud)
         phase("interaction", "_bind_icon", "hold_icon")
         phase("interaction", "_retire", "hold_retire")
         phase("interaction", "animate_end", "hold_fade")
+        phase("interaction", "_open_rescue", "rescue_open")
+        phase("interaction", "helper_changed", "rescue_helper")
+        phase("interaction", "advance_rescue", "rescue_step")
         phase("suspicion", "paint", "suspicion_paint")
         watch(c, c.kh, "suspicion_top", "ky_killfeed_render", "suspicion_place")
         watch(c, c.kh, "render_killfeed", "ky_killfeed_render", "killfeed")
         watch(c, c.kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
     end
-    if focus == "arrival" or focus == "bag" or focus == "vitals" or focus == "ability" or focus == "peer" then
+    if focus == "arrival" or focus == "bag" or focus == "vitals" or focus == "ability" or focus == "peer" or focus == "flicker" then
         phase("runtime", "_sync_local_backdrop", "backdrop")
         phase("runtime", "_verify_local_backdrop", "backdrop_check")
         phase("player", "update", "player", true)
@@ -491,6 +520,7 @@ local function watch_focus(c, hud)
         phase("notifications", "advance_announcement", "announcement_frame")
         phase("notifications", "layout_announcement", "announcement_layout")
         phase("notifications", "retry_edges", "announcement_edges")
+        phase("notifications", "extend_margins", "announcement_margins")
     end
 end
 
@@ -520,6 +550,11 @@ local function finish(reason)
     local sources = ""
     if focus then
         sources = string.format(" first_refusal=%s refusals=%d", c.first_refusal or "none", c.refusals)
+        if c.blocks then
+            local f=c.blocks
+            sources=sources..string.format(" player_drops=%d player_returns=%d crew_drops=%d crew_returns=%d local_held=%d->%d foundation=%d rebuilt=%d player_cert=%d",
+                f.player_drops,f.player_returns,f.crew_drops,f.crew_returns,f.before,f.after,f.foundation,f.rebuilt,f.certified)
+        end
         if c.short_checked then
             sources = sources .. string.format(" short_checked=%d short_full=%d", c.short_checked, c.short_full)
         end
@@ -685,7 +720,13 @@ end
 -- publication, not the native writer, transport, or events before a live HUD.
 -- Never look up a panel or mutate a source to qualify the diagnostic.
 local function qualifies(kh, hud, key, a, b, d, e)
+    if focus == "chat" then
+        local m = kh.hud.chat
+        return a == true and not hud._chat_focus and m and m.owner and hud._hud_chat == m.owner
+            and hud._hud_chat_ingame == m.owner and owned(method(m, "layout"), "hud/chat")
+    end
     if focus == "interaction" then
+        if key == "pd_start_progress" and (a ~= 0 or d ~= "debug_interact_being_revived" or e ~= "interaction_help") then return false end
         return finite(a) and finite(b) and b > 0 and owned(method(kh.hud.interaction, "_paint"), "hud/interaction")
     end
     if focus == "vip" then return a == "vip" and b == true end
@@ -771,6 +812,49 @@ local function tab(hud)
     end
 end
 
+-- Sample at the next HUD update boundary, never halfway through a hide /
+-- restore pass. No clock, tree walk, names or log output while waiting.
+local flicker
+local function root_shown(p)
+    return p and alive(p) and p:visible() and p:alpha()>0 or false
+end
+local function observe_blocks(kh, t)
+    local h, rt = kh.hud, kh.hud.runtime
+    if not flicker then
+        if source_problem(kh, rt) then blocked=true; return end
+        flicker = {until_t=t+600, samples=0, player_drops=0, player_returns=0, crew_drops=0, crew_returns=0}
+    end
+    local f=flicker
+    if not current and (t>=f.until_t or f.samples>=90000) then focus_done=true; return end
+    f.samples=f.samples+1
+    if rt._disabled or rt._freeflight or not active(kh) then
+        f.player,f.crew=nil,nil
+        return
+    end
+    local base=root_shown(rt._root_panel)
+    local player=base and root_shown(h.player and h.player._root)
+    local crew=base and root_shown(h.crew and h.crew._root)
+    local held=rt._h5_groups and rt._h5_groups.local_p_p and 1 or 0
+    local lost_player=f.player and not player
+    local lost_crew=f.crew and not crew
+    if not current and (lost_player or lost_crew) then
+        start(kh,t,"flicker")
+        if not current then return end
+        current.blocks=f
+        f.before,f.after=f.held,held
+        f.foundation=base and 1 or 0
+        f.rebuilt=rt._generation~=f.generation and 1 or 0
+        f.certified=h.player and h.player._render_verified and 1 or 0
+    end
+    if current then
+        if lost_player then f.player_drops=f.player_drops+1 end
+        if lost_crew then f.crew_drops=f.crew_drops+1 end
+        if f.player==false and player then f.player_returns=f.player_returns+1 end
+        if f.crew==false and crew then f.crew_returns=f.crew_returns+1 end
+    end
+    f.player,f.crew,f.held,f.generation=player,crew,held,rt._generation
+end
+
 local function update(hud, t)
     if focus_done then return end
     if not managers or managers.hud ~= hud then
@@ -782,7 +866,7 @@ local function update(hud, t)
         if focus_done then return end
         vital_health, vital_armor = nil, nil
         owner, warm, last, next_check = hud, nil, nil, nil
-        used, blocked = {}, false
+        used, blocked, flicker = {}, false, nil
         anchor, last_count, combat_windows = nil, nil, 0
     end
     if blocked or (not current and serial >= MAX_CAPTURES) then return end
@@ -796,8 +880,8 @@ local function update(hud, t)
     last = t
     if current and t >= current.until_t then finish("elapsed") end
     if current and current.frames >= (focus and 1200 or MAX_FRAMES) then finish("frame_limit") end
-    if focus and not current then return end
-    if not current then
+    if focus_done or (focus and focus ~= "flicker" and not current) then return end
+    if not focus and not current then
         if serial >= MAX_CAPTURES then return end
         -- Waiting for a live player or a later combat event: no profiling clocks.
         if next_check and t < next_check and (not warm or used.start or t < warm + WARMUP) then
@@ -810,6 +894,7 @@ local function update(hud, t)
     local kh = target(hud)
     if not kh then
         finish("player_lost")
+        if flicker then flicker.player, flicker.crew = nil, nil end
         warm = nil
         return
     end
@@ -825,6 +910,10 @@ local function update(hud, t)
         return
     end
     if focus then
+        if focus == "flicker" then
+            local ok=pcall(observe_blocks,kh,t)
+            if not ok then finish("unreadable"); blocked=true; return end
+        end
         if not active(kh) then finish("disabled"); return end
     else
         warm = warm or t
@@ -868,12 +957,12 @@ end
 Hooks:PreHook(HUDManager, "update", "KyoDebug_Update", update)
 if focus then
     local events = {
-        arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
+        chat = {"set_chat_focus"}, flicker = {}, arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
         peer = {"activate_teammate_ability_radial"},
         ability = {"activate_teammate_ability_radial", "set_teammate_ability_radial", "set_copr_indicator"},
         bag = {"temp_show_carry_bag", "set_teammate_carry_info", "add_teammate_special_equipment"},
         vip = {"set_buff_enabled"}, pnr = {"show_point_of_no_return_timer"}, reminder = {"remind_objective"},
-        announcement = {"present_mid_text"}, interaction = {"show_interaction_bar", "show_progress_timer_bar"}
+        announcement = {"present_mid_text"}, interaction = {"show_interaction_bar", "show_progress_timer_bar", "pd_start_progress"}
     }
     for _, key in ipairs(events[focus]) do arm(key) end
 else

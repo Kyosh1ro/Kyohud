@@ -186,6 +186,54 @@ class ObjectiveRelay(unittest.TestCase):
 
 
 class AnnouncementReadback(unittest.TestCase):
+    def test_sides_stay_continuous_when_final_opacity_is_rounded_to_a_byte(self):
+        vm=portable()
+        fixture.notice_spaces(vm)
+        vm.execute("""
+            local P=getmetatable(root).__index
+            local color=P.color
+            function P:color()
+                local c=color(self)
+                if self:parent() and self:parent():name()==edge_name then
+                    return Color(math.floor(c.a*255+.5)/255,c.r,c.g,c.b)
+                end
+                return c
+            end
+            n.title:set_text('RAPPEL :');n.body:set_text('Protégez les sacs')
+            announce(1);local msg,e=continuous()
+            for i=1,177 do
+                notice_gui.advance(1/120)
+                local m,r=continuous();assert(m==msg and r==e,'margin rebuilt during fade')
+            end
+            n.ticks(5);assert(finished==1 and not alive(e) and not alive(msg))
+        """)
+
+    def test_unavailable_side_uses_a_soft_edge_and_recovers_without_stepping_the_fifo(self):
+        vm=portable()
+        fixture.notice_spaces(vm)
+        vm.execute("""
+            local P=getmetatable(root).__index
+            local writes=0
+            function P:set_gradient_points(points) self._points=points;writes=writes+1 end
+            announce(1);n.ticks(2);local msg,e=continuous()
+            local t,g=msg:child('body'),msg:child('notice_gradient')
+            local x,y=t:x(),t:y()
+            target_panel=nil;n.tick();n.tick()
+            assert(not alive(e) and g:x()==0 and g:right()==msg:w(),'clipped fallback')
+            local q=g._points
+            assert(q[1]==0 and q[2].a==0 and q[#q-1]==1 and q[#q].a==0)
+            assert(q[3]*g:w()<msg:child('notice_band_1'):x() and q[4].a>.8)
+            assert(q[#q-3]*g:w()>=t:right() and q[#q-2].a>.3)
+            assert(t:x()==x and t:y()==y and writes==1 and not finished)
+            target_panel=original_target;n.tick();n.tick()
+            local restored,sides=continuous();assert(msg==restored and writes==2)
+            assert(g==msg:child('notice_gradient') and t==msg:child('body'))
+            local bad=sides:child('right');bad:set_alpha(.18);n.tick()
+            assert(not alive(sides) and g._points[2].a==0)
+            n.tick();assert(continuous()==msg)
+            n.ticks(15);assert(finished==1 and not alive(msg) and not target_panel:child(edge_name))
+        """)
+
     def test_wrong_effective_alpha_yields_even_with_opaque_local_text(self):
         vm=portable()
         fixture.notice_spaces(vm)

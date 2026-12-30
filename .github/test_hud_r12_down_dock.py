@@ -14,7 +14,13 @@ local function check(text)
     assert(not root:child('kyohud_down_plate') and P._condition_text:text()=='')
     assert(bg:parent()==root and bg:layer()<t:layer() and bg:layer()<c:layer())
     assert(bg:x()>=0 and bg:y()>=0 and bg:x()+bg:w()<=root:w()+.01 and bg:y()+bg:h()<=root:h()+.01)
-    assert(bg:h()>bg:w() and c:y()+c:h()<t:y() and math.abs(c:x()+c:w()/2-t:x()-t:w()/2)<.01)
+    assert(bg:h()>bg:w() and c:y()+c:h()<t:y())
+    local a=P._downs_label
+    assert(a:visible() and a:text()=='3x' and a:parent()==root and a:layer()>bg:layer())
+    assert(c:x()+c:w()<=a:x() and a:y()+a:h()<t:y())
+    assert(a:x()+a:w()<=bg:x()+bg:w()+.01 and a:y()>=bg:y())
+    local _,_,w,h=a:text_rect();assert(w<=a:w()+.5 and h<=a:h()+.5)
+    assert(math.abs((c:x()+a:x()+a:w())/2-t:x()-t:w()/2)<.01)
     assert(P._root==root and P._downs_text==t and root:y()+g:y()==gy)
     if W._mounted and E._mounted then
         assert(bg:y()+bg:h()<g:y() and root:x()+bg:x()>E._root:x()+E._root:w())
@@ -68,15 +74,33 @@ class DownDockTests(unittest.TestCase):
             p.state='bleed_out';tick();assert(cell==check('12s') and cell:y()==y and t:y()==ty)
         """)
 
-    def test_native_revive_count_is_not_covered_by_a_timer(self):
+    def test_count_and_timer_coexist_and_reject_stale_count_before_masking(self):
         _local_runtime().execute("""
             assert(P:verify() and P._downs_text:text()=='0' and _LOCAL_REVIVE_AMOUNT:alpha()==0)
             function managers.player:current_state() return self.phase end
             managers.player.phase='bleed_out';_local_damage._downed_timer=8.7
             R:update(mgr,1.3,.1)
             assert(P:verify() and P._downs_text:text()=='9s')
-            assert(_LOCAL_REVIVE_AMOUNT:alpha()==.7 and _LOCAL_REVIVE_BG:alpha()==.7)
-            managers.player.phase='standard';R:update(mgr,1.5,.1)
+            local function native(alpha)
+                for _,p in ipairs({_LOCAL_REVIVE_AMOUNT,_LOCAL_REVIVE_BG,_LOCAL_REVIVE_ARROW}) do
+                    assert(p:alpha()==alpha,'duplicate revive indicator')
+                end
+            end
+            local n=P._downs_label
+            native(0);assert(n:visible() and n:text()=='0x' and n:color().g==.32)
+            _local_damage._revives=2;R:update(mgr,1.4,.1)
+            assert(n:text()=='1x' and n:color().g==.65 and P._downs_text:text()=='9s')
+            native(0);n:set_text('2x');assert(not P:verify())
+            local set=n.set_text; n.set_text=function() end
+            R:update(mgr,1.401,.001);native(.7)
+            R:update(mgr,1.5,.099);native(.7)
+            n.set_text=set;R:update(mgr,1.6,.1);native(0);assert(P:verify() and n==P._downs_label and n:text()=='1x')
+            local get=_local_damage.get_revives;_local_damage.get_revives=nil;R:update(mgr,1.7,.1)
+            native(.7);assert(not n:visible() and P._downs_text:text()=='9s')
+            _local_damage.get_revives=get;_local_damage._revives=1;R:update(mgr,1.8,.1)
+            native(0);assert(n:visible() and n:text()=='0x')
+            managers.player.phase='standard';R:update(mgr,1.9,.1)
+            assert(not n:visible() and n:text()=='DOWNS')
             assert(P:verify() and P._downs_text:text()=='0' and _LOCAL_REVIVE_AMOUNT:alpha()==0)
             assert(_parent_writes==0)
         """)

@@ -100,13 +100,13 @@ local DIFFICULTY_MULTIPLIERS = {
 }
 
 local DISPLAY_NAMES = {
-    swat_heavy     = "Heavy SWAT",
+    enemy          = "Enemy",
+    civilian       = "Civilian",
     heavy_swat     = "Heavy SWAT",
     shield         = "Shield",
     sniper         = "Sniper",
     taser          = "Taser",
     cloaker        = "Cloaker",
-    spooc          = "Cloaker",
     medic          = "Medic",
     tank           = "Bulldozer",
     tank_hw        = "Headless Dozer",
@@ -460,14 +460,19 @@ function KH:GetKillUnitId(unit)
 end
 
 function KH:GetKillDisplayName(unit_id, is_civilian)
-    if is_civilian and (not unit_id or unit_id == "civilian" or unit_id == "civilian_female") then
-        return "Civilian"
-    end
-    if not unit_id then
-        return is_civilian and "Civilian" or "Enemy"
-    end
-    return DISPLAY_NAMES[unit_id]
-        or unit_id:gsub("_", " "):gsub("^%l", string.upper)
+    -- Translate only known display names, once per event. The original unit id
+    -- still drives every score, weapon family and special-enemy decision.
+    if is_civilian and (not unit_id or unit_id == "civilian_female") then unit_id = "civilian" end
+    if unit_id == "swat_heavy" then unit_id = "heavy_swat" end
+    if unit_id == "spooc" then unit_id = "cloaker" end
+    unit_id = unit_id or "enemy"
+    local name = DISPLAY_NAMES[unit_id]
+    if not name then return unit_id:gsub("_", " "):gsub("^%l", string.upper) end
+    if not KH.localized_text then return name end
+    local key = "ky_unit_" .. unit_id
+    local text = KH.localized_text(key, name)
+    if text == key then return name end
+    return text
 end
 
 function KH:IsDozerUnitId(unit_id)

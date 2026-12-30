@@ -132,6 +132,7 @@ function M:layout(v, text, w, h)
     v.x,v.y,v.w,v.h,v.size,v.opacity = x,y,bw,bh,size,opacity
     v.width,v.height,v.text,v.shadow_on = w,h,text,s.subtitle_shadow ~= false
     v.requested,v.offset = s.subtitle_size,offset
+    v.home,v.chat_page = y,nil
     v.panel:set_visible(true)
     KH._subtitle_changed(v.presenter)
     return true
@@ -200,6 +201,18 @@ local function present(v,text,alpha,force)
     if force or w~=v.width or h~=v.height or v.requested~=s.subtitle_size or v.offset~=(s.subtitle_offset or 0)
         or v.shadow_on~=(s.subtitle_shadow~=false) or v.opacity~=unit((s.subtitle_opacity or 80)/100) then
         if not M:layout(v,text,w,h) then return false end
+    end
+    -- Chat can appear, or finish its native fade, between combat draws.
+    -- Move just our panel; the stock page, text metrics and clock stay put.
+    local chat, y = H.chat, v.home
+    if chat and chat.owner and KH.chat_caption_y then
+        local ok, target = pcall(KH.chat_caption_y,KH,v,chat,rt._parent_panel)
+        if ok and target then y = target end
+    end
+    if y~=v.y then
+        if not attached(v) or v.panel:set_y(y)==false then return false end
+        v.y=y
+        KH._subtitle_changed(p)
     end
     if force or v.alpha~=alpha then
         if not attached(v) then return false end

@@ -42,6 +42,23 @@ if type(PlayerDamage.damage_tase) == "function" then
     end)
 end
 
+-- HUDManager receives only the duration. Observe the actual pause events:
+-- the peer map may still contain entries from a previous successful revive.
+local function helper_changed(damage, peer_id, joining)
+    local bar = KH.hud and KH.hud.interaction
+    if bar and bar.rescue then bar:helper_changed(damage, peer_id, joining) end
+end
+if type(PlayerDamage.pause_downed_timer) == "function" then
+    Hooks:PostHook(PlayerDamage, "pause_downed_timer", "KH_RescuerJoin", function(damage, timer, peer_id)
+        helper_changed(damage, peer_id, true)
+    end)
+end
+if type(PlayerDamage.unpause_downed_timer) == "function" then
+    Hooks:PostHook(PlayerDamage, "unpause_downed_timer", "KH_RescuerLeave", function(damage, peer_id)
+        helper_changed(damage, peer_id, false)
+    end)
+end
+
 -- ── Player down: reset weapon streaks ──
 -- Medal counters do not survive a player down. Only PlayerDamage events are used, never state accessors: `bleed_out()`, `incapacitated()` and `arrested()` simply return the current state and are queried in a loop, which would trigger a permanent reset. `on_downed`, `on_incapacitated` and `on_arrested` are called once upon entering each state (see annotations of
 -- `lib/units/beings/player/playerdamage`).
