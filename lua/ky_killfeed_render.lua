@@ -70,6 +70,24 @@ end
 -- Helper functions (moved from core.lua)
 -- ═══════════════════════════════════════════════════
 
+-- Both presentations use the same event wording, stealth prefix and case.
+local function entry_name(kill, stealth_label)
+    local base_name = kill.display_text or kill.name
+    local label
+    if kill.stealth and not kill.special_kind and not kill.action then
+        stealth_label = stealth_label or (KH.localized_text
+            and KH.localized_text("ky_hud_stealth_kill_label", "STEALTH")) or "STEALTH"
+        label = stealth_label
+    end
+    if kill._display_base_name ~= base_name or kill._display_stealth_label ~= label then
+        kill._display_base_name = base_name
+        kill._display_stealth_label = label
+        kill._full_display_text = label and (label .. " " .. base_name) or base_name
+        kill._measure_font_size = nil
+    end
+    return kill._full_display_text, stealth_label
+end
+
 -- Measure killfeed entries (moved from core.lua lines 264-302)
 local function measure_killfeed_entries(panel, kills, first_kill, count, font, font_size, stealth_label)
     local measurer = nil
@@ -100,19 +118,8 @@ local function measure_killfeed_entries(panel, kills, first_kill, count, font, f
     for slot = 1, count do
         local kill = kills[first_kill + slot - 1]
         if kill then
-            local base_name = kill.display_text or kill.name
-            local label
-            if kill.stealth and not kill.special_kind and not kill.action then
-                stealth_label = stealth_label or (KH.localized_text
-                    and KH.localized_text("ky_hud_stealth_kill_label", "STEALTH")) or "STEALTH"
-                label = stealth_label
-            end
-            if kill._display_base_name ~= base_name or kill._display_stealth_label ~= label then
-                kill._display_base_name = base_name
-                kill._display_stealth_label = label
-                kill._full_display_text = label and (label .. " " .. base_name) or base_name
-                kill._measure_font_size = nil
-            end
+            local _, prefix = entry_name(kill, stealth_label)
+            stealth_label = prefix
             if kill._measure_font_size ~= font_size or kill._measure_font ~= font
                     or kill._measure_score ~= kill.score_text then
                 kill._measure_font = font
@@ -129,15 +136,24 @@ local function measure_killfeed_entries(panel, kills, first_kill, count, font, f
     end
 end
 
--- Combo color (moved from core.lua lines 760-762)
+-- Map only the accent, never the displayed count or translated wording.
 local function combo_color(count)
-    return RENDER_CACHES.combo_colors[math.min(math.max(count, 2), 5)]
+    local tier = count >= 25 and 25 or count >= 20 and 20 or count >= 15 and 15
+        or count >= 10 and 10 or math.max(count, 2)
+    return RENDER_CACHES.combo_colors[tier]
 end
 
 -- Special enemy color (moved from core.lua lines 827-830, adapted to use KH)
 local function special_enemy_color(kind)
     local definition = KH.SPECIAL_ENEMY_DEFINITIONS and KH.SPECIAL_ENEMY_DEFINITIONS[kind] or nil
     return definition and definition.color or KH.HUD_ACCENT_COLOR
+end
+
+local function entry_color(kill)
+    return kill.sentry and Color.white
+        or (kill.special_kind and special_enemy_color(kill.special_kind))
+        or (kill.stealth and KH.STEALTH_KILLFEED_COLOR)
+        or KH.HUD_ACCENT_COLOR
 end
 
 -- Multikill chevron fill (moved from core.lua lines 917-919)
@@ -163,10 +179,15 @@ local function draw_multikill_chevrons(panel, x, y, direction, color, alpha, lay
         if rank <= filled then
             local prominence = 1 - (rank - 1) / (slots - 1)
             local slot_alpha = alpha * (0.72 + 0.28 * prominence)
-            KH.DrawCombatMark(panel, shapes.fill, arrow_x - C.MULTIKILL_CHEVRON_GLOW_DX * C.scale,
+            local halo = KH.DrawCombatMark(panel, shapes.fill, arrow_x - C.MULTIKILL_CHEVRON_GLOW_DX * C.scale,
                 glow_top, C.MULTIKILL_CHEVRON_GLOW_W * C.scale, C.MULTIKILL_CHEVRON_GLOW_H * C.scale,
                 0, color, slot_alpha * C.MULTIKILL_CHEVRON_GLOW_ALPHA, layer, owner)
-            KH.DrawCombatMark(panel, shapes.fill, arrow_x, top, w, h, 0, color, slot_alpha, layer+1, owner)
+            local glyph = KH.DrawCombatMark(panel, shapes.fill, arrow_x, top, w, h, 0, color, slot_alpha, layer+1, owner)
+            local bank = owner and owner.bank
+            if bank and halo and glyph then
+                bank[#bank+1], bank[#bank+2] = halo, slot_alpha * C.MULTIKILL_CHEVRON_GLOW_ALPHA
+                bank[#bank+1], bank[#bank+2] = glyph, slot_alpha
+            end
         else
             KH.DrawCombatMark(panel, shapes.fill, arrow_x, top, w, h, 0, color,
                 alpha * C.MULTIKILL_CHEVRON_OUTLINE_ALPHA, layer, owner)
@@ -358,17 +379,23 @@ end
 -- Check the owned surface, not the HUD parent, only on the failed-remove path.
 local function clear_surface(view)
     local panel = view.panel
+    -- A title lost before clear cannot serve as proof of removal afterwards.
+    local witness = view.title
+    if not panel.num_children and not view.widths and not alive(witness) then
+        witness = view.total or view.flash or view.emblem or view[1] or (view.marks and view.marks[1].p)
+        if not alive(witness) then witness = nil end
+    end
     if panel:clear() == false then return false end
     if panel.num_children then return panel:num_children() == 0 end
     -- Some hosts expose no count. A live card or notice still forbids a copy.
-    if view.count then
+    if view.widths then
         if view.score and alive(view.score) then return false end
         for i = 1, #view do
             if alive(view[i].panel) then return false end
         end
         return true
     end
-    return view.title ~= nil and not alive(view.title)
+    return witness ~= nil and not alive(witness)
 end
 
 -- Only abandon a surface after checking the exact child again. A refused
@@ -1026,12 +1053,16 @@ local function placement(hud, t, w, h, banner)
             -- first visible region even when both are on screen.
             p.chat, p.instant, p.was_obstructed = p[p.count], true, true
             p.chat_top = p[before + 1].top
-            -- Leave a lane above the cards for a reading between draws.
-            local meter = hud.settings.enable_suspicion and hud.hud.suspicion
-            if meter then
-                p.meter_half = math.ceil(meter.max_width * .5) + 5
-                p.meter_bottom = math.ceil(h * .5 + METER_TOP) + meter.max_height + METER_GAP
-            end
+        end
+    end
+    -- A reading can arrive between draws and grow to its confirmed width.
+    -- Both sight lanes must clear it even when the chat is closed.
+    if desktop and (p.chat or hud.settings.killfeed_mode == 2
+            or hud.settings.combat_style == 2 and (banner or hud._medal_card)) then
+        local meter = hud.hud and hud.hud.suspicion
+        if meter and meter:can_reserve(p.hud, p.parent, w, h) then
+            p.meter_half = math.ceil(meter.max_width * .5) + 5
+            p.meter_bottom = math.ceil(h * .5 + METER_TOP) + meter.max_height + METER_GAP
         end
     end
     local hold = desktop and hold_lane(hud, p.parent, w, h)
@@ -1041,6 +1072,9 @@ local function placement(hud, t, w, h, banner)
         reserve(p, 0, hold.prompt_top, w, hold.bottom, "hold")
         p.hold = p[p.count]
         p.hold.bar_left, p.hold.bar_right = hold.x, hold.x + hold.width
+        local dynamic = hud.settings.killfeed_mode == 2
+        p.hold.sight = hud.settings.enable_killfeed and (dynamic and #hud._kills > 0
+            or (dynamic or hud.settings.combat_style == 2) and not not (banner or hud._medal_card))
         p.instant, p.was_obstructed = true, true
     end
     if queue then
@@ -1109,6 +1143,7 @@ end
 local function clear_group(p, parts, dy)
     for i = 1, parts.count do
         local a = parts[i]
+        if a.kind == "above_meter" and a.bottom + dy > p.h * .5 + METER_TOP - 4 then return false end
         if not free(p, a.left, a.right, a.top, a.bottom, dy) then return false end
     end
     return true
@@ -1268,12 +1303,19 @@ local function flank_buffs(p, offset, chat)
     -- for the banner and medal below the objectives. Fall back to the
     -- symmetric split if the extra right lane is obstructed.
     local stagger = not chat and p.chat_top and p.chat_top < hold.top
-    for attempt = 1, (chat or stagger) and 3 or 2 do
+    -- With no chat, the split beside the prompt would occupy the sight
+    -- lanes. Try the two upper flanks first, with any extra group on the
+    -- right above them to leave the objective history clear on the left.
+    local extra = not chat and not p.chat and hold.sight and 2 or 0
+    for attempt = 1, extra + ((chat or stagger) and 3 or 2) do
+        local high = attempt <= extra
         local asymmetric = stagger and attempt == 2
-        local groups = chat and attempt or (attempt == 1 and 2 or 4)
-        local gap = groups == 4 and 4 or 8
+        local groups = chat and attempt or (attempt == extra + 1 and 2 or 4)
+        if high then groups = attempt + 1 end
+        local gap = (high or groups == 4) and 4 or 8
         local step = math.ceil(box.bottom - box.top) + gap
         local edge_y = chat and chat.bottom - 4 or hold.top - gap
+        if high then edge_y = math.min(edge_y, p.h * .5 - 64) end
         if not chat and p.chat_top then
             edge_y = math.min(edge_y, p.chat_top - gap + (asymmetric and step or 0))
         end
@@ -1290,6 +1332,9 @@ local function flank_buffs(p, offset, chat)
                 local left, lift
                 if chat then
                     lift = (groups - j) * step
+                elseif high then
+                    left = j == groups - 1
+                    lift = j < groups - 1 and step or 0
                 elseif asymmetric then
                     left = j == 2
                     lift = j == 1 and step * 2 or (j < 4 and step or 0)
@@ -1306,6 +1351,8 @@ local function flank_buffs(p, offset, chat)
                     if p.meter_half then x = math.max(x, p.w * .5 + p.meter_half)
                     elseif box.top + dy < p.h * .5 + 64 then x = math.max(x, p.w * .5 + 64) end
                     dx = math.ceil(x - l)
+                elseif high then
+                    dx = left and math.floor(p.w * .5 - 64 - r) or math.ceil(p.w * .5 + 64 - l)
                 elseif left then dx = math.floor(hold.bar_left - 8 - r)
                 else dx = math.ceil(hold.bar_right + 8 - l) end
                 l, r = l + dx, r + dx
@@ -1464,15 +1511,97 @@ local function drop_announcement(self, key)
 end
 
 function KH:clear_killfeed_announcements()
+    self._notice_motion = nil
     drop_announcement(self, "_feed_banner_view")
     drop_announcement(self, "_feed_medal_view")
+end
+
+local combat_ink = Color(0.035, 0.06, 0.085)
+
+-- Refit only when the text or its available space changes. Remember a
+-- reduction on the owned view so the next label starts at nominal size.
+local function fit_ink(title, size, w, h, restore)
+    if title and title.text_rect then
+        if restore and title:set_font_size(size) == false then return end
+        local ok, _, _, tw, th = pcall(title.text_rect, title)
+        if ok and type(tw) == "number" and type(th) == "number" and tw > 0 and th > 0 then
+            local shrunk = false
+            if title.set_font_size and (tw > w or th > h) then
+                local fitted = math.max(1, math.floor(size * math.min(w / tw, h / th) * .98))
+                if title:set_font_size(fitted) == false then return end
+                shrunk = true
+                local measured, _, _, width = pcall(title.text_rect, title)
+                tw = measured and type(width) == "number" and width or tw * fitted / size
+            end
+            return math.min(w, math.ceil(tw + .5)), shrunk
+        end
+    end
+    return w
+end
+
+local function capitals(label)
+    return utf8 and utf8.to_upper and utf8.to_upper(label) or string.upper(label)
+end
+
+-- Keep the original label on the card: the player can switch styles mid-award.
+local function facet_title(panel, label, font, size, x, y, w, h, alpha, layer, align)
+    local title = panel:text({text=capitals(label), font=font, font_size=size, color=Color.white,
+        align=align or "center", vertical="center", wrap=false, x=x, y=y, w=w, h=h, alpha=alpha, layer=layer})
+    return title, fit_ink(title, size, w, h)
+end
+
+-- Tint both the fill and its glow; Diesel can couple RGB and opacity.
+local function tint(node, color, alpha)
+    return node and node:set_color(color) ~= false and node:set_alpha(alpha) ~= false
+end
+
+-- From the fourth kill on the filled arrow bank is invariant. Retarget
+-- its owned primitives instead of mounting new faces on every hit.
+local function update_bank(v, count, label, color, accent)
+    if v.label ~= label then
+        if v.title:set_text(capitals(label)) == false then return false end
+        local ink, shrunk = fit_ink(v.title, v.font_size, v.text_w, v.h, v.title_shrunk)
+        if not ink then return false end
+        v.title_shrunk = shrunk
+    end
+    if v.color ~= color then
+        if not tint(v.left_tip, color, 1) or not tint(v.right_tip, color, 1) then return false end
+        for i = 1, #v.bank, 2 do
+            if not tint(v.bank[i], accent, v.bank[i+1]) then return false end
+        end
+        if not tint(v.flash, accent, 0) then return false end
+        v.flash_alpha = 0
+    end
+    if count >= 25 and not v.rim then
+        local gold = RENDER_CACHES.combo_colors[10]
+        local width = v.slant + v.edge * .2
+        if not KH.DrawCombatFacet(v.panel, v.origin_x, v.origin_y, width, v.h, v.slant, gold, 1, 105, v)
+                or not KH.DrawCombatFacet(v.panel, v.origin_x + v.w - v.edge - v.slant, v.origin_y,
+                    width, v.h, v.slant, gold, 1, 105, v) then return false end
+        v.rim = true
+    end
+    v.count, v.label, v.color = count, label, color
+    return true
+end
+
+-- Qualify the entire owned view before retinting any persistent arrow.
+-- The numeric slots hold only fallback rectangles without atlas receipts.
+local function notice_intact(view)
+    if not alive(view.title) or view.bank and not alive(view.flash)
+            or view.emblem and not alive(view.emblem) then return false end
+    for i = 1, #view do
+        if not alive(view[i]) then return false end
+    end
+    return not view.marks or KH.hud.runtime:marks_valid(view.marks)
 end
 
 -- During the scale-in, draw on the regular canvas. Once settled, all
 -- primitives share a single opacity, including gradients and text glow.
 -- An unchanged view returns no drawing target: only its fade may change.
+-- Only a newly mounted surface returns an owner. In particular, transient
+-- drawing after a failed removal must never attach to the retiring view.
 local function announcement_target(self, key, canvas, card, label, font, color,
-        x, y, w, h, size, intro, alpha, style)
+        x, y, w, h, size, intro, alpha, style, bank_accent)
     local root = self._combat_root
     local view = self[key]
     if intro < 1 or canvas ~= self._panel or not root or not alive(root) or not root.child then
@@ -1480,21 +1609,23 @@ local function announcement_target(self, key, canvas, card, label, font, color,
         return canvas, alpha
     end
     local icon = card.icon
-    if view and not view.retiring and view.root == root and view.card == card and view.label == label
-            and view.font == font and view.color == color and view.size == size
-            and view.w == w and view.h == h and view.style == style
-            and view.kind == card.kind and view.count == card.count
+    if view and not view.retiring and view.root == root and view.card == card
+            and view.font == font and view.size == size and view.w == w and view.h == h
+            and view.style == style and view.kind == card.kind
             and view.multi == card.multikill_style and view.icon_color == card.icon_color
             and same_icon(view, icon) and alive(view.panel) and root:child(key) == view.panel
-            and (not view.marks or KH.hud.runtime:marks_valid(view.marks)) then
+            and notice_intact(view)
+            and ((view.label == label and view.color == color and view.count == card.count)
+                or (bank_accent and view.bank and (not view.rim or card.count >= 25)
+                    and apply_setter(update_bank, view, card.count, label, color, bank_accent))) then
         if view.x ~= x or view.y ~= y then
             if not apply_setter(view.panel.set_position, view.panel, x - view.origin_x, y - view.origin_y) then
                 if not drop_announcement(self, key) then return end
                 return canvas, alpha
             end
-            view.x, view.y = x, y
+            view.x, view.y, view.motion_x = x, y, 0
         end
-        if view.alpha ~= alpha then
+        if not style and view.alpha ~= alpha then
             if not apply_setter(view.panel.set_alpha, view.panel, alpha) then
                 if not drop_announcement(self, key) then return end
                 return canvas, alpha
@@ -1516,26 +1647,81 @@ local function announcement_target(self, key, canvas, card, label, font, color,
         root = root, panel = surface, card = card, label = label, font = font, style = style,
         color = color, size = size, x = x, y = y, w = w, h = h, alpha = alpha,
         kind = card.kind, count = card.count, multi = card.multikill_style,
-        icon_color = card.icon_color, origin_x = x, origin_y = y, key = key, offset = 0,
+        icon_color = card.icon_color, origin_x = x, origin_y = y, key = key, offset = 0, keep_rects = true,
     }
     remember_icon(self[key], icon)
-    return surface, 1
+    return surface, 1, self[key]
 end
 
-local combat_ink = Color(0.035, 0.06, 0.085)
+-- A unit pulse peaks halfway through the animation, independent of the
+-- host's angle convention (degrees in Diesel, radians in stock Lua).
+local function combat_pulse(progress)
+    return 4 * progress * (1 - progress)
+end
 
--- Keep the original label on the card: the player can switch styles mid-award.
-local function facet_title(panel, label, font, size, x, y, w, h, alpha, layer)
-    local text = utf8 and utf8.to_upper and utf8.to_upper(label) or string.upper(label)
-    local title = panel:text({text=text, font=font, font_size=size, color=Color.white,
-        align="center", vertical="center", wrap=false, x=x, y=y, w=w, h=h, alpha=alpha, layer=layer})
-    if title and title.text_rect and title.set_font_size then
-        local ok, _, _, tw, th = pcall(title.text_rect, title)
-        if ok and type(tw) == "number" and type(th) == "number" and (tw > w or th > h) then
-            title:set_font_size(math.max(1, math.floor(size * math.min(w / math.max(1, tw), h / math.max(1, th)) * .98)))
+-- No coroutine, no tween queue. Sample the producer's game clock, including
+-- a late first draw or the return from a higher priority announcement.
+local function notice_step(v, t)
+    local age = math.max(0, t - v.start)
+    local remaining = v.deadline - t
+    local u = math.min(age / .14, 1)
+    local n = v.count or 0
+    local dx = -(1-u)^2 * math.min(8, v.w * .03)
+    if n >= 6 and age < .2 then dx = dx + combat_pulse(age / .2) * math.min(3, v.w * .012) end
+    local alpha = v.opacity * (.32 + .68 * u) * clamp(remaining / v.fade, 0, 1)
+    if dx ~= v.motion_x and v.panel:set_position(v.x - v.origin_x + dx, v.y - v.origin_y) ~= false then
+        v.motion_x = dx
+    end
+    if alpha ~= v.alpha and v.panel:set_alpha(alpha) ~= false then v.alpha = alpha end
+    local span = n >= 6 and .24 or .14
+    if v.flash then
+        local progress = math.min(age / span, 1)
+        local power = 0
+        if age < span then
+            if n < 6 then power = .15 * combat_pulse(progress)
+            elseif n < 8 then power = .34 * combat_pulse(progress)
+            elseif n < 10 then power = .48 * math.max(0, 1 - age / .095)
+            else power = .38 * (1 - progress)^2 end
+        end
+        if power ~= v.flash_alpha and v.flash:set_alpha(power) ~= false then v.flash_alpha = power end
+        if power > 0 then
+            local width = v.w - 2 * (v.edge + v.slant)
+            local sweep = n == 6 or n == 7
+            local length = sweep and width * .23 or width
+            local x = v.origin_x + v.edge + v.slant + (width - length) * progress
+            if (x ~= v.flash_x or length ~= v.flash_width) and v.flash.set_shape
+                    and v.flash:set_shape(x, v.origin_y, length, v.h) ~= false then
+                v.flash_x, v.flash_width = x, length
+            end
         end
     end
-    return title
+    return age < span or remaining <= v.fade and remaining > 0
+end
+
+local function sample_notice(hud, v, t)
+    if not v or not v.style or v.retiring or v.root ~= hud._combat_root
+            or not alive(v.root) or not alive(v.panel) or v.root:child(v.key) ~= v.panel
+            or v.flash and not alive(v.flash) then return end
+    local ok, moving = pcall(notice_step, v, t)
+    if not ok then drop_announcement(hud, v.key); return end
+    v.moving = moving
+    return moving
+end
+
+function KH:animate_notices()
+    local t = game_time()
+    if not t or not self.settings.enable_killfeed then self._notice_motion = nil; return end
+    local b, m = self._feed_banner_view, self._feed_medal_view
+    local banner = b and b.moving and sample_notice(self, b, t)
+    local medal = m and m.moving and sample_notice(self, m, t)
+    self._notice_motion = banner or medal
+end
+
+local function present_notice(hud, v, t, alpha, start, deadline, fade)
+    if not v or v.retiring then return end
+    v.start, v.deadline = start or t, deadline or math.huge
+    v.opacity, v.fade = alpha, fade
+    if sample_notice(hud, v, t) then hud._notice_motion = true end
 end
 
 function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, banner_w, banner_h)
@@ -1555,7 +1741,8 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
     local intro = clamp((t - (updated_t or t)) / 0.15, 0, 1)
     local fade_out = clamp(remaining / 0.35, 0, 1)
     local banner_alpha = alpha * fade_out
-    local scale = 1 + (1 - intro) * 0.06
+    local facets = self.settings.combat_style == 2
+    local scale = facets and 1 or 1 + (1 - intro) * 0.06
     local bw = banner_w * scale
     local bh = banner_h * scale
     local bx = block_center - bw * 0.5
@@ -1569,21 +1756,36 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
         or combo.label
         or combo_label(combo.count, combo.label_variant)
     local font = tweak_data.menu.pd2_large_font or "fonts/font_large_mf"
-    local facets = self.settings.combat_style == 2
-    panel, banner_alpha = announcement_target(self, "_feed_banner_view", panel,
-        special_banner or combo, label, font, color, bx, by, bw, bh, size, intro, banner_alpha, facets)
+    local platinum = not special_banner_active and combo.count >= 25
+    local accent = platinum and RENDER_CACHES.combo_colors[10] or color
+    local bank_accent = facets and not special_banner_active and combo.count >= 4 and accent
+    local view
+    panel, banner_alpha, view = announcement_target(self, "_feed_banner_view", panel,
+        special_banner or combo, label, font, color, bx, by, bw, bh, size, facets and 1 or intro,
+        banner_alpha, facets, bank_accent)
     if not panel then return end
     if panel == self._panel then self._transient_dirty = true end
 
     if facets then
-        -- Keep the bevels inside the banner during the intro scale.
-        local slant = math.min(6, bw * 0.06)
-        local edge = math.min(2, bw * 0.1)
-        KH.DrawCombatFacet(panel, bx, by, bw, bh, slant, combat_ink, banner_alpha * 0.94, 103, self._feed_banner_view)
-        KH.DrawCombatFacet(panel, bx, by, edge + slant, bh, slant, color, banner_alpha, 104, self._feed_banner_view)
-        KH.DrawCombatFacet(panel, bx + bw - edge - slant, by, edge + slant, bh, slant, color, banner_alpha, 104, self._feed_banner_view)
+        local slant = math.min(bh * .24, bw * .045)
+        local edge = math.min(bh * .55, bw * .095)
+        local v = view
+        KH.DrawCombatFacet(panel, bx, by, bw, bh, slant, combat_ink, banner_alpha * .94, 103, v)
+        local left = KH.DrawCombatFacet(panel, bx, by, edge + slant, bh, slant, color, banner_alpha, 104, v)
+        local right = KH.DrawCombatFacet(panel, bx + bw - edge - slant, by, edge + slant, bh, slant, color, banner_alpha, 104, v)
+        if platinum then
+            KH.DrawCombatFacet(panel, bx, by, edge * .2 + slant, bh, slant, accent, banner_alpha, 105, v)
+            KH.DrawCombatFacet(panel, bx + bw - edge - slant, by, edge * .2 + slant, bh, slant, accent, banner_alpha, 105, v)
+        end
+        if v and bank_accent then
+            v.bank, v.left_tip, v.right_tip = {}, left, right
+            v.slant, v.edge, v.rim = slant, edge, platinum or nil
+            v.flash = panel:rect({x=bx+edge+slant, y=by, w=bw-2*(edge+slant), h=bh,
+                color=accent, alpha=0, layer=104})
+            v.flash_alpha = 0
+        end
     else
-        KH.DrawTacticalFrame(panel, bx, by, bw, bh, color, banner_alpha, 103, KH.BANNER_FRAME_STYLE)
+        KH.DrawTacticalFrame(panel, bx, by, bw, bh, accent, banner_alpha, 103, KH.BANNER_FRAME_STYLE)
     end
 
     local multikill_style = not special_banner_active or special_banner.multikill_style == true
@@ -1598,6 +1800,9 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
             - C.MULTIKILL_CHEVRON_GAP
     end
     arrow_margin, arrow_group_w = math.ceil(arrow_margin * C.scale), arrow_group_w * C.scale
+    if facets then
+        arrow_margin = math.ceil(math.min(bh * .55, bw * .095) + math.min(bh * .24, bw * .045) * .5 + 2)
+    end
     local arrow_reserved = math.ceil(arrow_margin + arrow_group_w + C.BANNER_CHEVRON_TEXT_GAP * C.scale)
     local arrow_y = by + bh * 0.5
     local left_arrow_x = bx + arrow_margin
@@ -1606,16 +1811,16 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
     if bw < arrow_reserved * 2 + 24 then
         arrow_reserved = 6
     elseif not multikill_style then
-        draw_chevrons(panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, nil, self._feed_banner_view)
-        draw_chevrons(panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, nil, self._feed_banner_view)
+        draw_chevrons(panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, nil, view)
+        draw_chevrons(panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, nil, view)
     else
         local filled = special_banner_active and C.MULTIKILL_CHEVRON_SLOTS
             or multikill_chevron_fill(combo.count)
         draw_multikill_chevrons(
-            panel, left_arrow_x, arrow_y, 1, color, banner_alpha, 106, filled, self._feed_banner_view
+            panel, left_arrow_x, arrow_y, 1, accent, banner_alpha, 106, filled, view
         )
         draw_multikill_chevrons(
-            panel, right_arrow_x, arrow_y, -1, color, banner_alpha, 106, filled, self._feed_banner_view
+            panel, right_arrow_x, arrow_y, -1, accent, banner_alpha, 106, filled, view
         )
     end
 
@@ -1626,15 +1831,53 @@ function KH:render_feed_banner(panel, t, alpha, size, block_center, block_top, b
         font_size = math.min(font_size, math.max(1, math.floor(
             text_w / math.max(1, approximate_text_width(label, 1)))))
     end
-    local title
+    local title, _, shrunk
     if facets then
-        title = facet_title(panel, label, font, font_size, text_x, by, text_w, bh, banner_alpha, 107)
+        title, _, shrunk = facet_title(panel, label, font, font_size, text_x, by, text_w, bh, banner_alpha, 107)
     else
         title = draw_glowing_text(panel, label, font, font_size, color,
             text_x, by, text_w, bh, banner_alpha, 106)
     end
-    local view = self._feed_banner_view
-    if view and panel == view.panel then view.title = title end
+    if view then
+        view.title, view.font_size, view.text_w, view.title_shrunk = title, font_size, text_w, shrunk
+    end
+end
+
+-- Hybrid medal: the bevel belongs to the pictogram alone. Set the title
+-- against the right edge, then bring the pictogram up to the actual ink.
+local function hybrid_medal(panel, card, font, x, y, w, h, color, alpha, view)
+    local wing = math.min(h * 1.3, w * .32)
+    local slant = math.min(h * .27, wing * .28)
+    local gap = math.min(8, w * .04)
+    local budget = math.max(1, w - wing - gap)
+    local title, ink = facet_title(panel, card.label, font, snap(math.max(15, h * .58)),
+        x + w - budget, y, budget, h, alpha, 105, "right")
+    if not (ink and ink < budget and title and title.set_shape
+            and title:set_shape(x + w - ink, y, ink, h) ~= false) then
+        ink = budget
+    end
+    local left = x + w - ink - gap - wing
+    KH.DrawCombatFacet(panel, left, y, wing, h, slant, color, alpha, 101, view)
+    local icon = card.icon
+    if icon and icon.texture then
+        local size = math.min(h * .65, wing - 2 * slant)
+        local bmp = panel:bitmap({texture=icon.texture, texture_rect=icon.rect, layer=104,
+            w=size, h=size, x=left + (wing-size)*.5, y=y + (h-size)*.5})
+        if view then view.emblem = bmp end
+        if bmp then
+            tint(bmp, combat_ink, alpha)
+            if icon.rotation then bmp:set_rotation(icon.rotation) end
+        end
+    else
+        -- Weapon streaks have no event texture. Keep the rank motif inside
+        -- their own tile rather than bookending a second banner.
+        local step = (wing - slant * 2) / 3
+        for i = 0, 2 do
+            KH.DrawCombatMark(panel, "arrow_r", left + slant + step*i, y + h*.29,
+                step*.83, h*.42, 0, combat_ink, alpha, 104, view)
+        end
+    end
+    if view then view.title = title end
 end
 
 function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base_banner_w, medal_h)
@@ -1646,7 +1889,8 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
     local intro = clamp((t - (medal_card.started_t or t)) / 0.15, 0, 1)
     local fade_out = clamp(remaining / 0.3, 0, 1)
     local medal_alpha = alpha * fade_out
-    local scale = 1 + (1 - intro) * 0.05
+    local facets = self.settings.combat_style == 2
+    local scale = facets and 1 or 1 + (1 - intro) * 0.05
     local mw = base_banner_w * scale
     local mh = medal_h * scale
     local mx = block_center - mw * 0.5
@@ -1654,28 +1898,18 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
     local medal_color = medal_card.color or KH.HUD_ACCENT_COLOR
 
     local font = tweak_data.menu.pd2_medium_font or "fonts/font_medium_mf"
-    local facets = self.settings.combat_style == 2
-    panel, medal_alpha = announcement_target(self, "_feed_medal_view", panel,
-        medal_card, medal_card.label, font, medal_color, mx, my, mw, mh, size, intro, medal_alpha, facets)
+    local view
+    panel, medal_alpha, view = announcement_target(self, "_feed_medal_view", panel,
+        medal_card, medal_card.label, font, medal_color, mx, my, mw, mh, size, facets and 1 or intro, medal_alpha, facets)
     if not panel then return end
     if panel == self._panel then self._transient_dirty = true end
 
+    if facets then
+        return hybrid_medal(panel, medal_card, font, mx, my, mw, mh, medal_color, medal_alpha, view)
+    end
     local icon = medal_card.icon
     local content_padding = math.floor(math.min(KH.MEDAL_CONTENT_PADDING, mw * .1))
-    local wing
-    if facets then
-        -- Both faces share an edge and stay within the existing placement reservation.
-        local slant = math.min(8, mw * 0.06)
-        local advance = math.min(mw * 0.25, 4)
-        if icon and icon.texture and mw >= 80 then
-            wing = math.min(mh * 1.32, mw * 0.36)
-            advance = wing - slant
-        end
-        KH.DrawCombatFacet(panel, mx, my, advance + slant, mh, slant, medal_color, medal_alpha, 101, self._feed_medal_view)
-        KH.DrawCombatFacet(panel, mx + advance, my, mw - advance, mh, slant, combat_ink, medal_alpha * 0.94, 101, self._feed_medal_view)
-    else
-        KH.DrawMedalFrame(panel, mx, my, mw, mh, medal_color, medal_alpha, 101)
-    end
+    KH.DrawMedalFrame(panel, mx, my, mw, mh, medal_color, medal_alpha, 101)
     if medal_card.kind == KH.MEDAL_KIND_WEAPON_STREAK and mw >= 120 then
         content_padding = (KH.MEDAL_CHEVRON_MARGIN
             + KH.MEDAL_CHEVRON_GROUP_W
@@ -1689,7 +1923,7 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
             medal_color,
             medal_alpha,
             104,
-            KH.MEDAL_CHEVRON_STYLE, self._feed_medal_view
+            KH.MEDAL_CHEVRON_STYLE, view
         )
         draw_chevrons(
             panel,
@@ -1699,7 +1933,7 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
             medal_color,
             medal_alpha,
             104,
-            KH.MEDAL_CHEVRON_STYLE, self._feed_medal_view
+            KH.MEDAL_CHEVRON_STYLE, view
         )
     end
 
@@ -1707,24 +1941,16 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
     local text_x = mx + content_padding
     local text_w = math.max(1, mw - content_padding * 2)
 
-    if icon and icon.texture and (not facets or wing) then
+    if icon and icon.texture then
         local icon_size = clamp(
             mh * KH.MEDAL_ICON_H_RATIO, KH.MEDAL_ICON_MIN * C.scale, KH.MEDAL_ICON_MAX * C.scale
         )
-        local icon_x
-        if wing then
-            icon_size = math.min(icon_size, wing * 0.58)
-            icon_x = mx + (wing - icon_size) * 0.5
-            text_x = mx + math.ceil(wing) + 4
-            text_w = math.max(1, mx + mw - content_padding - text_x)
-        else
-            icon_size = math.min(icon_size, mw * .35)
-            local reserved = icon_size + KH.MEDAL_ICON_TEXT_GAP
-            text_x = text_x + reserved
-            text_w = math.max(1, text_w - reserved)
-            local label_w = math.min(text_w, approximate_text_width(medal_card.label, font_size))
-            icon_x = text_x + (text_w - label_w) * 0.5 - reserved
-        end
+        icon_size = math.min(icon_size, mw * .35)
+        local reserved = icon_size + KH.MEDAL_ICON_TEXT_GAP
+        text_x = text_x + reserved
+        text_w = math.max(1, text_w - reserved)
+        local label_w = math.min(text_w, approximate_text_width(medal_card.label, font_size))
+        local icon_x = text_x + (text_w - label_w) * 0.5 - reserved
         local params = {
             layer   = 104,
             w       = icon_size,
@@ -1738,23 +1964,17 @@ function KH:render_feed_medal(panel, t, alpha, size, block_center, medal_y, base
         end
 
         local bmp = panel:bitmap(params)
-        bmp:set_color(wing and combat_ink or medal_card.icon_color or medal_color)
+        if view then view.emblem = bmp end
+        bmp:set_color(medal_card.icon_color or medal_color)
         bmp:set_alpha(medal_alpha)
         if icon.rotation then
             bmp:set_rotation(icon.rotation)
         end
     end
 
-    local title
-    if facets then
-        title = facet_title(panel, medal_card.label, font, font_size,
-            text_x, my, text_w, mh, medal_alpha, 105)
-    else
-        title = draw_glowing_text(panel, medal_card.label, font, font_size, medal_color,
-            text_x, my, text_w, mh, medal_alpha, 104)
-    end
-    local view = self._feed_medal_view
-    if view and panel == view.panel then view.title = title end
+    local title = draw_glowing_text(panel, medal_card.label, font, font_size, medal_color,
+        text_x, my, text_w, mh, medal_alpha, 104)
+    if view then view.title = title end
 end
 
 -- Only on a compressed mount. Search byte indices, never cut a UTF-8 sequence.
@@ -1836,11 +2056,410 @@ function KH:suspicion_top(parent, w, h, width, height)
     if y >= h * .5 + METER_TOP and y + height < h - 16 then return y end
 end
 
+-- The two sight lanes have independent anchors. Reserve a fixed envelope,
+-- not the current text width, card count, or position inside an entrance.
+local function sight_lane(hud, p, left, right, top, bottom)
+    if not p then return 0 end
+    -- On a narrow surface a full-height lane beside the meter can be
+    -- smaller than the badge. Keep the reticle clear and use the space
+    -- above the earliest possible reading, including during a hold.
+    local above = p.meter_half and left < p.w*.5 + p.meter_half and right > p.w*.5 - p.meter_half
+    local shift = above and math.min(0, math.floor(p.h*.5 + METER_TOP - 4 - bottom)) or 0
+    top, bottom = top + shift, bottom + shift
+    if p.native and p.hud._hud_interaction then collect_guards(p) end
+    if p.eye then
+        local ok, _, upper, lower = pcall(top_clear_of_suspicion, p.eye,
+            hud._combat_root or hud._panel, p.h, left, top, right-left, bottom-top, 0)
+        if ok and upper then reserve(p, left, upper, right, lower, "eye") end
+    end
+    local buffs, layout = p.buff_box, RENDER_CACHES.layout
+    if buffs and not layout.flanked and overlaps(buffs, left, right, top, bottom) then
+        -- Cells are still pending. Yield the whole row, never a single icon.
+        local dy = math.ceil(bottom + 5 - buffs.top)
+        if not free(p, buffs.left, buffs.right, buffs.top, buffs.bottom, dy, buffs) then
+            dy = math.floor(top - 5 - buffs.bottom)
+        end
+        if free(p, buffs.left, buffs.right, buffs.top, buffs.bottom, dy, buffs) then
+            layout.offset = layout.offset + dy
+            p.buffs.target, p.buffs.start = layout.offset, nil
+            buffs.top, buffs.bottom = buffs.top + dy, buffs.bottom + dy
+        end
+    end
+    local parts = p.parts
+    parts.count = 0
+    reserve(parts, left, top, right, bottom, above and "above_meter" or "sight")
+    return shift + (destination(p, left, right, top, bottom, nil, parts) or 0)
+end
+
+local function sight_gutter(p, required)
+    local gap = p.meter_half + 4
+    return math.floor(p.w * .5 - gap) >= required and gap or 68
+end
+
+local function sight_notices(hud, panel, p, t, alpha, w, h, size, radius, banner, medal)
+    local unit = math.min(h / 1080, w / 1280)
+    local scale = clamp(unit, .60, 1) * (size - 1) / 31
+    local frame = hud.settings.combat_style == 2 and 0 or KH.BANNER_FRAME_EXTENSION
+    local edge = math.max(math.min(snap(w * .44), 64), snap(w * .5 - math.max(70, 193 * unit)) - frame)
+    if p and p.meter_half then
+        edge = math.min(edge, math.floor(w * .5 - sight_gutter(p, 120 + 16 + frame) - frame))
+    end
+    local width = math.max(1, math.min(snap(248 * scale), edge - 16 - frame))
+    local bh, mh = snap(41 * scale), snap(36 * scale)
+    local gap = snap(5 * unit) + frame * 2
+    local x = edge - width * .5
+    local y = clamp(snap(h * .5 + 35 * unit + (radius - 250) * .55),
+        frame + 5, h - bh - mh - gap - frame - 6)
+    local my = y + bh + gap
+    local left, right = edge - width - 9 - frame, edge + 4 + frame
+    local dy = sight_lane(hud, p, left, right, y-frame-2, my+mh+frame+2)
+    y, my = y + dy, my + dy
+    if p then
+        p.moving, p.notices.start, p.notices.target = false, nil, 0
+        if banner then reserve(p, left, y-frame, right, y+bh+frame, "banner") end
+        if medal then reserve(p, left, my-frame, right, my+mh+frame, "medal") end
+    end
+    if banner then
+        hud:render_feed_banner(panel, t, alpha, size, x, y, width, bh)
+        local special, combo = hud._special_kill_banner, hud._kill_combo
+        local card = special or combo
+        local deadline
+        if not card.preview then deadline = special and special.t_end or combo.last_t + KH.KILL_COMBO_WINDOW end
+        present_notice(hud, hud._feed_banner_view, t, alpha, card.started_t or card.updated_t, deadline, .35)
+    end
+    if medal then
+        hud:render_feed_medal(panel, t, alpha, size, x, my, width, mh)
+        local card = hud._medal_card
+        present_notice(hud, hud._feed_medal_view, t, alpha, card.started_t, card.t_end, .3)
+    end
+end
+
+-- Compact feed. Retain one score, one target line and at most one badge.
+-- Lifetime and points always belong to the producer, never to a tween.
+do
+local NAME = "kyohud_impact"
+local ORANGE = Color(1, 160/255, 30/255)
+local SKULL = "guis/textures/pd2/cn_miniskull"
+
+function KH:clear_dynamic_feed()
+    return retire_surface(self, "_dynamic_feed", NAME)
+end
+
+local function text(panel, font, size, color, x, y, w, h, layer)
+    return panel:text({text="", font=font, font_size=size, color=color, align="left",
+        vertical="center", wrap=false, word_wrap=false, x=x, y=y, w=w, h=h, layer=layer})
+end
+
+-- When no texture is available, all five pieces inherit the multiplier's
+-- opacity. On the shared canvas they must instead fade individually.
+local function skull(v, panel, x, y, size)
+    if KH.has_texture(SKULL) then
+        local ok, node = pcall(panel.bitmap, panel, {texture=SKULL, texture_rect={0,0,12,16},
+            x=x, y=y, w=size*.75, h=size, color=Color.white, layer=105})
+        if ok and node then return node end
+    end
+    local u = size / 12
+    local crown = panel:rect({x=x+u, y=y, w=u*7, h=u*7, color=Color.white, layer=105})
+    v.cheeks = panel:rect({x=x, y=y+2*u, w=u*9, h=u*5, color=Color.white, layer=105})
+    v.jaw = panel:rect({x=x+2*u, y=y+7*u, w=u*5, h=3*u, color=Color.white, layer=105})
+    v.left_eye = panel:rect({x=x+u, y=y+4*u, w=u*2, h=u*2, color=combat_ink, layer=106})
+    v.right_eye = panel:rect({x=x+6*u, y=y+4*u, w=u*2, h=u*2, color=combat_ink, layer=106})
+    if not (v.cheeks and v.jaw and v.left_eye and v.right_eye) then return end
+    return crown
+end
+
+local function build(v)
+    local panel, k, w = v.panel, v.scale, v.width
+    local x, y = v.x0, v.y0
+    v.line = v.flat and panel or child_panel(panel, 0, v.line_y, v.room, v.line_h, "target")
+    if not v.line then return false end
+    local line_y = v.flat and y + v.line_y or 0
+    v.total = text(panel, v.large, v.score_size, ORANGE, x, y, w, v.top_h, 104)
+    v.track = panel:rect({x=x, y=y+v.rail, w=w, h=math.max(2, 4*k),
+        color=combat_ink, alpha=.86, layer=101})
+    v.fill = panel:rect({x=x, y=y+v.rail, w=w, h=math.max(1, 2*k), color=ORANGE, layer=102})
+    v.title = text(v.line, v.medium, v.name_size, Color.white, x, line_y, w, v.line_h, 104)
+    v.gain = text(v.line, v.medium, v.name_size, KH.HUD_ACCENT_COLOR, x, line_y, w, v.line_h, 104)
+    v.drawn_size, v.filled = v.score_size, w
+    v.name_color, v.gain_color = Color.white, KH.HUD_ACCENT_COLOR
+    return v.total and v.track and v.fill and v.title and v.gain
+end
+
+local function badge(v, count, accent)
+    if count < 2 then
+        if v.badge and v.count >= 2 and v.badge:set_alpha(0) == false then return false end
+        return true
+    end
+    local k = v.scale
+    if not v.badge then
+        local bw, bh = 76*k, 32*k
+        local bx, by = v.width - bw + 5*k, v.top_h - bh - 3*k
+        local panel = v.flat and v.panel or child_panel(v.panel, bx, by, bw, bh, "multiplier")
+        if not panel then return false end
+        v.badge, v.bx, v.by = panel, bx, by
+        local x, y = v.flat and v.x0 + bx or 0, v.flat and v.y0 + by or 0
+        v.face = KH.DrawCombatFacet(panel, x, y, bw, bh, 8*k, combat_ink, .94, 102, v)
+        v.rim = KH.DrawCombatFacet(panel, x, y, 13*k, bh, 8*k, accent, 1, 103, v)
+        v.skull = skull(v, panel, x+13*k, y+5*k, 22*k)
+        v.counter = text(panel, v.medium, snap(21*k), Color.white, x+33*k, y, 35*k, bh, 105)
+        if not (v.face and v.rim and v.skull and v.counter) then return false end
+    else
+        if v.count < 2 and v.badge:set_alpha(1) == false then return false end
+        if (v.count < 2 or accent ~= v.accent) and not tint(v.rim, accent, 1) then return false end
+    end
+    if count ~= v.count then
+        if v.counter:set_text("×"..tostring(count)) == false then return false end
+        local ink, shrunk = fit_ink(v.counter, snap(21*k), 35*k, 32*k, v.counter_shrunk)
+        if not ink then return false end
+        v.counter_shrunk = shrunk
+    end
+    return true
+end
+
+local function pictogram(v, icon, accent)
+    local bmp = v.pictogram
+    if not icon or not icon.texture then
+        if bmp and v.icon and bmp:set_alpha(0) == false then return end
+        v.icon = nil
+        return 0
+    end
+    local k = v.scale
+    local size = 23*k
+    if not bmp then
+        bmp = v.line:bitmap({texture=icon.texture, texture_rect=icon.rect, layer=104,
+            x=v.x0, y=(v.flat and v.y0+v.line_y or 0) + (v.line_h-size)*.5, w=size, h=size})
+        if not bmp then return 0 end
+        v.pictogram = bmp
+    elseif not same_icon(v, icon) then
+        local r = icon.rect
+        if r then
+            if bmp:set_image(icon.texture, r[1], r[2], r[3], r[4]) == false then return end
+        elseif bmp:set_image(icon.texture) == false then return end
+    end
+    if v.rotation ~= icon.rotation and bmp:set_rotation(icon.rotation or 0) == false then return end
+    if (not v.icon or v.accent ~= accent) and not tint(bmp, accent, 1) then return end
+    v.u = nil
+    remember_icon(v, icon)
+    return size + 6*k
+end
+
+local function sync(v, entry, value, count)
+    local accent = entry_color(entry)
+    local k = v.scale
+    if not badge(v, count, accent) then return false end
+    local resized = (count >= 2) ~= (v.count >= 2)
+    if value ~= v.value or resized or not v.entry then
+        local width = count >= 2 and v.bx - 6*k or v.width
+        local score = value and format_kill_score(value) or ""
+        if resized and v.total:set_shape(v.x0, v.y0, width, v.top_h) == false then return false end
+        if score ~= (v.score_text or "") and v.total:set_text(score) == false then return false end
+        v.peak_size = v.score_size
+        if score ~= "" then
+            if v.drawn_size ~= v.score_size then
+                if v.total:set_font_size(v.score_size) == false then return false end
+                v.drawn_size = v.score_size
+            end
+            local _, _, tw, th = v.total:text_rect()
+            if tw > width or th > v.top_h then
+                v.peak_size = math.max(1, math.floor(v.score_size * math.min(width/tw, v.top_h/th) * .98))
+            end
+        end
+        v.score_text, v.value = score, value
+    end
+    local name = entry_name(entry)
+    local gain = entry.score_text or ""
+    local offset = pictogram(v, card_icon(entry), accent)
+    if not offset then return false end
+    local gain_color = entry.score and entry.score < 0 and RENDER_CACHES.killfeed_negative_score_color or accent
+    local title_color = entry.special_kind and accent or entry.stealth and KH.STEALTH_KILLFEED_COLOR or Color.white
+    if v.name_color ~= title_color and not tint(v.title, title_color, 1) then return false end
+    if v.gain_color ~= gain_color and not tint(v.gain, gain_color, 1) then return false end
+    if name ~= v.name or gain ~= v.gain_text or offset ~= v.inset then
+        -- Only the gain's measured width and the icon inset affect the
+        -- name budget. The gain itself does not depend on the name.
+        local gap = gain ~= "" and 9*k or 0
+        local gain_w, name_w = v.gain_w, v.name_w
+        if gain ~= v.gain_text then
+            if (gain ~= "" or v.gain_text) and v.gain:set_text(gain) == false then return false end
+            gain_w = 0
+            if gain ~= "" then
+                gain_w, v.gain_shrunk = fit_ink(v.gain, v.name_size, v.room*.35, v.line_h, v.gain_shrunk)
+                if not gain_w then return false end
+            end
+        end
+        local budget = math.max(1, v.room - offset - gap - gain_w - 8*k)
+        if name ~= v.name and v.title:set_text(name) == false then return false end
+        if name ~= v.name or budget ~= v.name_budget then
+            name_w, v.name_shrunk = fit_ink(v.title, v.name_size, budget, v.line_h, v.name_shrunk)
+            if not name_w then return false end
+        end
+        local y = v.flat and v.y0 + v.line_y or 0
+        if offset ~= v.inset or name_w ~= v.name_w then
+            if v.title:set_shape(v.x0 + offset, y, name_w, v.line_h) == false then return false end
+        end
+        local gain_x = v.x0 + offset + name_w + gap
+        if gain_x ~= v.gain_x or gain_w ~= v.gain_w then
+            if v.gain:set_shape(gain_x, y, gain_w, v.line_h) == false then return false end
+        end
+        v.name_budget, v.name_w, v.gain_x, v.gain_w = budget, name_w, gain_x, gain_w
+        v.name, v.gain_text, v.inset = name, gain, offset
+    end
+    v.name_color, v.gain_color, v.accent = title_color, gain_color, accent
+    v.entry, v.count, v.start, v.deadline = entry, count, entry.start_t, entry.t_end
+    return true
+end
+
+-- One sample for every publication since the previous draw. Simultaneous
+-- deaths all scored upstream, but share the newest single Impact clock.
+local function impact(v, t)
+    local age = v.start and math.max(0, t - v.start) or 1
+    local remaining = v.deadline and v.deadline - t or math.huge
+    local span = v.start and v.deadline and v.deadline - v.start
+    local width = span and span > 0 and v.width * clamp(remaining/span, 0, 1) or v.width
+    local alpha = v.opacity * clamp(remaining/.32, 0, 1)
+    if width ~= v.filled then
+        if v.fill:set_w(width) == false then return false end
+        v.filled = width
+    end
+    local pulse = age < .2 and combat_pulse(age / .2) or 0
+    local size = snap(v.peak_size * (.89 + .11 * pulse))
+    if size ~= v.drawn_size then
+        if v.total:set_font_size(size) == false then return false end
+        v.drawn_size = size
+    end
+    if v.flat then
+        v.total:set_alpha(alpha); v.title:set_alpha(alpha); v.gain:set_alpha(alpha)
+        v.fill:set_alpha(alpha); v.track:set_alpha(alpha*.86)
+        if v.pictogram then v.pictogram:set_alpha(alpha) end
+        if v.counter then
+            v.counter:set_alpha(alpha); v.skull:set_alpha(alpha)
+            if v.cheeks then
+                v.cheeks:set_alpha(alpha); v.jaw:set_alpha(alpha)
+                v.left_eye:set_alpha(alpha); v.right_eye:set_alpha(alpha)
+            end
+            v.rim:set_alpha(alpha); v.face:set_alpha(alpha*.94)
+        end
+        return true
+    end
+    local dx = 7*v.scale * (1-math.min(1, age/.16))^2
+    if dx ~= v.dx then
+        if v.line:set_position(dx, v.line_y) == false then return false end
+        v.dx = dx
+    end
+    if v.count >= 2 then
+        local lift = 4*v.scale * pulse
+        if lift ~= v.lift then
+            if v.badge:set_position(v.bx, v.by-lift) == false then return false end
+            v.lift = lift
+        end
+    end
+    if alpha ~= v.alpha then
+        if v.panel:set_alpha(alpha) == false then return false end
+        v.alpha = alpha
+    end
+    v.moving = age < .2 or v.deadline and remaining > 0
+    return true
+end
+
+local function linked(v, root)
+    return not v.retiring and v.root == root and alive(root) and alive(v.panel)
+        and root:child(NAME) == v.panel and alive(v.total) and alive(v.fill) and alive(v.line)
+        and v.panel:child("target") == v.line
+        and (not v.badge or alive(v.badge) and v.panel:child("multiplier") == v.badge)
+end
+
+function KH:animate_dynamic_feed()
+    local v = self._dynamic_feed
+    if not v or not v.moving then return end
+    if not self.settings.enable_killfeed or self.settings.killfeed_mode ~= 2
+            or not linked(v, self._combat_root) then self:clear_dynamic_feed(); return end
+    local t = game_time()
+    if t and not apply_setter(impact, v, t) then self:clear_dynamic_feed() end
+end
+
+local function present(v, entry, value, count, t, x, y, alpha)
+    if not v.title and not build(v) then return false end
+    if not v.flat and (x ~= v.x or y ~= v.y) then
+        if v.panel:set_position(x, y) == false then return false end
+        v.x, v.y = x, y
+    end
+    if v.entry ~= entry or v.value ~= value or v.count ~= count
+            or v.language ~= KH.settings.language or v.localization ~= managers.localization
+            or not same_icon(v, card_icon(entry)) then
+        if not sync(v, entry, value, count) then return false end
+        v.language, v.localization = KH.settings.language, managers.localization
+    end
+    v.opacity = alpha
+    return impact(v, t)
+end
+
+local function create(hud, canvas, x, y, k, room, large, medium, flat)
+    local root = hud._combat_root
+    local panel = not flat and child_panel(root, x, y, room, 82*k, NAME) or nil
+    if not panel then flat = true; panel = canvas; hud._transient_dirty = true end
+    local v = {root=root, panel=panel, flat=flat, x=x, y=y, x0=flat and x or 0, y0=flat and y or 0,
+        scale=k, room=room, large=large, medium=medium, width=178*k, rail=44*k, top_h=43*k,
+        line_y=51*k, line_h=29*k, score_size=snap(43*k), name_size=snap(22*k), count=0}
+    if not flat then hud._dynamic_feed = v end
+    return v
+end
+
+function KH:render_dynamic_feed(canvas, w, h, size, alpha, radius, t, p)
+    local entry = self._kills[#self._kills]
+    local unit = math.min(h/1080, w/1280)
+    local k = math.min(clamp(unit,.65,1) * (size-1)/31, w/600, h/200)
+    local x = snap(w*.5 + math.max(math.min(70,w*.1),145*unit))
+    -- The right bevel of the multiplier extends 5 units past the 178-unit
+    -- rail. Fit both to the same parent before measuring the target label.
+    if p and p.meter_half then x = math.max(x, snap(w*.5 + sight_gutter(p, 183*k + 5))) end
+    local room = math.min(298*k, w-x-5)
+    k = math.min(k, room / 183)
+    local y = clamp(snap(h*.5 + 19*unit + (radius-250)*.55), 6, h-82*k-6)
+    if p then
+        p.feed.start, p.feed.target = nil, nil
+        y = y + sight_lane(self, p, x, x+room, y, y+82*k)
+        reserve(p, x, y, x+room, y+82*k, "impact")
+    end
+    local large = tweak_data.menu.pd2_large_font or "fonts/font_large_mf"
+    local medium = tweak_data.menu.pd2_medium_font or "fonts/font_medium_mf"
+    local value = self._killfeed_score_has_value and self._killfeed_score_total
+    local count = self._killfeed_kills or 0
+    local root, v = self._combat_root, self._dynamic_feed
+    if v and (not linked(v, root) or v.scale ~= k or v.room ~= room
+            or v.large ~= large or v.medium ~= medium or not alive(v.title) or not alive(v.gain)
+            or not alive(v.track) or v.pictogram and not alive(v.pictogram)
+            or v.badge and (not alive(v.counter) or not alive(v.skull) or not alive(v.rim) or not alive(v.face))
+            or v.cheeks and (not alive(v.cheeks) or not alive(v.jaw) or not alive(v.left_eye) or not alive(v.right_eye))
+            or v.marks and not KH.hud.runtime:marks_valid(v.marks)) then
+        if not self:clear_dynamic_feed() then return end
+        v = nil
+    end
+    if not v then
+        v = create(self, canvas, x, y, k, room, large, medium,
+            not root or canvas ~= self._panel or not alive(root) or self._dynamic_feed ~= nil)
+    end
+    if v.flat then return present(v, entry, value, count, t, x, y, alpha) end
+    local ok, shown = pcall(present, v, entry, value, count, t, x, y, alpha)
+    if not (ok and shown) and self:clear_dynamic_feed() then
+        -- A refused child must be empty or detached before repainting.
+        v = create(self, canvas, x, y, k, room, large, medium, true)
+        present(v, entry, value, count, t, x, y, alpha)
+    end
+end
+end
+
 function KH:render_killfeed(panel, w, h, size, alpha, radius)
+    self._notice_motion = nil
     local s = self.settings
     local hide_cards = #self._kills > 0 and self.team_tab_hides_cards and self:team_tab_hides_cards()
-    if self._killfeed_row and (hide_cards or not s.enable_killfeed or #self._kills == 0) then
-        self:clear_killfeed_row()
+    local dynamic = s.killfeed_mode == 2
+    local show = s.enable_killfeed and not hide_cards and #self._kills > 0
+    -- Finish the old surface before another mode can publish its score.
+    if self._killfeed_row and (not show or dynamic) then
+        if not self:clear_killfeed_row() then show = false end
+    end
+    if self._dynamic_feed and (not show or not dynamic) then
+        if not self:clear_dynamic_feed() then show = false end
     end
 
     -- Killfeed rendering (moved from core.lua lines 2566-3038)
@@ -1862,11 +2481,11 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         local p = self._placement
         p.feed.target, p.feed.start, p.notices.target, p.notices.start, p.moving = nil, nil, nil, nil, nil
     end
-    if s.enable_killfeed and ((not hide_cards and #self._kills > 0) or banner_active or medal_card_active) then
+    if s.enable_killfeed and (show or banner_active or medal_card_active) then
         local t = game_time()
         if not t then return end
         local killfeed_limit = killfeed_size(s)
-        local visible_count = hide_cards and 0 or math.min(#self._kills, killfeed_limit)
+        local visible_count = show and math.min(#self._kills, killfeed_limit) or 0
         -- One local unit, applied after clamping so minima shrink too.
         local k = (size - 1) / size
         -- Henry's Rock reference: faces follow the HUD height, while the
@@ -1877,6 +2496,27 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         C.scale = snap(7 * type_scale) / C.MULTIKILL_CHEVRON_W
         local item_h = clamp(size * 0.72 + 6, 28, 42) * k
         local facets = s.combat_style == 2
+        if dynamic then
+            local p = placement(self, t, w, h, banner_active)
+            if banner_active or medal_card_active then
+                sight_notices(self, panel, p, t, alpha, w, h, size, radius, banner_active, medal_card_active)
+            end
+            if show then self:render_dynamic_feed(panel, w, h, size, alpha, radius, t, p) end
+            return
+        end
+        local sight_banner, sight_medal
+        if facets and (banner_active or medal_card_active) then
+            local p = placement(self, t, w, h, banner_active)
+            -- Chat can force a split buff row. Plan the card strip and its
+            -- flanks before taking the remaining space above the editor.
+            if visible_count > 0 and p and p.chat then
+                sight_banner, sight_medal = banner_active, medal_card_active
+            else
+                sight_notices(self, panel, p, t, alpha, w, h, size, radius, banner_active, medal_card_active)
+            end
+            banner_active, medal_card_active = false, false
+            if visible_count == 0 then return end
+        end
         local item_gap = (facets and clamp(size * 0.11, 3, 5) or clamp(size * 0.3, 8, 14)) * k
         local kill_font = tweak_data.menu.pd2_small_font or "fonts/font_small_mf"
         local kill_font_size = (facets and clamp(size * 0.46, 14, 20) or clamp(size * 0.42, 13, 18)) * k
@@ -2014,7 +2654,6 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         local block_top = math.max(math.ceil(frame + banner_h * .03), math.min(snap(anchor), math.floor(feed_y - rise)))
         local medal_y = banner_active and block_top + advance or block_top
         medal_y = math.min(medal_y, h - medal_h * 1.025 - inset)
-        local feed_color = KH.HUD_ACCENT_COLOR
 
         if not self._killfeed_row and root and alive(root) and visible_count > 0 and panel == self._panel then
             row = mount_row(self, {root = root, count = visible_count, score_text = score_total_text,
@@ -2262,6 +2901,9 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             if self._feed_banner_view then self._feed_banner_view.offset = offset end
             if self._feed_medal_view then self._feed_medal_view.offset = offset end
         end
+        if sight_banner or sight_medal then
+            sight_notices(self, panel, p, t, alpha, w, h, size, radius, sight_banner, sight_medal)
+        end
         if blocked or reuse then return end
 
         local newest = self._kills[#self._kills]
@@ -2285,10 +2927,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 item_x = item_x + travel * (1 - scroll)
             end
 
-            local item_color = kill.sentry and Color.white
-                or (kill.special_kind and special_enemy_color(kill.special_kind))
-                or (kill.stealth and KH.STEALTH_KILLFEED_COLOR)
-                or feed_color
+            local item_color = entry_color(kill)
             local score_text = kill.score_text
             local leading_icon = card_icon(kill)
             local content = (kill._measured_name_w or 0) + (score_text and (kill._measured_score_w or 0) + text_gap or 0)

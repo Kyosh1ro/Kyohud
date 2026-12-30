@@ -57,7 +57,7 @@ def game():
             for name, code in chunks]
 
 
-def boot(size, chunks, mod, fault, foundation, cards=CARDS):
+def boot(size, chunks, mod, fault, foundation, cards=CARDS, *, mode=1):
     def configure(vm):
         vm.globals().tab.setup(*size)
         if mod:
@@ -67,6 +67,7 @@ def boot(size, chunks, mod, fault, foundation, cards=CARDS):
                        chunks, mod=mod, contexts=CONTEXTS, before_mod=configure, fault=fault if mod else None)
     if mod:
         opts = vm.globals().kyohud.settings
+        opts.killfeed_mode = mode  # The card oracle checks each requested name separately.
         opts.enable_hud_foundation = opts.enable_player = opts.enable_crew = foundation
         if cards != CARDS:
             opts.killfeed_size = len(cards)

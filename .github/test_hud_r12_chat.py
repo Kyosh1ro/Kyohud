@@ -341,7 +341,7 @@ class WideChat(unittest.TestCase):
                 vm.globals().style=style
                 vm.execute("""
                     local kh,g=kyohud,notice_gui
-                    kh.settings.combat_style=style; kh.settings.killfeed_size=5
+                    kh.settings.combat_style=style; kh.settings.killfeed_size=5; kh.settings.killfeed_mode=1
                     kh.settings.score_position_x=65; kh.settings.score_position_y=100
                     for i=1,4 do c.combat_event() end; c.step(.25)
                     local row=kh._killfeed_row
@@ -525,6 +525,7 @@ class WideChat(unittest.TestCase):
             with self.subTest(style=style, tall=tall):
                 vm = dialogue_scene((1920, 1080), 1.05, client=style == 1)
                 vm.globals().labels = vm.table_from(catalog('spanish'))
+                vm.globals().kyohud.settings.killfeed_mode = 1
                 vm.globals().kyohud.settings.language = LANGUAGES.index('spanish') + 2
                 vm.globals().tall = tall
                 vm.execute(FOOTER_CHECK)
@@ -593,8 +594,9 @@ class WideChat(unittest.TestCase):
                           ((1920, 1080), 1, 40, 24), ((3440, 1440), 2, 40, 50))
         modes = ((False, False, 3), (True, False, 3), (False, True, 3), (True, True, 3),
                  (False, True, 1), (True, True, 1))
-        for (size, style, icon, n), (held, dialogue, lines) in product(configurations, modes):
-            with self.subTest(size=size, style=style, icon=icon, count=n, held=held, dialogue=dialogue, lines=lines):
+        for (size, style, icon, n), (held, dialogue, lines), mode in product(configurations, modes, (1, 2)):
+            with self.subTest(size=size, style=style, icon=icon, count=n, held=held, dialogue=dialogue,
+                              lines=lines, mode=mode):
                 if dialogue:
                     vm = dialogue_scene(size, 1.05, client=style == 1)
                 else:
@@ -604,12 +606,15 @@ class WideChat(unittest.TestCase):
                         bind_hold(vm)
                 vm.globals().held, vm.globals().dialogue = held, dialogue
                 vm.globals().lines = lines
+                vm.globals().kyohud.settings.killfeed_mode = mode
                 crowded_combat(vm, style, icon, n, objectives=held or dialogue)
                 vm.execute(FOOTER_CHECK)
                 vm.execute("""
                     local kh,g=kyohud,notice_gui
                     local o=kh.hud.objectives
-                    local score,row,views=kh._heist_score_view,kh._killfeed_row,kh._buff_views
+                    local score,views=kh._heist_score_view,kh._buff_views
+                    local dynamic=kh.settings.killfeed_mode==2
+                    local row=assert(kh._dynamic_feed or kh._killfeed_row)
                     local total=n==50 and 44 or n
                     local first=views[1].panel
                     local x,y=first:world_x(),first:world_y()
@@ -620,8 +625,15 @@ class WideChat(unittest.TestCase):
                         c.check_footer()
                         local t=c.snapshot()
                         assert(t.extra==0 and t.receivers==2 and #c.foreign==0 and #c.wire==0)
-                        assert(row==kh._killfeed_row and g.count_in(row.panel,'Patrouille')==5)
-                        assert(g.count_in(row.score,'+25')==1 and kh._heist_score_total==25)
+                        assert(kh._heist_score_total==25)
+                        if dynamic then
+                            assert(row==kh._dynamic_feed and not kh._killfeed_row)
+                            assert(g.count_in(row.panel,'Patrouille')==1 and g.count_in(row.panel,'+25')==1)
+                            assert(g.count_in(row.panel,'×5')==1 and c.ink(row.fill))
+                        else
+                            assert(row==kh._killfeed_row and not kh._dynamic_feed)
+                            assert(g.count_in(row.panel,'Patrouille')==5 and g.count_in(row.score,'+25')==1)
+                        end
                         assert(g.count_in(g.combat(),'ALERT')>0 and g.count_in(g.combat(),'AWARD')>0)
                         assert(score==kh._heist_score_view and g.visible(score.panel))
                         assert(score.top+score.height==kh._placement.h-6 and views[1].panel==first)
@@ -665,7 +677,7 @@ class WideChat(unittest.TestCase):
                         end
                         for i=1,p.count do
                             local b=p[i]
-                            if b.kind=='buffs' or b.kind=='cards' or b.kind=='banner' or b.kind=='medal' then
+                            if b.kind=='buffs' or b.kind=='cards' or b.kind=='banner' or b.kind=='medal' or b.kind=='impact' then
                                 for j=1,p.count do
                                     local other=p[j]
                                     assert(i==j or not c.intersects({b.left,b.top,b.right,b.bottom},
@@ -708,6 +720,24 @@ class WideChat(unittest.TestCase):
                     assert(views[total].panel==last and last:world_x()==end_x and last:world_y()==end_y,'stale last flank')
                 """)
 
+    def test_compact_stack_leaves_the_reading_clear_before_chat(self):
+        vm = dialogue_scene((3440, 1440), 1.05, client=False)
+        vm.globals().kyohud.settings.enable_suspicion = True
+        vm.globals().kyohud.settings.circle_radius = 220
+        crowded_combat(vm, 2, 40, 50, objectives=True)
+        vm.execute("""
+            u.drama:play_subtitle('long',5); c.step(.003,.16)
+            hud:set_suspicion(.8); c.step(.001)
+            local meter=assert(r._root_panel:child('kyohud_suspicion'))
+            assert(not hud._hud_suspicion._eye_animation and notice_gui.visible(meter))
+            assert(meter:child('value'):text()=='80%')
+            local area={meter:x(),meter:y(),meter:right(),meter:bottom()}
+            c.walk(notice_gui.combat(),function(leaf)
+                assert(not c.intersects(c.ink(leaf),area),leaf:name()..' over reading')
+            end)
+            assert(table.concat(sounds,',')=='hud_suspicion_start')
+        """)
+
     def test_chat_does_not_cover_or_take_over_an_animated_native_dial(self):
         cases = (((1920, 1080), 1, 40, 24, True), ((1280, 800), 1, 40, 13, True),
                  ((1920, 1080), 2, 32, 13, True), ((3440, 1440), 2, 40, 50, True),
@@ -716,6 +746,10 @@ class WideChat(unittest.TestCase):
             with self.subTest(size=size, style=style, icon=icon, count=n, meter=meter):
                 vm = dialogue_scene(size, 1.05, client=style == 1)
                 vm.globals().kyohud.settings.enable_suspicion = meter
+                vm.globals().kyohud.settings.killfeed_mode = 1
+                # Keep the crowded high-medal case at its original radius.
+                if style == 2 and n == 50:
+                    vm.globals().kyohud.settings.circle_radius = 280
                 crowded_combat(vm, style, icon, n, objectives=True)
                 vm.execute("""
                     local kh,g=kyohud,notice_gui
@@ -726,8 +760,20 @@ class WideChat(unittest.TestCase):
                     -- a lane. A later draw must neither steal it nor replay audio.
                     u.drama:play_subtitle('long',5); c.step(.003,.16)
                     local page=sm.__player.__previous_subtitle; local box=check(page:string())
+                    if kh.settings.combat_style==2 then
+                        -- The hybrid stack now clears the meter even without chat.
+                        -- Start the native cycle with the module off, then enable
+                        -- it mid-cycle: the stock animation must retain ownership.
+                        local m=kh.hud.suspicion
+                        assert(kh:suspicion_top(r._parent_panel,r._root_panel:w(),r._root_panel:h(),
+                            m.max_width,m.max_height),'no room for hybrid meter')
+                        kh.settings.enable_suspicion=false
+                    end
                     hud:set_suspicion(.8); c.step(.001)
                     local animation=assert(d._eye_animation)
+                    if kh.settings.combat_style==2 then
+                        kh.settings.enable_suspicion=true; r:refresh_settings(hud)
+                    end
                     local prompt=hold(); hud:set_interaction_bar_width(1,3); c.step(.001)
                     local function clear(value)
                         c.snapshot()
@@ -814,6 +860,7 @@ class WideChat(unittest.TestCase):
         for capture in (False, True):
             vm = capture_scene(capture, dialogue=True)
             vm.execute(FOOTER_CHECK)
+            vm.globals().kyohud.settings.killfeed_mode = 1
             crowded_combat(vm, 1, 40, 13, objectives=True)
             states.append(vm.execute("""
                 local kh,g=kyohud,notice_gui
@@ -883,6 +930,7 @@ class WideChat(unittest.TestCase):
             vm = capture_scene(capture)
             vm.execute("""
                 local kh=kyohud; local m=kh.hud.chat
+                kh.settings.killfeed_mode=1  -- measure the horizontal row intro
                 c.step(25); assert(managers.menu:toggle_chatinput()); c.step(.25); c.key('esc'); c.step(.25)
                 kh.settings.enable_wide_chat=true; kh.hud.runtime:refresh_settings(hud)
                 assert(m.owner==c.chat); c.receive(first); c.step(.25); hud:set_chat_focus(false)

@@ -56,7 +56,7 @@ COVER = injection("local r=u.rows_on_screen(p,u.ws)[1]; local ws=hud._workspace;
                   "x=(r[1]+r[3])/(2*ws.scale)-ws.x/ws.scale,y=(r[2]+2-ws.y)/ws.scale})")
 
 
-def boot(mod, chunks, size, scale, client, fault):
+def boot(mod, chunks, size, scale, client, fault, *, mode=None):
     def configure(vm):
         g = vm.globals()
         g.short, g.second, g.long_line = SHORT, NEXT, LONG
@@ -68,6 +68,8 @@ def boot(mod, chunks, size, scale, client, fault):
     vm = fixture.scene(HOSTS, chunks, mod=mod, contexts=CONTEXTS, before_mod=configure, fault=fault)
     if mod:
         vm.globals().kyohud.settings.hud_scale = scale
+        if mode is not None:
+            vm.globals().kyohud.settings.killfeed_mode = mode
     vm.execute('u.mount(); hud:init_finalize(); u.frame(.125); u.combat(); u.frame(.125)')
     return vm
 
@@ -130,7 +132,7 @@ class DesktopSubtitleTests(unittest.TestCase):
         """)
 
     def test_replacement_presenter_uses_classic_projection_without_stock_events(self):
-        vm = boot(True, None, (1024, 768), 1, False, None)
+        vm = boot(True, None, (1024, 768), 1, False, None, mode=1)
         idle = feed_y(vm)
         vm.globals().row = idle
         vm.execute("""
@@ -151,7 +153,7 @@ class DesktopSubtitleTests(unittest.TestCase):
         self.assertEqual(feed_y(vm), idle, 'never reproject a rejected stock workspace')
 
     def test_portable_visible_feed_yields_only_to_projectable_screen_ink(self):
-        vm = boot(True, None, (1024, 768), 1, False, None)
+        vm = boot(True, None, (1024, 768), 1, False, None, mode=1)
         idle = feed_y(vm)
         vm.globals().row = idle
         vm.execute("local p=u.box:child('label'); p:set_h(row+p:font_size()); u.fixture_text(short)")
@@ -250,7 +252,7 @@ class DesktopSubtitleTests(unittest.TestCase):
         self.assertEqual((t['muted']['done'], t['done']['done']), (1, 2))
 
     def test_original_first_throttled_frame_clears_and_restores_only_colliding_rows(self):
-        vm = boot(True, fixture.game_chunks(METHODS, FULL), (1920, 1080), 1.05, False, None)
+        vm = boot(True, fixture.game_chunks(METHODS, FULL), (1920, 1080), 1.05, False, None, mode=1)
         u = vm.globals().u
         def positions():
             return vm.execute("local f,q; c.walk(notice_gui.combat(),function(p) if p._kind=='text' then "
@@ -290,7 +292,7 @@ class DesktopSubtitleTests(unittest.TestCase):
                 self.assertEqual((state.shown, state.overlap), (SHORT, ''))
 
     def test_original_presenter_handoff_releases_old_workspace_and_observes_new_one(self):
-        vm = boot(True, fixture.game_chunks(METHODS, FULL), (1920, 1080), 1, False, None)
+        vm = boot(True, fixture.game_chunks(METHODS, FULL), (1920, 1080), 1, False, None, mode=1)
         idle = feed_y(vm)
         vm.execute('u.mission(); u.frame(.001)')
         self.assertNotEqual(feed_y(vm), idle)

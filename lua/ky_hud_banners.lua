@@ -88,6 +88,10 @@ if RequiredScript == "lib/managers/hudmanagerpd2"
         { combo = 0, banner = "stealth_throw", variant = 1 },
         { combo = 0, banner = "stealth_throw", variant = 2 },
         { combo = 0, banner = "stealth_throw", variant = 3 },
+        -- Append only: keep the original medal and special preview indices.
+        { combo = 2 }, { combo = 3 }, { combo = 5 }, { combo = 6 },
+        { combo = 7 }, { combo = 8 }, { combo = 9 }, { combo = 10 },
+        { combo = 15 }, { combo = 20 }, { combo = 25 },
     }
 
     -- Expose values consumed by core.lua; module-private values stay in C.

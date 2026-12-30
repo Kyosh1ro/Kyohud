@@ -72,7 +72,7 @@ class RetainedGeometryTests(unittest.TestCase):
             local view=kh._feed_medal_view; local title=view.title
             assert(not alive(old) and title.label=='AWARD' and title.color==Color.white)
             local plates=marks(view.panel); local icon=assert(bitmap('mark'))
-            assert(#plates==2 and #leaves('text',view.panel)==1)
+            assert(#plates==1 and plates[1].width<view.w*.4 and #leaves('text',view.panel)==1)
             assert(icon.rotation==135 and icon.rect[3]==20 and icon.x+icon.width<=title.x)
             assert(title.x+title.width<=view.x+view.w and plates[1].color==kh.HUD_ACCENT_COLOR)
             assert(card.label=='Award' and card==kh._medal_card and card.t_end==deadline)
@@ -143,7 +143,7 @@ class RetainedGeometryTests(unittest.TestCase):
             local card={label='Through the Shield x12',icon={texture='shield'},color=Color.red}
             kh:_start_medal_card(clock,card,false); tick(100.05)
             local title=assert(label('THROUGH THE SHIELD X12'))
-            assert(title.parent==kh._panel and title.x>=bitmap('shield').x+bitmap('shield').width)
+            assert(title.parent==kh._feed_medal_view.panel and title.x>=bitmap('shield').x+bitmap('shield').width)
             tick(100.2); title=kh._feed_medal_view.title
             local _,_,width=title:text_rect(); assert(width<=title.width+.01)
             card.kind=kh.MEDAL_KIND_WEAPON_STREAK; card.icon=nil; card.label='Streak'
@@ -156,7 +156,7 @@ class RetainedGeometryTests(unittest.TestCase):
                     assert(p.x+p.width<=view.title.x or p.x>=view.title.x+view.title.width)
                 end
             end
-            assert(arrows==6 and violations==0)
+            assert(arrows==3 and #marks(view.panel)==4 and violations==0)
         """)
 
     def test_icon_data_are_value_keys(self):
@@ -658,8 +658,9 @@ class IndependentBlocksTests(unittest.TestCase):
                     close(b.x+b.w,m.x+m.w)
                     assert(m.y>b.y+b.h and m.y+m.h<top(last))
                     assert(b.y<top(last) and b.x+b.w<599 and m.x+m.w<599)
-                    assert(math.abs(b.x+b.w-599+205*1198/1920)<8)
-                    assert(b.h==27 and m.h==24 and last.height<29.04 and kh.settings.icon_size==32)
+                    assert(math.abs(b.x+b.w-599+(style==2 and 193 or 205)*1198/1920)<8)
+                    assert(b.h==(style==2 and 26 or 27) and m.h==(style==2 and 22 or 24))
+                    assert(last.height<29.04 and kh.settings.icon_size==32)
                     left,right=left or b.x,right or m.x
                     close(b.x,left);close(m.x,right)
                 end
@@ -690,9 +691,9 @@ class IndependentBlocksTests(unittest.TestCase):
                 local b,m=kh._feed_banner_view,kh._feed_medal_view
                 local scale=native.height/1080
                 local function snap(x) return math.floor(x+.5) end
-                close(b.x+b.w,snap(native.width/2-205*scale));close(b.y,snap(native.height/2+94*scale))
-                close(m.y-b.y-b.h,snap(5*scale));close(b.w,snap(264*scale))
-                close(b.h,snap(44*scale));close(m.h,snap(39*scale))
+                close(b.x+b.w,snap(native.width/2-193*scale));close(b.y,snap(native.height/2+35*scale))
+                close(m.y-b.y-b.h,snap(5*scale));close(b.w,snap(248*scale))
+                close(b.h,snap(41*scale));close(m.h,snap(36*scale))
                 for _,v in ipairs({b,m}) do
                     assert(v.title.font_size%1==0 and v.x%1==0 and v.y%1==0)
                 end

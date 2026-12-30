@@ -99,6 +99,70 @@ class SettingsPersistenceTests(unittest.TestCase):
             lua.execute("choose('1'); kyohud.ResetDefaults()")
             self.assertEqual(lua.eval("kyohud.settings.combat_style"), 2)
 
+    def test_killfeed_mode_migrates_independently_of_style_and_visibility(self):
+        from test_hud_r12_overlay_options import populated_menu
+
+        vm = populated_menu()
+        self.assertEqual(vm.eval('kyohud.settings.killfeed_mode'), 2)
+        vm.execute(r'''
+            local kh=kyohud
+            local path=kh._settings_path
+            local old='{"enable_killfeed":false,"killfeed_size":5,"combat_style":2}'
+            for _,source in ipairs({path,path..'.bak',kh._legacy_settings_path}) do
+                _ky_mem_files[path]=nil
+                _ky_mem_files[source]=old
+                kh.Load()
+                assert(kh.settings.killfeed_mode==1 and kh.settings.combat_style==2,source)
+                assert(kh.settings.enable_killfeed==false and kh.settings.killfeed_size==5)
+                if source==kh._legacy_settings_path then
+                    assert(json.decode(_ky_mem_files[path]).killfeed_mode==1)
+                else
+                    assert(_ky_mem_files[path]==old,'rewrote healthy settings')
+                end
+            end
+            for _,bad in ipairs({'0','3','1.5','false','"1"'}) do
+                _ky_mem_files[path]='{"killfeed_mode":'..bad..'}'
+                kh.Load()
+                assert(kh.settings.killfeed_mode==2 and kh.settings.combat_style==1,bad)
+            end
+        ''')
+
+    def test_killfeed_mode_menu_preserves_card_count_and_refreshes_in_place(self):
+        from test_hud_r12_overlay_options import populated_menu
+
+        vm = populated_menu()
+        vm.execute(r'''
+            local kh=kyohud
+            local choice=assert(controls.ky_killfeed_mode,'missing mode selector')
+            local size=assert(controls.ky_killfeed_size)
+            assert(choice:enabled() and choice:value()==2 and not size:enabled())
+            choose('ky_combat_style',1)
+            choose('ky_killfeed_mode','1');assert(size:enabled())
+            choose('ky_killfeed_size',5)
+            choose('ky_enable_killfeed','off')
+            assert(not size:enabled() and not choice:enabled())
+            kh.Load();assert(kh.settings.killfeed_mode==1 and not kh.settings.enable_killfeed)
+            choose('ky_enable_killfeed','on');assert(choice:enabled() and size:enabled())
+            choose('ky_killfeed_mode',2);assert(not size:enabled() and size:value()==5)
+            kh.settings.killfeed_mode=nil;kh.Load()
+            assert(kh.settings.killfeed_mode==2 and kh.settings.combat_style==1)
+            choose('ky_killfeed_mode',1);assert(size:enabled() and size:value()==5)
+            choose('ky_reset_defaults')
+            assert(choice==controls.ky_killfeed_mode and choice:value()==2)
+            assert(not size:enabled() and size:value()==3 and kh.settings.killfeed_mode==2)
+        ''')
+        items = json.loads((ROOT / 'menu/menu.json').read_text('utf-8-sig'))['items']
+        mode, = [item for item in items if item.get('value') == 'killfeed_mode']
+        self.assertEqual(mode['type'], 'multiple_choice')
+        self.assertEqual(mode['item_values'], [1, 2])
+        self.assertEqual(mode['items'], ['ky_opt_killfeed_mode_classic', 'ky_opt_killfeed_mode_dynamic'])
+        self.assertEqual(mode['default_value'], vm.eval('kyohud._defaults.killfeed_mode'))
+        self.assertIs(mode['localized_items'], True)
+        for path in (ROOT / 'loc').glob('*.json'):
+            entries = json.loads(path.read_text('utf-8-sig'))
+            for key in [mode['title'], mode['description'], *mode['items']]:
+                self.assertTrue(entries[key].strip(), (path, key))
+
     def test_global_buff_options_do_not_require_the_local_catalog(self):
         with tempfile.TemporaryDirectory() as save_dir:
             lua = LuaRuntime(unpack_returned_tuples=True)

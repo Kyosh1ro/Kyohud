@@ -1,5 +1,6 @@
 """Fondu through the actual mission markers, sequence player and overlay clock."""
 import unittest
+from itertools import product
 
 import test_hud_subtitles_native as native
 
@@ -114,7 +115,7 @@ class SubtitleFade(unittest.TestCase):
                 vm.execute("""
                     local kh,g=kyohud,notice_gui
                     settings.show_total_score=true;settings.show_best_streak=false
-                    settings.combat_style=style;settings.icon_size=icon
+                    settings.killfeed_mode=1;settings.combat_style=style;settings.icon_size=icon
                     settings.score_position_x=65;settings.score_position_y=100
                     settings.buff_position_x=50;settings.buff_position_y=85;settings.enable_buffs=true
                     -- Arrivals on the same tick use their id as tie breaker (a10 precedes a2).
@@ -201,10 +202,11 @@ class SubtitleFade(unittest.TestCase):
 
     def test_wide_native_prompts_leave_the_caption_and_buff_flanks_clear(self):
         from test_hud_r12_detection import bind_hold, interaction_sources
-        for timer,late in ((False,False),(True,False),(False,True),(True,True)):
-            with self.subTest(timer=timer,late=late):
+        for timer,late,mode in product((False,True),(False,True),(1,2)):
+            with self.subTest(timer=timer,late=late,mode=mode):
                 vm=bind_hold(dial_scene((1920,1080),1,extra=interaction_sources()))
                 vm.globals().timer,vm.globals().late=timer,late
+                vm.globals().settings.killfeed_mode=mode
                 vm.execute("""
                     local kh,g=kyohud,notice_gui
                     settings.enable_buffs,settings.buff_position_x,settings.buff_position_y=true,50,85
@@ -213,6 +215,9 @@ class SubtitleFade(unittest.TestCase):
                     for i=1,6 do kh:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
                     kh._buffs.a1.label_text,kh._buffs.a1.label_placement='HP+',kh.BUFF_LABEL_TIMER
                     u.frame(.06,0);u.drama:play_subtitle('long',5);u.frame(.003,.16)
+                    local meter=kh.hud.suspicion
+                    assert(kh:suspicion_top(r._parent_panel,r._root_panel:w(),r._root_panel:h(),
+                        meter.max_width,meter.max_height),'no room for detection before hold')
                     hud:set_suspicion(.8)
                     local prompt=timer and mask() or hold()
                     kh:_start_special_banner(s.time,{label='Alert',multikill_style=true},false)
@@ -234,16 +239,17 @@ class SubtitleFade(unittest.TestCase):
                         u.frame(dt,0)
                         if late and dt==.001 then assert(g.draws==draws,'unexpected extra draw') end
                         local p,rect=kh._placement,assert(kh._subtitle_bounds)
+                        local kind=settings.killfeed_mode==2 and 'impact' or 'cards'
                         local buffs,cards=0,0
                         for i=1,p.count do
                             local a=p[i]
-                            if a.kind=='buffs' or a.kind=='cards' or a.kind=='banner' or a.kind=='medal' then
+                            if a.kind=='buffs' or a.kind==kind or a.kind=='banner' or a.kind=='medal' then
                                 assert(a.bottom<=rect.t or a.top>=rect.b,'over caption: '..a.kind)
                                 assert(a.right<=x or a.left>=x+w or a.bottom<=y or a.top>=y+h,'over prompt: '..a.kind)
-                                if a.kind=='buffs' then buffs=buffs+1 elseif a.kind=='cards' then cards=cards+1 end
+                                if a.kind=='buffs' then buffs=buffs+1 elseif a.kind==kind then cards=cards+1 end
                             end
                         end
-                        assert(buffs>0 and cards==1 and g.visible(kh._killfeed_row.panel))
+                        assert(buffs>0 and cards==1 and g.visible((kh._killfeed_row or kh._dynamic_feed).panel))
                         local root=g.combat()
                         for i=1,6 do assert(g.count_in(root,'v'..i)>0) end
                         assert(g.count_in(root,'ALERT')>0 and g.count_in(root,'AWARD')>0)
@@ -253,9 +259,10 @@ class SubtitleFade(unittest.TestCase):
 
     def test_banner_medal_and_five_kills_keep_the_live_meter_during_a_hold(self):
         from test_hud_r12_detection import bind_hold, interaction_sources
-        for late in (False,True):
+        for late,mode in product((False,True),(1,2)):
             vm=bind_hold(dial_scene((2560,1080),1.05,extra=interaction_sources()))
             vm.globals().late=late
+            vm.globals().settings.killfeed_mode=mode
             vm.execute("""
                 local kh,g=kyohud,notice_gui
                 settings.combat_style,settings.icon_size=2,40
@@ -266,11 +273,17 @@ class SubtitleFade(unittest.TestCase):
                 kh._buffs.a1.label_text,kh._buffs.a1.label_placement='HP+',kh.BUFF_LABEL_TIMER
                 for i=1,5 do kh:add_kill('Patrouille',25,false) end
                 u.frame(.06,0);u.drama:play_subtitle('long',5);u.frame(.003,.16)
-                if not late then hud:set_suspicion(.8) end
+                local function detect()
+                    local m=kh.hud.suspicion
+                    assert(kh:suspicion_top(r._parent_panel,r._root_panel:w(),r._root_panel:h(),
+                        m.max_width,m.max_height),'no room for detection')
+                    hud:set_suspicion(.8)
+                end
+                if not late then detect() end
                 local prompt=hold();hud:set_interaction_bar_width(1,3)
                 kh:_start_special_banner(s.time,{label='Alert',multikill_style=true},false)
                 kh:_start_medal_card(s.time,{label='Award',icon={texture='mark',rect={0,0,20,20}}},false)
-                if late then u.frame(.06,.06);hud:set_suspicion(.8) end
+                if late then u.frame(.06,.06);detect() end
                 local meter=assert(r._root_panel:child('kyohud_suspicion'))
                 assert(g.visible(meter) and meter:bottom()<prompt:y())
                 for i=1,6 do
@@ -280,11 +293,18 @@ class SubtitleFade(unittest.TestCase):
                     g.walk_combat(function(n)
                         if n._kind=='text' and g.visible(n) then seen[n:text()]=(seen[n:text()] or 0)+1 end
                     end)
-                    assert(seen.ALERT and seen.AWARD and seen.Patrouille==5 and seen['HP+'])
+                    assert(seen.ALERT and seen.AWARD and seen['HP+'])
+                    if settings.killfeed_mode==2 then
+                        assert(seen.Patrouille==1 and seen['×6']==1 and not kh._killfeed_row)
+                        -- The cumulative score and the heist total happen to match here.
+                        assert(seen['+130']==2 and g.count_in(kh._dynamic_feed.panel,'+130')==1)
+                    else
+                        assert(seen.Patrouille==5 and not kh._dynamic_feed)
+                    end
                     local p=kh._placement
                     for j=1,p.count do
                         local a=p[j]
-                        if a.kind=='medal' or a.kind=='banner' or a.kind=='cards' then
+                        if a.kind=='medal' or a.kind=='banner' or a.kind=='cards' or a.kind=='impact' then
                             assert(a.right<=meter:x() or a.left>=meter:right() or a.bottom<=meter:y() or a.top>=meter:bottom())
                             for k=1,p.count do
                                 local b=p[k]

@@ -46,6 +46,19 @@
     },
     {
       "type": "multiple_choice",
+      "id": "ky_killfeed_mode",
+      "title": "ky_opt_killfeed_mode",
+      "description": "ky_opt_killfeed_mode_desc",
+      "callback": "KY_SetKillfeedMode",
+      "items": ["ky_opt_killfeed_mode_classic", "ky_opt_killfeed_mode_dynamic"],
+      "item_values": [1, 2],
+      "value": "killfeed_mode",
+      "enabled_by": "enable_killfeed",
+      "default_value": 2,
+      "localized_items": true
+    },
+    {
+      "type": "multiple_choice",
       "id": "ky_combat_style",
       "title": "ky_opt_combat_style",
       "description": "ky_opt_combat_style_desc",
@@ -99,6 +112,8 @@
       "description": "ky_opt_killfeed_size_desc",
       "callback": "KY_SetKillfeedSize",
       "value": "killfeed_size",
+      "enabled_by": "killfeed_mode",
+      "enabled_value": 1,
       "default_value": 3,
       "min": 1,
       "max": 5,

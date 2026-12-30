@@ -11,11 +11,13 @@ local menu_controls, menu_parents = {}, {}
 
 -- Follow enabled_by through nested settings without changing saved choices.
 -- A malformed cycle must not hang the menu.
-local function menu_enabled(key)
+local function menu_enabled(item)
     local remaining = #menu_controls + 1
-    while key do
+    while item and item.enabled_by do
+        local key = item.enabled_by
         if remaining == 0 or KH.settings[key] == false then return false end
-        key, remaining = menu_parents[key], remaining - 1
+        if item.enabled_value ~= nil and KH.settings[key] ~= item.enabled_value then return false end
+        item, remaining = menu_parents[key], remaining - 1
     end
     return true
 end
@@ -36,7 +38,7 @@ local function refresh_menu(reset)
             control:set_value(value)
         end
         if item.enabled_by and control.set_enabled then
-            local enabled = menu_enabled(item.enabled_by)
+            local enabled = menu_enabled(item)
             if binding.enabled ~= enabled then
                 control:set_enabled(enabled)
                 binding.enabled = enabled
@@ -54,6 +56,7 @@ KH._legacy_settings_path = SavePath .. "kyosh1ro_hud_settings.json"
 KH._defaults = {
     language        = 1,
     enable_killfeed = true,
+    killfeed_mode   = 2, -- 1: horizontal cards, 2: dynamic summary
     killfeed_size   = 3,
     combat_style    = 2, -- 1: Classic, 2: Facets
     enable_buffs    = true,
@@ -224,9 +227,9 @@ function KH.Save()
     return true
 end
 
-local function combat_style(value)
+local function combat_choice(key, value)
     if value == 1 or value == 2 then return value end
-    return KH._defaults.combat_style
+    return KH._defaults[key]
 end
 
 local overlay_limits = {
@@ -283,12 +286,15 @@ function KH.Load()
                 if type(KH.settings[key]) ~= "boolean" then KH.settings[key] = KH._defaults[key] end
             end
 
-            -- Pre-R8 saves keep the original look, including backup and legacy imports.
-            -- Persist it on the next normal save, without rewriting a healthy file here.
-            if data.combat_style == nil then
-                KH.settings.combat_style = 1
-            else
-                KH.settings.combat_style = combat_style(data.combat_style)
+            -- Older saves keep their look and horizontal cards independently.
+            -- Only a missing key implies Classic; malformed choices use the default.
+            -- Include backup/legacy imports without rewriting a healthy save on load.
+            for _, key in ipairs({"combat_style", "killfeed_mode"}) do
+                if data[key] == nil then
+                    KH.settings[key] = 1
+                else
+                    KH.settings[key] = combat_choice(key, data[key])
+                end
             end
 
             -- The old range 100-500 was visually bounded to 70-160 px.
@@ -378,7 +384,16 @@ local function make_slider_cb(key, is_int)
     end
 end
 
-MenuCallbackHandler.KY_ToggleKillfeed = make_toggle_cb("enable_killfeed")
+MenuCallbackHandler.KY_ToggleKillfeed = function(self, item)
+    KH.settings.enable_killfeed = (item:value() == "on")
+    refresh_menu()
+    KH.Save(); if KH.RefreshHUD then KH:RefreshHUD() end
+end
+MenuCallbackHandler.KY_SetKillfeedMode = function(self, item)
+    KH.settings.killfeed_mode = combat_choice("killfeed_mode", tonumber(item:value()))
+    refresh_menu()
+    KH.Save(); if KH.RefreshHUD then KH:RefreshHUD() end
+end
 MenuCallbackHandler.KY_ToggleTeamTab = function(self, item)
     KH.settings.enable_team_tab = (item:value() == "on")
     KH.Save()
@@ -390,7 +405,7 @@ MenuCallbackHandler.KY_ToggleTotalScore = function(self, item)
 end
 MenuCallbackHandler.KY_ToggleBestStreak = make_toggle_cb("show_best_streak")
 MenuCallbackHandler.KY_SetCombatStyle = function(self, item)
-    KH.settings.combat_style = combat_style(tonumber(item:value()))
+    KH.settings.combat_style = combat_choice("combat_style", tonumber(item:value()))
     KH.Save()
     if KH.RefreshHUD then KH:RefreshHUD() end
 end
@@ -667,8 +682,8 @@ local function populate_json_menu(definition)
 
     local items = definition.items
     for index, item in ipairs(items) do
-        if item.value then menu_parents[item.value] = item.enabled_by end
-        local enabled = menu_enabled(item.enabled_by)
+        if item.value then menu_parents[item.value] = item end
+        local enabled = menu_enabled(item)
         local params = {
             id = item.id, title = item.title, desc = item.description,
             callback = item.callback, value = menu_value(item), disabled = not enabled,

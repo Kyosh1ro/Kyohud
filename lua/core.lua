@@ -52,6 +52,7 @@ KH._kills       = {}           -- { {name, score?, score_text?, start_t, t_end?}
 KH._kill_combo  = { count = 0, last_t = nil, updated_t = nil }
 KH._killfeed_score_total = 0     -- current killfeed burst score
 KH._killfeed_score_has_value = false
+KH._killfeed_kills = 0          -- accepted eliminations, not the number of retained cards
 KH._heist_score_total = 0
 KH._heist_score_best_streak = 0
 KH._heist_score_recorded = false
@@ -123,10 +124,18 @@ local RENDER_CACHES = {
     medal_frame_gradient = {},
     -- Pre-allocated color constants to avoid Color() allocations
     combo_colors = {
-        [2] = Color(1, 0.85, 0.2),
-        [3] = Color(1, 0.55, 0.1),
-        [4] = Color(1, 0.2, 0.1),
-        [5] = Color(0.208, 0.906, 1), -- 5+
+        [2] = Color(135/255, 149/255, 163/255),
+        [3] = Color(188/255, 205/255, 221/255),
+        [4] = Color(112/255, 200/255, 1),
+        [5] = Color(53/255, 231/255, 1),
+        [6] = Color(179/255, 139/255, 1),
+        [7] = Color(219/255, 116/255, 1),
+        [8] = Color(1, 88/255, 112/255),
+        [9] = Color(1, 135/255, 63/255),
+        [10] = Color(1, 211/255, 74/255),
+        [15] = Color(1, 153/255, 27/255),
+        [20] = Color(1, 37/255, 70/255),
+        [25] = Color(244/255, 249/255, 1),
     },
     killfeed_name_color = Color(0.86, 0.96, 1),
     killfeed_negative_score_color = Color(1, 0.36, 0.3)
@@ -775,12 +784,9 @@ local function combo_label(count, variant_index)
     if definition then
         return localized_text(definition.id, definition.fallback)
     end
-    return localized_text("ky_hud_combo_chain", "KILL CHAIN") .. " x" .. tostring(count)
+    return localized_text("ky_hud_combo_chain", "KILL CHAIN") .. " ×" .. tostring(count)
 end
 KH.combo_label = combo_label
-
--- Cache combo colors to avoid Color() allocation on every frame
--- Bounded to 4 entries: keys 2,3,4,5 (where 5 represents 5+)
 
 -- A banner directly carries its label and color. `KH:draw` therefore
 -- has no definitions table to traverse, and a new announcement family
@@ -1418,8 +1424,10 @@ function KH:ResetHeistCombatState(rearm_bridge_sync)
     if self._buff_views then self:TrimBuffViews(0) end
     if self._heist_score_view and self._heist_score_view:release() then self._heist_score_view = nil end
     if self._killfeed_row then self:clear_killfeed_row() end
+    if self._dynamic_feed then self:clear_dynamic_feed() end
     if self._feed_banner_view or self._feed_medal_view then self:clear_killfeed_announcements() end
     self._kills = {}
+    self._killfeed_kills = 0
     self._killfeed_score_total = 0
     self._killfeed_score_has_value = false
     self._heist_score_total = 0
@@ -1481,17 +1489,29 @@ function KH:_register_rope_kill(t)
     end
 end
 
+-- The score and the skull counter have a single burst boundary, even
+-- when a new event beats the next draw to the previous entry's deadline.
+-- Actions renew the score window, but are never eliminations.
+function KH:_record_feed_entry(t, score, elimination)
+    if not has_active_killfeed_entry(self._kills, t) then
+        self._killfeed_score_total = 0
+        self._killfeed_score_has_value = false
+        self._killfeed_kills = 0
+    end
+    if elimination then self._killfeed_kills = self._killfeed_kills + 1 end
+    if type(score) == "number" then
+        self._killfeed_score_total = (self._killfeed_score_total or 0) + score
+        self._killfeed_score_has_value = true
+        self:_record_heist_score(score)
+    end
+end
+
 -- Non-kill actions share the bounded feed and score burst, never kill counters,
 -- weapon streaks, First Blood, medals or multikill timing.
 function KH:AddActionEntry(action, label, score, icon)
     if not self.settings or type(score) ~= "number" then return end
     local t = now()
-    if not has_active_killfeed_entry(self._kills, t) then
-        self._killfeed_score_total = 0
-    end
-    self._killfeed_score_total = (self._killfeed_score_total or 0) + score
-    self._killfeed_score_has_value = true
-    self:_record_heist_score(score)
+    self:_record_feed_entry(t, score, false)
     table.insert(self._kills, {
         action = action,
         action_icon = icon,
@@ -1629,18 +1649,8 @@ function KH:add_kill(enemy_name, score, contributes_to_combo, special_banner, sp
         end
     end
 
-    -- The score represents all points produced during a continuous
-    -- killfeed appearance. A card removed by the 1 to 5 entry limit
-    -- therefore keeps its points until the last card expires.
-    if not has_active_killfeed_entry(self._kills, t) then
-        self._killfeed_score_total = 0
-        self._killfeed_score_has_value = false
-    end
-    if type(score) == "number" then
-        self._killfeed_score_total = (self._killfeed_score_total or 0) + score
-        self._killfeed_score_has_value = true
-        self:_record_heist_score(score)
-    end
+    -- Eviction from the Classic queue never removes points or skulls.
+    self:_record_feed_entry(t, score, true)
 
     local special_count
     local special_label_index
@@ -1809,7 +1819,11 @@ function KH.DrawCombatMark(panel, kind, x, y, w, h, slant, color, alpha, layer, 
     elseif kind == "hole_l" or kind == "hole_r" then
         x, y, w, h = x+w/6, y+h/12, 2*w/3, 5*h/6
     end
-    return panel:rect({x=x, y=y, w=w, h=h, color=color, alpha=alpha, layer=layer})
+    local rect = panel:rect({x=x, y=y, w=w, h=h, color=color, alpha=alpha, layer=layer})
+    -- Retained notices validate atlas bindings separately. Keep the plain
+    -- replacements on the same owner when the atlas is unavailable.
+    if owner and owner.keep_rects then owner[#owner+1] = rect end
+    return rect
 end
 
 function KH.DrawCombatFacet(panel, x, y, w, h, slant, color, alpha, layer, owner)
@@ -1935,8 +1949,8 @@ function KH:ensure_panel(force)
         local ok, removed = pcall(remove_child, previous, self._combat_name, old, self._combat_unindexed)
         if not ok or not removed then return false end
     end
-    self._killfeed_row, self._combat_root, self._panel = nil, nil, nil
-    self._feed_banner_view, self._feed_medal_view = nil, nil
+    self._killfeed_row, self._dynamic_feed, self._combat_root, self._panel = nil, nil, nil, nil
+    self._feed_banner_view, self._feed_medal_view, self._notice_motion = nil, nil, nil
     self._combat_parent, self._transient_dirty, self._buff_views = nil, nil, nil
     RENDER_CACHES.layout.ink_metrics = {}
     self._heist_score_view = nil
@@ -2677,6 +2691,7 @@ function KH:draw()
     -- and best burst total of the heist, however, survive — they are
     -- cleared only by ResetHeistCombatState.
     if #self._kills == 0 then
+        self._killfeed_kills = 0
         self._killfeed_score_total = 0
         self._killfeed_score_has_value = false
     end
@@ -3110,7 +3125,12 @@ function KH:DebugSimulate(n)
     self._heist_score_total = 0
     self._heist_score_best_streak = 0
     self._heist_score_recorded = false
-    for i = 1, killfeed_size(self.settings) do
+    local dynamic = self.settings.killfeed_mode == 2
+    local limit = killfeed_size(self.settings)
+    -- Show the relevant example last in the one-target presentation, even
+    -- with a saved one-card history. Never use the combo as the multiplier.
+    if dynamic and has_throw_preview then demo_kills[1], demo_kills[3] = demo_kills[3], demo_kills[1] end
+    for i = 1, dynamic and 3 or limit do
         local demo = demo_kills[i]
         if not demo then break end
         local demo_display = demo.throwing
@@ -3134,6 +3154,8 @@ function KH:DebugSimulate(n)
             stealth    = demo.stealth == true or nil,
             start_t    = t_now,
         })
+        self._killfeed_kills = self._killfeed_kills + 1
+        if #self._kills > limit then table.remove(self._kills, 1) end
         if type(demo.score) == "number" then
             self._killfeed_score_total = self._killfeed_score_total + demo.score
             self._killfeed_score_has_value = true
@@ -3250,6 +3272,8 @@ local function update_hud(self, t, dt)
     if KH._update_acc < 0.05 then
         local row = KH._killfeed_row
         if row and row.moving then KH:animate_killfeed() end
+        if KH._notice_motion then KH:animate_notices() end
+        if KH._dynamic_feed and KH._dynamic_feed.moving then KH:animate_dynamic_feed() end
         if KH._placement and KH._placement.moving then KH:animate_placement() end
         return
     end

@@ -146,6 +146,16 @@ local function dimensions(scale,number)
 end
 M.max_width,M.max_height=dimensions(1.05,true)
 
+local function supported(w,h,scale)
+    return finite(w) and finite(h) and w>=340 and h>=270 and finite(scale) and scale>=.95 and scale<=1.05
+end
+
+-- A reading may arrive before the next combat draw. Reserve only a shared
+-- desktop surface on which the meter could actually present that reading.
+function M:can_reserve(manager,parent,w,h)
+    return enabled(manager) and parent==rt._parent_panel and supported(w,h,KH.settings.hud_scale or 1)
+end
+
 -- Centre the meter above the kill row even while it has no cards.
 -- No rebuilt tracks, strings or colours during a stable publication.
 function M:paint(v,ratio,alpha)
@@ -159,7 +169,7 @@ function M:paint(v,ratio,alpha)
         return not box:visible()
     end
     local w,h,scale=p:w(),p:h(),KH.settings.hud_scale or 1
-    if not finite(w) or not finite(h) or w<340 or h<270 or not finite(scale) or scale<.95 or scale>1.05 then return false end
+    if not supported(w,h,scale) then return false end
     local alert=v.confirmed==true
     local number=alert or KH.settings.suspicion_percent~=false
     local layout=w~=v.width or h~=v.height or v.scale~=scale or v.show_number~=number
