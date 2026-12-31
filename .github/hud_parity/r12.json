@@ -1,0 +1,210 @@
+{
+  "context": {
+    "engine": "LuaJIT 2.1.1795877850",
+    "hooks_sha256": "294196b27811bcb6adb774094b724ec32f1a61366f511cf324dcd0e9bb23ddb7",
+    "kyohud": "c29e65c79cb5881745876d80bb73072652f35998",
+    "lupa": "2.9",
+    "modified": [],
+    "modules": [
+      "lua/ky_pager.lua",
+      "lua/hud/layout.lua",
+      "lua/hud/runtime.lua",
+      "lua/hud/interaction.lua",
+      "lua/hud/equipment.lua",
+      "lua/hud/components/crew_card.lua"
+    ],
+    "pd2": "e3753dc4c34489cfa9d20f51ee592bf612440d85",
+    "points": 56,
+    "relays": {
+      "hide_interaction_bar": {
+        "file": "lua/hud/interaction.lua",
+        "line": 768
+      },
+      "hide_progress_timer_bar": {
+        "file": "lua/hud/interaction.lua",
+        "line": 768
+      },
+      "remove_interact": {
+        "file": "lib/managers/hudmanagerpd2.lua",
+        "line": 913
+      },
+      "remove_progress_timer": {
+        "file": "lib/managers/hudmanagerpd2.lua",
+        "line": 942
+      },
+      "set_interaction_bar_width": {
+        "file": "lua/hud/interaction.lua",
+        "line": 767
+      },
+      "set_progress_timer_bar_valid": {
+        "file": "lua/hud/interaction.lua",
+        "line": 721
+      },
+      "set_progress_timer_bar_width": {
+        "file": "lua/hud/interaction.lua",
+        "line": 767
+      },
+      "show_interact": {
+        "file": "lib/managers/hudmanagerpd2.lua",
+        "line": 909
+      },
+      "show_interaction_bar": {
+        "file": "lua/hud/interaction.lua",
+        "line": 766
+      },
+      "show_progress_timer": {
+        "file": "lib/managers/hudmanagerpd2.lua",
+        "line": 938
+      },
+      "show_progress_timer_bar": {
+        "file": "lua/hud/interaction.lua",
+        "line": 766
+      }
+    },
+    "required_script": "lib/managers/hudmanagerpd2",
+    "runtime_sha256": "47b1e37d64e7aca146be2fd76c21c56d9367302a725b4c56a931f0b6dcb33d4a",
+    "scenes": 11
+  },
+  "errors": [],
+  "schema": 1,
+  "signals": [
+    {
+      "digest": "4de2a5052bd6bbcf890acb05121650c2662b34b342a5d5acd4dc8fd85714e626",
+      "id": "deploy.cancel",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "09ed0f33156d8b7d4aabaf1cb15cfec3da7058000824f8197db197e62113a9d4",
+      "id": "deploy.end",
+      "impact": "P2",
+      "status": "intentional"
+    },
+    {
+      "digest": "29883e0d3e2dc92b49085d4047c45cb0991c68906796db0737335d4c40436862",
+      "id": "deploy.events",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "f7bfe435e55eb20e94521b7cf78ab68049a6721dad4bf384c7ef0887d8214f41",
+      "id": "deploy.gauge",
+      "impact": "P2",
+      "status": "loss"
+    },
+    {
+      "digest": "c5345ab7cb384ed7164fc14aec72b88289530b74be18d9582424fae052ddc9b8",
+      "id": "deploy.handoff",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "fcd967ea0dfe2c7f21bf15b6fd9c63feeb0ff7a7df86a5c9c6fd3dca65294299",
+      "id": "deploy.option",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "cbeeb423d0e4f59992635e6eab6480dc281802dabae07f8fa2284bc156e34c63",
+      "id": "deploy.progress",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "cf74f8cf63104d4584b48b4fd3d20ae8ca7e25c098553105258e57aee4eb249c",
+      "id": "deploy.rejection",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "901955b90e75d52d43d223f867fc486577d3082b32458af36f01b52e21884a8a",
+      "id": "deploy.tap",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "22296b654b4f22979f93c3714ffcb2a87bf673a63cd4e9a6d9af489aea20fa84",
+      "id": "deploy.threshold",
+      "impact": "P1",
+      "status": "loss"
+    },
+    {
+      "digest": "da2441564cf86b38cf8c43e054e8f39965b7c69f5ccd4d0369f0d429ab7f4016",
+      "id": "deploy.warning",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "6013d2c05b6c4eedeed0bf55c347d17cad20b12cc9a78dabab03a19c3b4375c8",
+      "id": "drill.audio",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "d5219052164a1d35d7367de7859b94f74f0aca5ae47981f72e08e21fd43b0227",
+      "id": "drill.cancel",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "7627f9420a453db6e2f88bba0fb84e4d9cf7c92bf8a1e171a6fd8d19337930f7",
+      "id": "drill.end",
+      "impact": "P2",
+      "status": "intentional"
+    },
+    {
+      "digest": "4c04e0c0a0fec2d516129f99a0590a8d69dc4174428fab7240ae6698ddf7ad47",
+      "id": "drill.events",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "19af7ed97e3427cab6eb50a9dc50a9517fe97cf5f9d7243f345273757809d5a8",
+      "id": "drill.handoff",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "f69741fb92d36e29e4cb12ebaaa5cf296bb153ae97a7eac017ea47ffda849498",
+      "id": "drill.progress",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "cb99fc484a3b46b21fb8089f604d5220375ecb0d32c922388930afd414e7143a",
+      "id": "drill.prompt",
+      "impact": "P1",
+      "status": "native"
+    },
+    {
+      "digest": "50cebf4476ca76630d41af8345b29db65e743aba4957a9d7c201b0d30f0c2285",
+      "id": "drill.refusal",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "bc40f0d7796a8ea59c6adf133fc6d9a9428380022f16fa7a84a988943e5c22d2",
+      "id": "interaction.chain",
+      "impact": "P1",
+      "status": "verified"
+    },
+    {
+      "digest": "46c258cbb50593fca08b84181e2cf9f2a78abcf865cf4a3bfe961f1b84f73be3",
+      "id": "interaction.diesel",
+      "impact": "P2",
+      "status": "in_game"
+    },
+    {
+      "digest": "e08a16b00bf6c687534bb20f08ded82754bb79f38aa9742f532863767c1b971c",
+      "id": "interaction.icons",
+      "impact": "P3",
+      "status": "intentional"
+    },
+    {
+      "digest": "3dc074180f11b745fa225b121ffc79b63366a69c97c95fe794c2cb8e20e750fd",
+      "id": "interaction.vr",
+      "impact": "P3",
+      "status": "uncovered"
+    }
+  ]
+}

@@ -4,6 +4,8 @@
 
 Depuis la racine du dépôt, lancer `uv run --with lupa python -B -m unittest discover -s .github -p 'test_*.py'`. `lupa.luajit21` fournit le VM ; PAYDAY 2 et SuperBLT sont nécessaires pour les essais moteur, pas pour cette suite. Dans Claude Code, lire cette note avant d’ouvrir le premier chantier.
 
+Pour les interactions locales, voir [l’audit de parité vanilla / KyoHUD](hud_parity/README.md). Ce rejeu hors moteur nécessite le clone Lua de référence et `Hooks.lua` ; sans `KYOHUD_PD2_LUA` et `BLT28`, les tests associés sont ignorés.
+
 ## 1. Stabiliser le remplacement en multijoueur
 
 Commencer par Maniac : le rendu Alliés existe, mais un banc LuaJIT a montré qu’une publication distante `HUDManager:set_info_meter` remet le fond vanilla à alpha 1 et que la reprise de l’animation remet le premier plan à alpha 1, pendant que la carte KyoHUD est visible. La médiation distante des couleurs de santé, armure et munitions ne couvre pas ce chemin. Reproduire et corriger cette transition ; vérifier séparément si elle explique la superposition signalée à la chute/réanimation. Ne pas traiter une transition simulée comme une validation en ligne.
