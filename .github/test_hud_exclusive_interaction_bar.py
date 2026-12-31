@@ -252,6 +252,34 @@ class InteractionBar(unittest.TestCase):
                     assert(starts==1 and not bar() and progress._interact_circle)
                 ''')
 
+    def test_deploy_fill_only_recolors_on_transitions_and_resets_on_reuse(self):
+        lua = boot()
+        lua.execute(MASK_READY + '''
+            mode='standard'; state._start_standard_expire_t=nil; state._use_item_expire_t=32
+            function managers.player:selected_equipment_deploy_timer() return 2 end
+            panel_double:text({name='progress_timer_invalid_text',text='INVALID',y=prompt:y(),h=64,font_size=28,visible=false})
+            manager:show_progress_timer_bar(0,2)
+            mask_prompt:set_text('DEPLOY'); mask_prompt:set_visible(true)
+            local fill=bar():child('fill')
+            local paint,writes,allocated=fill.set_color,0,_alloc_count()
+            function fill:set_color(c) writes=writes+1; paint(self,c) end
+            for _,valid in ipairs({true,false,true,false}) do
+                for i=1,10 do
+                    manager:set_progress_timer_bar_valid(valid)
+                    manager:set_progress_timer_bar_width(1,2)
+                    local c=fill:color()
+                    assert(showing() and fill:visible() and fill:w()==bar():child('track'):w()/2)
+                    if valid then assert(c.r==.35 and c.g==.7 and c.b==.95)
+                    else assert(c.r==1 and c.g==.3 and c.b==.3) end
+                end
+            end
+            assert(writes==3 and _alloc_count()==allocated and starts==0)
+            manager:hide_progress_timer_bar(false)
+            state._use_item_expire_t=35
+            manager:show_progress_timer_bar(0,2)
+            assert(showing() and bar():child('fill')==fill and writes==4 and fill:color().r==.35)
+        ''')
+
     def test_validity_and_deploy_handoff_while_placement_is_invalid(self):
         lua = boot()
         lua.execute(MASK_READY + '''

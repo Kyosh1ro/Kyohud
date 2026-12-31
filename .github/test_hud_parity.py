@@ -58,6 +58,16 @@ class InteractionReplay(unittest.TestCase):
         self.assertEqual(mod['deploy.invalid']['seconds']['text'], '1,0 s')
         self.assertTrue(mod['deploy.invalid']['icon']['visible'])
 
+    def test_deploy_fill_keeps_validity_across_tap_prompt_change(self):
+        for step in ('before', 'at', 'after'):
+            good = self.mod['tap_good.' + step]
+            bad = self.mod['tap_bad.' + step]
+            self.assertTrue(bad['fill']['readable'])
+            self.assertEqual(bad['fill']['rgb'], [1, .3, .3])
+            self.assertEqual(good['fill']['rgb'], [.35, .7, .95])
+            for key in ('track', 'seconds', 'icon'):
+                self.assertEqual(bad[key], good[key])
+
     def test_drill_reads_the_real_hold_then_both_completion_animations(self):
         for trace in (self.stock, self.mod):
             self.assertTrue(trace['drill.start']['prompt']['readable'])
@@ -711,6 +721,15 @@ class Catalogue(unittest.TestCase):
     @unittest.skipUnless(os.getenv('KYOHUD_PD2_LUA') and os.getenv('BLT28'), 'local reference files')
     def test_isolated_positive_controls_leave_only_manual_cases_open(self):
         import audit_hud_parity as cli
+        from hud_parity.replay import Reference, replay
+        # Isolate each simulated cue from any real placement tint in the candidate.
+        source = Reference(Path(os.environ['KYOHUD_PD2_LUA']), Path(os.environ['BLT28']))
+        trace = replay(source, modded=True)
+        paired = {}
+        for bad, good in (('deploy.invalid', 'deploy.valid'), ('tap_bad.at', 'tap_good.at')):
+            paired[bad] = ''.join(
+                f"bar():child('{leaf}'):set_color(Color({','.join(map(str, trace[good][leaf]['rgb']))})); "
+                for leaf in ('fill', 'track'))
         fill = "bar():child('fill'):set_color(Color(1,.3,.3))"
         track = "bar():child('track'):set_color(Color(1,.3,.3))"
         warning = ("local a=panel_double:child('progress_timer_invalid_text'); "
@@ -721,7 +740,9 @@ class Catalogue(unittest.TestCase):
                       'tap_bad.at': "panel_double:child('progress_timer_text'):set_color(Color(1,.3,.3))"},
                      {'deploy.invalid': track, 'tap_bad.at': track}):
             with self.subTest(cues=cues):
-                report = self.audit_candidate(cues)
+                report = self.audit_candidate({
+                    point: paired[point] + cue for point, cue in cues.items()
+                })
                 self.assertEqual(cli.exit_code(report), 0, report['errors'])
                 self.assertEqual(report['counts']['loss'], 0)
                 self.assertTrue(report['counts']['in_game'] and report['counts']['uncovered'])

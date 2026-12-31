@@ -163,9 +163,10 @@ local function build(view)
     view.bottom_edge = root:rect({name="bottom", color=rim, layer=1})
     view.right = root:rect({name="right", color=rim, layer=1})
     view.left = root:rect({name="left", color=rim, layer=1})
-    view.ink, view.orange = Color(1, .57, .86, 1), false
+    view.ink = Color(1, .57, .86, 1)
     view.track = root:rect({name="track", layer=1, color=Color(1, .23, .25, .28)})
     view.blue, view.warm = Color(1, FILL_R, FILL_G, FILL_B), Color(1, 1, .60, .10)
+    view.red, view.fill_tint = Color(1, 1, .30, .30), view.blue
     view.fill = root:rect({name="fill", layer=2, color=view.blue})
     view.seconds = root:text({name="seconds", text="", layer=2, font=tweak_data.hud_present.text_font,
         font_size=FONT_SIZE, align="center", vertical="center", color=Color(1, 1, 1, 1)})
@@ -395,12 +396,13 @@ function M._paint(v, current, total, opening)
         if tw <= 0 or tw > time_w or th <= 0 or th > TIME_H then return false end
         v.ticks = ticks
     end
-    local tint = v.damage and v.warm or v.blue
+    -- The tap prompt can change after the width update; keep placement validity on the fill.
+    local tint = v.invalid and v.red or v.damage and v.warm or v.blue
+    if v.fill_tint ~= tint then
+        v.fill:set_color(tint)
+        v.fill_tint = tint
+    end
     if opening then
-        if v.orange ~= (v.damage ~= nil) then
-            v.fill:set_color(tint)
-            v.orange = v.damage ~= nil
-        end
         local ok, bound = pcall(M._bind_icon, v)
         if not ok or not bound then
             v.art = nil
