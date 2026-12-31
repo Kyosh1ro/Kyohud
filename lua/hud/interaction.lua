@@ -38,16 +38,15 @@ local M = {}
 H.interaction = M
 local NAME, RESCUER = "kyohud_interaction_bar", "kyohud_rescuer"
 local REVIVE, HELP = "debug_interact_being_revived", "interaction_help"
--- Keep the thin, optically centred rail. Only the leading tile projects
--- beyond it; the full tile height belongs to the feed/detection reservation.
-local MAX_WIDTH, HEIGHT, FONT_SIZE = 376, 36, 20
-local RAIL_Y, RAIL_H, ICON = 7, 22, 32
-local TRACK_X, TRACK_H = HEIGHT + 4, 4
+-- Shared inset strip for local actions and incoming revives.
+local MAX_WIDTH, HEIGHT, FONT_SIZE = 320, 28, 20
+local PAD, ICON = 8, 16
+local TRACK_X, TRACK_H = PAD + ICON + PAD, 4
 local TRACK_Y = (HEIGHT - TRACK_H) / 2
 local FILL_R, FILL_G, FILL_B = .35, .70, .95 -- KyoHUD crew blue
--- Equal gaps around the time column. Inset its top by one HUD unit to
--- lower the font's optical center by half a unit without clipping it.
-local TIME_PAD, TIME_TOP, TIME_H = 4, RAIL_Y+1, RAIL_H-1
+-- Half-unit optical correction for the timer digits.
+local TIME_H = 21
+local TIME_TOP = (HEIGHT - TIME_H + 1) / 2
 local function enabled()
     local s = kyohud.settings
     return s and s.enable_hud_foundation == true and s.enable_interaction_bar == true and not _G.IS_VR
@@ -148,11 +147,11 @@ local function build(view)
     view.root = root
     if not attached(parent, NAME, root) then return false end
     view.bg = root:rect({name="bg", color=Color(.86, .03, .04, .055)})
-    local rim = Color(.50, .72, .87, 1)
+    local rim = Color(.32, .72, .78, .84)
     view.top = root:rect({name="top", color=rim, layer=1})
     view.bottom_edge = root:rect({name="bottom", color=rim, layer=1})
     view.right = root:rect({name="right", color=rim, layer=1})
-    view.tile = root:rect({name="tile", w=HEIGHT, h=HEIGHT, color=Color(.95, .045, .12, .18)})
+    view.left = root:rect({name="left", color=rim, layer=1})
     view.ink, view.orange = Color(1, .57, .86, 1), false
     view.track = root:rect({name="track", layer=1, color=Color(1, .23, .25, .28)})
     view.blue, view.warm = Color(1, FILL_R, FILL_G, FILL_B), Color(1, 1, .60, .10)
@@ -286,24 +285,26 @@ local function action_art(v)
     return atlas(kind)
 end
 
--- A single optional bitmap sits above the square tile. Rebind it while
--- the bar is hidden, including switches between crops on the same texture.
+-- Fit the complete atlas crop inside the slot, only while the bar is hidden.
 function M._bind_icon(v)
     if not DB or not H.equipment or not H.crew_card or not tweak_data.hud_icons then return end
     local art = action_art(v) or cell(v, CLOCK) or atlas("pd2_generic_interact")
     if not art then return end
     local root, p, crop = v.root, v.icon, art.rect
+    local scale = ICON / math.max(crop[3], crop[4])
+    local w, h = crop[3] * scale, crop[4] * scale
+    local x, y = PAD + (ICON-w)/2, (HEIGHT-h)/2
     if not alive(p) then
         if root:child("icon") then return end
         p = root:bitmap({name="icon", texture=art.texture, texture_rect=crop, layer=2,
-            x=2, y=2, w=ICON, h=ICON, color=v.ink, visible=false})
+            x=x, y=y, w=w, h=h, color=v.ink, visible=false})
         if not attached(root, "icon", p) then return end
         v.icon = p
     elseif not attached(root, "icon", p) then return
     elseif v.art ~= art and p:set_image(art.texture, crop[1], crop[2], crop[3], crop[4]) == false then
         return
     end
-    if not H.crew_card.condition_art_matches(p, art) or not shape(p,2,2,ICON,ICON,true) then return end
+    if not H.crew_card.condition_art_matches(p, art) or not shape(p,x,y,w,h,true) then return end
     p:set_color(v.damage and v.warm or v.ink)
     if not p:visible() then p:set_visible(true) end
     v.art = art
@@ -351,17 +352,18 @@ function M._paint(v, current, total, opening)
         or not attached(root, "seconds", seconds) then return false end
     -- Reserve the whole field for this hold, including three-digit timers.
     local time_w = total > 99.9 and 76 or 64
-    local time_x = width - TIME_PAD - time_w
-    local track = time_x - TIME_PAD - TRACK_X
+    local time_x = width - PAD - time_w
+    local track = time_x - PAD - TRACK_X
     local moved = x ~= v.x or y ~= v.y or width ~= v.width
         or w ~= v.host_w or h ~= v.host_h or center-ph/2 ~= v.prompt_top
     local refit = moved or time_w ~= v.time_w
     if refit then
         root:set_shape(x, y, width, HEIGHT)
-        v.bg:set_shape(HEIGHT, RAIL_Y, width-HEIGHT, RAIL_H)
-        v.top:set_shape(HEIGHT, RAIL_Y, width-HEIGHT, 1)
-        v.bottom_edge:set_shape(HEIGHT, RAIL_Y+RAIL_H-1, width-HEIGHT, 1)
-        v.right:set_shape(width-1, RAIL_Y+1, 1, RAIL_H-2)
+        v.bg:set_shape(0, 0, width, HEIGHT)
+        v.top:set_shape(0, 0, width, 1)
+        v.bottom_edge:set_shape(0, HEIGHT-1, width, 1)
+        v.left:set_shape(0, 1, 1, HEIGHT-2)
+        v.right:set_shape(width-1, 1, 1, HEIGHT-2)
         v.track:set_shape(TRACK_X, TRACK_Y, track, TRACK_H)
         seconds:set_shape(time_x, TIME_TOP, time_w, TIME_H)
         v.x, v.y, v.width, v.time_w = x, y, width, time_w
@@ -401,7 +403,7 @@ function M._paint(v, current, total, opening)
     if moved and not opening then lane_changed() end
     local c = v.fill:color()
     local reopen = opening and not refit
-    return visible(root) and shape(root,x,y,width,HEIGHT,reopen) and visible(v.bg) and shape(v.bg,HEIGHT,RAIL_Y,width-HEIGHT,RAIL_H,reopen)
+    return visible(root) and shape(root,x,y,width,HEIGHT,reopen) and visible(v.bg) and shape(v.bg,0,0,width,HEIGHT,reopen)
         and visible(v.track) and shape(v.track,TRACK_X,TRACK_Y,track,TRACK_H,reopen)
         and visible(v.fill) and shape(v.fill,TRACK_X,TRACK_Y,fill,TRACK_H)
         and math.abs(c.r-tint.r) < .005 and math.abs(c.g-tint.g) < .005 and math.abs(c.b-tint.b) < .005

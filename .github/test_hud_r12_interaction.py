@@ -32,6 +32,20 @@ def icon_scene():
 
 
 class HoldIcon(unittest.TestCase):
+    def test_atlas_aspect_and_padding_survive_action_changes(self):
+        icon_scene().execute("""
+            tweak_data.hud_icons.equipment_drill.texture_rect={32,0,64,32}
+            tweak_data.hud_icons.pd2_generic_interact.texture_rect={64,0,32,64}
+            manager:show_interaction_bar(0,8)
+            local p=symbol('equipment_drill')
+            assert(p:x()==8 and p:w()==16 and p:h()==8 and p:center_y()==bar():h()/2)
+            assert(bar():child('track'):x()-p:x()-p:w()==8)
+            manager:hide_interaction_bar(false); params.tweak_data='unknown'; ext.tweak_data='unknown'
+            manager:show_interaction_bar(0,8)
+            assert(symbol('pd2_generic_interact')==p and p:w()==8 and p:h()==16)
+            assert(p:x()+p:w()/2==16 and p:y()==6)
+        """)
+
     def test_native_atlases_are_resolved_at_open_not_from_prompt_or_pager_reward(self):
         vm=icon_scene()
         vm.globals().ModPath=ROOT.as_posix()+'/'
@@ -86,13 +100,13 @@ class HoldIcon(unittest.TestCase):
                 assert(b:child('fill'):w()==b:child('track'):w()/2)
             end
             shape(p,0,0,1,1);reopen()
-            assert(p:visible() and p:x()==2 and p:y()==2 and p:w()==32 and p:h()==32,'lost icon after drift')
+            assert(p:visible() and p:x()==8 and p:y()==6 and p:w()==16 and p:h()==16,'lost icon after drift')
             assert(writes==1 and symbol('equipment_drill')==p)
             manager:hide_interaction_bar(false);reopen();assert(writes==1)
             manager:hide_interaction_bar(false);shape(p,7,2,32,32);refuse=true;reopen()
             assert(writes==2 and not p:visible(),'do not display an unrepaired icon')
             manager:hide_interaction_bar(false);refuse=false;reopen()
-            assert(writes==3 and symbol('equipment_drill')==p and p:x()==2)
+            assert(writes==3 and symbol('equipment_drill')==p and p:x()==8)
             assert(_alloc_count()==alloc and reads==1 and queries==1)
         """)
 
@@ -104,7 +118,7 @@ class HoldIcon(unittest.TestCase):
             manager:hide_interaction_bar(false);track:set_shape(0,0,1,1)
             manager:show_interaction_bar(0,8)
             assert(showing() and bar()==b and symbol('equipment_drill')==p and starts==0)
-            assert(track:x()==40 and track:w()==w and track:h()==4)
+            assert(track:x()==32 and track:w()==w and track:h()==4)
             manager:hide_interaction_bar(false);track:set_shape(0,0,1,1)
             function track:set_shape() end
             manager:show_interaction_bar(0,8)

@@ -116,6 +116,8 @@ class Rescue(unittest.TestCase):
                     assert(c:visible() and c:text()=='Zoé% vous réanime' and c:y()+c:h()<=b:y())
                     assert(c._ranges[1]==tweak_data.chat_colors[2] and c._ranges[4]==c._ranges[1] and c._ranges[5]~=c._ranges[1])
                     local f,t=b:child('fill'),b:child('track')
+                    assert(b:child('bg'):h()==28 and t:x()==32 and not b:child('tile'))
+                    assert(b:child('seconds'):x()-t:x()-t:w()==8)
                     assert(f:color().r==1 and f:color().g==.6 and f:color().b==.1 and f:alpha()==1)
                     local count=_alloc_count()
                     tick(.001);tick(2.999)

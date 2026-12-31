@@ -469,11 +469,13 @@ class InteractionBar(unittest.TestCase):
                 local b=bar()
                 local t,s=b:child('track'),b:child('seconds')
                 local edge=t:x()+t:w()
-                assert(t:x()==40 and b:child('fill'):x()==t:x())
-                local tile,bg=b:child('tile'),b:child('bg')
-                assert(tile:w()==36 and tile:h()==b:h() and tile:x()+tile:w()==bg:x())
-                assert(bg:y()==7 and bg:h()==22 and bg:w()+bg:x()==b:w())
-                assert(bg:center_y()==t:center_y() and bg:x()+4==t:x())
+                assert(t:x()==32 and b:child('fill'):x()==t:x())
+                local bg=b:child('bg')
+                assert(not b:child('tile') and bg:x()==0 and bg:w()==b:w())
+                assert(bg:y()==0 and bg:h()==28 and bg:h()==b:h())
+                assert(bg:center_y()==t:center_y())
+                local left=b:child('left')
+                assert(left:visible() and left:x()==0 and left:w()==1 and left:h()==bg:h()-2)
                 for _,name in ipairs({'top','bottom','right'}) do
                     local edge=b:child(name)
                     assert(edge:visible() and edge:alpha()>0 and edge:color().a>0 and edge:layer()>bg:layer())
@@ -482,7 +484,7 @@ class InteractionBar(unittest.TestCase):
                     else assert(edge:x()==bg:x() and edge:h()==1) end
                 end
                 assert(b:child('top'):y()==bg:y() and b:child('bottom'):y()==bg:y()+bg:h()-1)
-                assert(s:x()-edge==4 and b:w()-s:x()-s:w()==4)
+                assert(s:x()-edge==8 and b:w()-s:x()-s:w()==8)
                 for _, current in ipairs({0,total-1.05,total}) do
                     manager:set_interaction_bar_width(current,total)
                     assert(showing() and t:x()+t:w()==edge)
@@ -520,7 +522,7 @@ class InteractionBar(unittest.TestCase):
                         assert(fill:visible() and fill:w()/track:w()==0.5625)
                         local c = fill:color()
                         assert(c.a==1 and c.r==0.35 and c.g==0.70 and c.b==0.95, 'expected KyoHUD blue')
-                        assert(b:w()==376 and b:h()==36 and track:h()==4, 'slim track and projecting icon')
+                        assert(b:w()==320 and b:h()==28 and track:h()==4, 'slim track and inset icon')
                         assert(track:center_y()==b:h()/2 and fill:center_y()==track:center_y())
                         assert(seconds:visible() and seconds:text()==expected and seconds:align()=='center')
                         local tx,ty,tw,th = seconds:text_rect()
@@ -703,7 +705,7 @@ class GameRelayTests(unittest.TestCase):
                     local symbol=assert(bar():child('icon'),id..' has no icon')
                     retained=retained or symbol
                     assert(symbol==retained and symbol:visible() and symbol:alpha()==1 and symbol:parent()==bar())
-                    assert(symbol:w()==32 and symbol:w()==symbol:h() and symbol:layer()>bar():child('tile'):layer())
+                    assert(math.max(symbol:w(),symbol:h())==16 and symbol:layer()>bar():child('bg'):layer())
                     local tint=symbol:color()
                     assert(tint.b==1 and tint.r<tint.g and tint.g<tint.b and tint.a==1)
                     assert(symbol:x()>0 and symbol:x()+symbol:w()<bar():child('track'):x())
