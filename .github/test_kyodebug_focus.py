@@ -123,6 +123,8 @@ class FocusTests(unittest.TestCase):
                 local action=Hooks:GetFunction(HUDManager,'show_interaction_bar')
                 local timer=Hooks:GetFunction(HUDManager,'show_progress_timer_bar')
                 s.frame(.06);s.frame(25);hud:set_suspicion(.8);assert(clocks==0 and #lines==0)
+                kyohud.settings.enable_buffs=true
+                kyohud:add_buff('a1',{texture='a1'},nil,nil,true,false,'v1')
                 local prompt=hold();s.frame(.001);local b=bar();local icon=b:child('icon')
                 local q=check('80%',.8,'orange');assert(q:bottom()+4<prompt:y())
                 hud:set_interaction_bar_width(1.5,3);s.frame(.001)
@@ -148,6 +150,7 @@ class FocusTests(unittest.TestCase):
         for name, count in (('hold_icon', 2), ('hold_paint', 4), ('hold_retire', 2), ('hold_fade', 2)):
             self.assertIn(f'phase={name} n={count} valid={count} ', output)
         self.assertRegex(output, r'phase=suspicion_place n=[1-9]')
+        self.assertRegex(output, r'phase=hold_buffs n=[1-9]')
         self.assertNotIn('ATTACHER', output)
         self.assertLessEqual(output.count('PERF PHASE'), 48)
 

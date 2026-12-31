@@ -153,7 +153,7 @@ class SuspicionMeter(unittest.TestCase):
                         local cue=r._root_panel:child('kyohud_hold_end')
                         assert(cue:visible() and not b:visible() and q:bottom()<cue:y())
                         s.frame(.61);s.frame(.001)
-                        assert(not cue:visible() and check('80%',.8,'orange')==q and q:y()>prompt:y())
+                        assert(not cue:visible() and check('80%',.8,'orange')==q and q:bottom()+4<=prompt:y())
                         assert(events()=='hud_suspicion_start')
                     """)
 

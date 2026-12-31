@@ -371,6 +371,33 @@ class WideChat(unittest.TestCase):
                     assert(managers.menu:toggle_chatinput()); c.step(.001); assert(view().output_alpha>0)
                 """)
 
+    def test_chat_fade_restores_dialogue_above_fixed_buffs(self):
+        vm=dialogue_scene((1920,1080),1,True)
+        crowded_combat(vm,1,32,6,objectives=True)
+        vm.execute("""
+            local k=kyohud
+            c.step(.06);local prompt=mask();c.step(.001)
+            local timer=k._buff_views[1].timer;local y=timer:world_y()
+            u.drama:play_subtitle('long',5);c.step(.003,.16)
+            local page=sm.__player.__previous_subtitle;local box=check(page:string())
+            local function normal()
+                local a=k._subtitle_bounds
+                assert(a.t>bar():bottom() and a.b<y and timer:world_y()==y)
+                assert(check(page:string())==box)
+            end
+            normal();c.receive(long);c.step(.001)
+            assert(k._subtitle_bounds.t>c.output():world_y()+c.output():h(),'chat over dialogue')
+            assert(managers.menu:toggle_chatinput());c.step(.001)
+            local input=c.chat._input_panel
+            assert(k._subtitle_bounds.t>=input:world_y()+input:h() and check(page:string())==box)
+            c.key('esc');c.step(.25);c.step(9.75);c.step(1);normal()
+            settings.enable_wide_chat=false;r:refresh_settings(hud);c.step(.06)
+            assert(not k.hud.chat.owner);normal()
+            c.receive(long);c.step(.001)
+            assert(k._subtitle_bounds.t>c.output():world_y()+c.output():h(),'stock chat over dialogue')
+            c.step(10);c.step(1);normal()
+        """)
+
     def test_visible_chat_clears_the_current_dialogue_page_until_its_last_fade(self):
         for size, client in (((1920, 1080), True), ((3440, 1440), False), ((1024, 768), False)):
             with self.subTest(size=size, client=client):
@@ -765,9 +792,9 @@ class WideChat(unittest.TestCase):
                     -- a lane. A later draw must neither steal it nor replay audio.
                     u.drama:play_subtitle('long',5); c.step(.003,.16)
                     local page=sm.__player.__previous_subtitle; local box=check(page:string())
-                    local room = kh.settings.combat_style==2 or (kh.settings.enable_suspicion and n==13)
+                    local room = kh.settings.enable_suspicion
                     if room then
-                        -- The reserved dialogue lane leaves the meter clear with 13 buffs.
+                        -- The fixed meter now fits even above the full row.
                         -- Start the native cycle with the module off, then enable
                         -- it mid-cycle: the stock animation must retain ownership.
                         local m=kh.hud.suspicion
@@ -917,7 +944,7 @@ class WideChat(unittest.TestCase):
         self.assertEqual(report.count('PERF SUMMARY'), 1)
         self.assertIn('triggers=chat stop=elapsed', report)
         phases = {name: int(n) for name, n in re.findall(r'phase=(\w+) n=(\d+)', report)}
-        for name in ('subtitle_page', 'subtitle_lane', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
+        for name in ('chat_dialogue', 'subtitle_page', 'subtitle_lane', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
                      'chat_reserve', 'combat_offset', 'killfeed', 'score_draw', 'score_ink', 'crew_bounds'):
             self.assertGreater(phases.get(name, 0), 0, name)
         self.assertIn('crew_settle', phases)

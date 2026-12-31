@@ -43,7 +43,7 @@ class HoldIcon(unittest.TestCase):
             manager:hide_interaction_bar(false); params.tweak_data='unknown'; ext.tweak_data='unknown'
             manager:show_interaction_bar(0,8)
             assert(symbol('pd2_generic_interact')==p and p:w()==8 and p:h()==16)
-            assert(p:x()+p:w()/2==16 and p:y()==6)
+            assert(p:x()+p:w()/2==16 and p:y()==3)
         """)
 
     def test_native_atlases_are_resolved_at_open_not_from_prompt_or_pager_reward(self):
@@ -100,7 +100,7 @@ class HoldIcon(unittest.TestCase):
                 assert(b:child('fill'):w()==b:child('track'):w()/2)
             end
             shape(p,0,0,1,1);reopen()
-            assert(p:visible() and p:x()==8 and p:y()==6 and p:w()==16 and p:h()==16,'lost icon after drift')
+            assert(p:visible() and p:x()==8 and p:y()==3 and p:w()==16 and p:h()==16,'lost icon after drift')
             assert(writes==1 and symbol('equipment_drill')==p)
             manager:hide_interaction_bar(false);reopen();assert(writes==1)
             manager:hide_interaction_bar(false);shape(p,7,2,32,32);refuse=true;reopen()

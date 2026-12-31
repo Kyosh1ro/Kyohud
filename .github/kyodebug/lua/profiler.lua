@@ -410,6 +410,7 @@ local function watch_focus(c, hud)
         watch(c, c.kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
         watch(c, c.kh, "MeasureCombatInk", "core", "score_ink")
         -- Both overlays follow the chat even between full combat draws.
+        phase("chat", "sync_dialogue", "chat_dialogue")
         phase("subtitles", "publish", "subtitle_page")
         phase("subtitles", "step", "subtitle_step")
         phase("suspicion", "paint", "suspicion_paint")
@@ -426,6 +427,7 @@ local function watch_focus(c, hud)
         -- Observe the owned rendering only. The identity of each manager
         -- relay and HUDInteraction writer is checked on every takeover.
         phase("interaction", "_paint", "hold_paint")
+        watch(c, c.kh, "_hold_buffs", "ky_killfeed_render", "hold_buffs")
         phase("interaction", "_bind_icon", "hold_icon")
         phase("interaction", "_retire", "hold_retire")
         phase("interaction", "animate_end", "hold_fade")

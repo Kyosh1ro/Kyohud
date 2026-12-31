@@ -39,8 +39,19 @@ H.interaction = M
 local NAME, RESCUER = "kyohud_interaction_bar", "kyohud_rescuer"
 local REVIVE, HELP = "debug_interact_being_revived", "interaction_help"
 -- Shared inset strip for local actions and incoming revives.
-local MAX_WIDTH, HEIGHT, FONT_SIZE = 320, 28, 20
+local MAX_WIDTH, HEIGHT, FONT_SIZE = 320, 22, 20
 local PAD, ICON = 8, 16
+local GAP = 2
+-- HUDInteraction:init: both native texts start at h/2+80, height 64.
+-- Reserve the same strip before SHOW, including the timer's late prompt.
+function M:lane_bottom(h)
+    local font = tweak_data.hud_present and tweak_data.hud_present.text_size or 28
+    return math.ceil(h*.5 + 112 + font*.5 + GAP) + HEIGHT
+end
+function M:lane_left(w)
+    local width = math.min(math.floor(w * .6), MAX_WIDTH)
+    return math.floor((w-width)/2), width
+end
 local TRACK_X, TRACK_H = PAD + ICON + PAD, 4
 local TRACK_Y = (HEIGHT - TRACK_H) / 2
 local FILL_R, FILL_G, FILL_B = .35, .70, .95 -- KyoHUD crew blue
@@ -341,9 +352,9 @@ function M._paint(v, current, total, opening)
     -- Timer actions publish the prompt immediately AFTER opening progress.
     -- Its existing text box gives the anchor; require the text from the first width.
     if not (opening and v.channel == TIMER) and (not visible(prompt) or prompt:text() == "") then return false end
-    local width = math.min(math.floor(w * .6), MAX_WIDTH)
+    local x, width = M:lane_left(w)
     local center = prompt:center_y()
-    local x, y = math.floor((w-width)/2), math.ceil(center+(v.damage and ph or prompt:font_size())/2+5)
+    local y = math.ceil(center+(v.damage and ph or prompt:font_size())/2+GAP)
     if width < 220 or y <= h/2 or y+HEIGHT > h then return false end
     if not v.root and not build(v) then return false end
     local root, seconds = v.root, v.seconds
@@ -557,7 +568,7 @@ function caption(v, w, h)
             last = first + utf8.len(name)
         end
     end
-    local width, y = w-24, math.floor(h*.5)+46
+    local width, y = w-24, math.floor(h*.5)+90
     p:set_shape(12, y, width, 36)
     p:set_text(label)
     p:set_font_size(24)

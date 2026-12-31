@@ -701,10 +701,22 @@ local function project_screen_box(hud, parent, origin, source, x, y, w, h, requi
     end
 end
 
--- Keep the bottom edge fixed across line breaks, chat focus and fades.
--- The stock editor ends at h-112; leave room for two default lines.
+-- Keep the same bottom edge for one or two lines, even between pages.
+-- The stock editor spans the left half up to h-112. During chat the
+-- original lower dialogue lane stays clear of both editor and history.
 local function lower_caption_y(parent, home, bottom, ratio)
-    return math.floor(home + (parent:h() - 56 - bottom) / ratio)
+    local h, s = parent:h(), KH.settings
+    local interaction = KH.hud.interaction
+    local anchor = tonumber(s.buff_position_y) or 85
+    if interaction and interaction.lane_bottom and s.enable_interaction_bar and s.enable_buffs
+            and (anchor == 83 or anchor == 85) and not (KH.hud.chat and KH.hud.chat.covers_dialogue) then
+        local height = 2 * (s.subtitle_size or 20) + 4 + KH.hud.subtitles.vertical_padding
+        local edge = interaction:lane_bottom(h) + 4 + height * ratio
+        -- Taller safe areas can take a full 40-unit icon plus both labels.
+        edge = math.max(edge, h - 56 - 82)
+        if edge + 48 <= h - 56 then return math.ceil(home + (edge - bottom) / ratio) end
+    end
+    return math.floor(home + (h - 56 - bottom) / ratio)
 end
 
 function KH:chat_caption_y(v, parent)
@@ -805,7 +817,7 @@ do
         if not (script and alive(script.panel)) then script = hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2) end
         local parent = script and script.panel
         local x,y = source:panel():world_position()
-        local height = 2 * (settings.subtitle_size or 20) + 16
+        local height = 2 * (settings.subtitle_size or 20) + 4 + KH.hud.subtitles.vertical_padding
         local offset = settings.subtitle_offset or 0
         local top = math.max(0, math.min(box:h()+8-height-offset, source:panel():h()-height))
         local l,t,r,b = project_screen_box(hud,parent,parent,source,x,y+top,box:w(),height,true)
@@ -1038,7 +1050,7 @@ local function placement(hud, t, w, h, banner)
     end
     if p.ready then return p end
     p.ready, p.count, p.t, p.w, p.h = true, 0, t, w, h
-    p.buff_box, p.hold, p.chat, p.chat_top = nil, nil, nil, nil
+    p.buff_box, p.hold, p.chat, p.chat_top, p.fixed_buffs = nil, nil, nil, nil, nil
     p.meter_half, p.meter_bottom, p.dial_right = nil, nil, nil
     p.page_bottom, p.buff_prefix, p.chat_cards = nil, nil, nil
     p.hud, p.parent, p.space = managers.hud, hud._combat_parent, hud._combat_space
@@ -1068,7 +1080,7 @@ local function placement(hud, t, w, h, banner)
     -- including release. Poll only hosts without the coalesced presenter.
     p.instant, p.was_obstructed = p.was_obstructed or region or queue or p.eye, region or queue or p.eye
     local chat = desktop and hud.hud and hud.hud.chat
-    if chat and chat.owner then
+    if chat and (chat.owner or chat.covers_dialogue) then
         local before = p.count
         pcall(chat.reserve, chat, p, reserve)
         if p.count > before then
@@ -1080,7 +1092,7 @@ local function placement(hud, t, w, h, banner)
     end
     -- A reading can arrive between draws and grow to its confirmed width.
     -- Both sight lanes must clear it even when the chat is closed.
-    if desktop and (p.chat or hud.settings.killfeed_mode == 2
+    if desktop and (p.chat or hud.settings.enable_interaction_bar or hud.settings.killfeed_mode == 2
             or hud.settings.combat_style == 2 and (banner or hud._medal_card)) then
         local meter = hud.hud and hud.hud.suspicion
         if meter and meter:can_reserve(p.hud, p.parent, w, h) then
@@ -1116,23 +1128,24 @@ local function placement(hud, t, w, h, banner)
         end
     end
 
+    -- A full lower stack may leave no strip for classic cards, even when
+    -- captions are disabled. Keep a direct landing below the objectives.
+    if desktop and hud.settings.killfeed_mode ~= 2 and hud.hud and hud.hud.layout
+            and (hud.settings.enable_interaction_bar or p.chat and region and region == hud._subtitle_lane) then
+        local scale = hud.settings.hud_scale
+        if p.corner_w ~= w or p.corner_h ~= h or p.corner_scale ~= scale then
+            local corner = hud.hud.layout.mission_objectives(w, h, scale, true, true)
+            p.corner_w, p.corner_h, p.corner_scale = w, h, scale
+            p.corner_edge = corner and math.ceil(corner.objectives_y + corner.objectives_h) + 5
+        end
+        p.chat_cards = p.corner_edge
+    end
     if region and region.parent == p.parent then
         local l, top, r, bottom = region.l, region.t, region.r, region.b
         if bottom < h * .5 - 64 then
             p.page_bottom = bottom
-        elseif p.chat and region == hud._subtitle_lane and hud.settings.killfeed_mode ~= 2 then
-            -- The editor and the lower dialogue lane leave no room below
-            -- chat for a wide feed. Keep a stationary slot below objectives.
-            local scale = hud.settings.hud_scale
-            if p.corner_w ~= w or p.corner_h ~= h or p.corner_scale ~= scale then
-                local corner = hud.hud.layout.mission_objectives(w, h, scale, true, true)
-                p.corner_w, p.corner_h, p.corner_scale = w, h, scale
-                p.corner_edge = corner and math.ceil(corner.objectives_y + corner.objectives_h) + 5
-            end
-            if p.corner_edge then
-                p.chat_cards = p.corner_edge
-                p.page_bottom = p.chat_cards + 52
-            end
+        elseif p.chat and p.chat_cards and region == hud._subtitle_lane then
+            p.page_bottom = p.chat_cards + 52
         end
         if region.advance then
             reserve(p, l + region.inset1, top, r - region.inset1, bottom - region.advance, "caption")
@@ -1412,9 +1425,35 @@ local function flank_buffs(p, offset, chat)
     end
 end
 
+-- Fit the lower preset once for the available height. Neither live text
+-- nor an active hold participates in the cache key. Keep custom anchors.
+function KH:_hold_buffs(h, anchor, size, pad, lines)
+    local interaction = self.hud and self.hud.interaction
+    if not (interaction and interaction.lane_bottom and self.settings.enable_interaction_bar
+            and self.settings.enable_hud_foundation and not self._debug_preview_active
+            and (anchor == 83 or anchor == 85)) then return end
+    local lane = self._subtitle_lane
+    local top, bottom = interaction:lane_bottom(h) + 4, h - 56
+    if lane and lane.parent == self._combat_parent then
+        if lane.b + 47 <= bottom and (self.settings.subtitle_offset or 0) == 0 then
+            top = lane.b + 3
+        else
+            bottom = lane.t - 2
+        end
+    end
+    -- Preserve the value and timer fonts first. Shrink the artwork alone
+    -- down to 85%; only tighter layouts need proportional text scaling.
+    local room = bottom - top
+    local ink, art = lines + 18, size + pad
+    local text_scale = math.min(1, room / (ink + art * .85))
+    if text_scale >= .625 then
+        return top, math.min(1, (room - ink * text_scale) / art), text_scale
+    end
+end
+
 -- Buffs yield to crew and native obstacles first. Combat must clear the
 -- painted row, not a future position. Only a movable score goes last.
-function KH:ClassicOffset(key, w, h, x, y, width, height, band)
+function KH:ClassicOffset(key, w, h, x, y, width, height, band, lane_top)
     -- Don't collect native obstacles at all for an isolated pinned score.
     local fixed = key == "score" and self._fixed_score
     if fixed then
@@ -1427,6 +1466,19 @@ function KH:ClassicOffset(key, w, h, x, y, width, height, band)
         -- Crew clearance already moved the nominal row. Only guard against
         -- a subsequent obstacle pushing it back onto those same cards.
         reserve(p, band.x, band.y, band.x + band.w, band.y + band.h, "guard")
+    end
+    if lane_top then
+        collect_guards(p)
+        local dy = lane_top - y
+        if free(p, x, x + width, y, y + height, dy) then
+            -- Keep cards and notices out of the idle interaction slot too.
+            if not p.hold then
+                reserve(p, 0, h*.5 + 80, w, self.hud.interaction:lane_bottom(h) + 4, "action_lane")
+            end
+            reserve(p, x, lane_top, x + width, lane_top + height, "buffs")
+            p.buff_box, p.fixed_buffs = p[p.count], true
+            return move(p.buffs, p.t, dy, true)
+        end
     end
     local track = p[key]
     local target = destination(p, x, x + width, y, y + height, track.target)
@@ -2066,6 +2118,9 @@ function KH:suspicion_top(parent, w, h, width, height)
     local hold = hold_lane(self, parent, w, h)
     if hold then top = math.min(top, hold.prompt_top) end
     local y = math.floor(top - height - METER_GAP)
+    if settings.enable_interaction_bar and self.hud and self.hud.interaction then
+        y = math.min(y, math.ceil(h * .5 + METER_TOP))
+    end
     if p then
         local left, right = (w - width) * .5, (w + width) * .5
         -- Include the immediate-mode cards and any overlapping medal. Never
@@ -2112,7 +2167,7 @@ local function sight_lane(hud, p, left, right, top, bottom)
         if ok and upper then reserve(p, left, upper, right, lower, "eye") end
     end
     local buffs, layout = p.buff_box, RENDER_CACHES.layout
-    if buffs and not layout.flanked and overlaps(buffs, left, right, top, bottom) then
+    if buffs and not p.fixed_buffs and not layout.flanked and overlaps(buffs, left, right, top, bottom) then
         -- Cells are still pending. Yield the whole row, never a single icon.
         local dy = math.ceil(bottom + 5 - buffs.top)
         if not free(p, buffs.left, buffs.right, buffs.top, buffs.bottom, dy, buffs) then
@@ -2705,8 +2760,9 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
         if p then
             -- The meter can arrive between two draws. Keep the whole left
             -- stack outside its column while the prompt fixes its height.
-            if p.hold and (banner_active or medal_card_active) then
-                stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(p.hold.bar_left - 4 - half)))
+            if (p.hold or p.fixed_buffs) and (banner_active or medal_card_active) then
+                local edge = p.hold and p.hold.bar_left or self.hud.interaction:lane_left(w)
+                stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(edge - 4 - half)))
             end
             if p.meter_half then
                 stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(center - p.meter_half - half)))
@@ -2751,7 +2807,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             local target = destination(p, left, right, top, group_bottom, p.feed.target, parts)
             -- A shorter row may itself fit below the page, leaving no room
             -- for the cards. Reuse this draw's obstacles, never re-read them.
-            if not target and p.hold and p.buff_box and visible_count > 0 then
+            if not target and not p.fixed_buffs and p.hold and p.buff_box and visible_count > 0 then
                 local layout, box = RENDER_CACHES.layout, p.buff_box
                 -- Try the narrow lane under the icon before splitting the buffs.
                 -- Move whole pixels, leaving the nominal slots and pinned score alone.
@@ -2770,7 +2826,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                     end
                 end
             end
-            if not target and (p.hold or p.chat) and p.buff_box and visible_count > 0 then
+            if not target and not p.fixed_buffs and (p.hold or p.chat) and p.buff_box and visible_count > 0 then
                 local layout = RENDER_CACHES.layout
                 local offset = p.hold and flank_buffs(p, layout.offset)
                 -- If only the notices hit chat, try the independent move

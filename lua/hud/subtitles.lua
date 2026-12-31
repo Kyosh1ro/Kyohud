@@ -22,7 +22,7 @@ end
 local native = stock("show_text")
 if not native or not stock("preprocess_sequence") or not stock("_on_resolution_changed") then return end
 
-local rt, M = H.runtime, {}
+local rt, M = H.runtime, {vertical_padding=8}
 local route, writer
 local NAME = "kyohud_subtitles"
 local function finite(n) return type(n) == "number" and n > -math.huge and n < math.huge end
@@ -114,7 +114,7 @@ function M:layout(v, text, w, h)
         _,_,tw,th = t:text_rect()
         if not finite(tw) or not finite(th) or tw > limit or tw <= 0 or th <= 0 then return false end
     end
-    local bw, bh = math.min(w, math.max(164,math.ceil(tw*1.35)+40)), math.ceil(th)+12
+    local bw, bh = math.min(w, math.max(164,math.ceil(tw*1.35)+40)), math.ceil(th)+M.vertical_padding
     if bh > h or bw < tw+24 then return false end
     local x, y = (w-bw)*.5, math.max(0, math.min(h+8-bh-offset, v.parent:h()-bh))
     if not attached(v) then return false end

@@ -63,7 +63,49 @@ local function indicators(view, ...)
 end
 
 local function invalidate()
+    M.check_dialogue = true
     if kyohud.RequestFeedLayout then kyohud.RequestFeedLayout() end
+end
+
+-- HUDChat:receive_message appends a row before starting its fade. Read
+-- only the tail identity (never the text); sample alpha until both fades end.
+local function occupied(chat, out)
+    if not alive(out) then return false end
+    local input = chat._input_panel
+    return chat._focus or (#chat._lines > 0 and out:visible() and out:alpha() > 0)
+        or (alive(input) and input:visible() and input:alpha() > 0)
+end
+
+function M:sync_dialogue()
+    local hud = rt._manager
+    local chat = hud and hud._hud_chat_ingame
+    local lines = chat and hud._hud_chat == chat and getmetatable(chat) == class and chat._lines
+    local tail = type(lines) == "table" and lines[#lines] or nil
+    if not self.check_dialogue and self.last_line == tail and not (lines and chat._focus) then return end
+    local incoming = tail and tail ~= self.last_line
+    self.last_line = tail
+    local out = self.output
+    if lines and not self.owner then
+        -- Stock-width chat is observed only. Never take over its layout.
+        if self.stock_chat ~= chat or not self.stock_output then
+            local ok, node = pcall(surface, chat)
+            self.stock_chat, self.stock_output = chat, ok and node or nil
+        end
+        out = self.stock_output
+    end
+    local busy = false
+    if lines and out then
+        local ok, visible = pcall(occupied, chat, out)
+        busy = ok and (visible or incoming) or false
+    end
+    self.check_dialogue = busy
+    if busy ~= self.covers_dialogue then
+        self.covers_dialogue = busy
+        local sm = managers.subtitle
+        if kyohud._subtitle_changed and type(sm) == "table" then
+            kyohud._subtitle_changed(rawget(sm, "__presenter"))
+        end
+    end
 end
 
 local function region(p, reserve, panel, node)
@@ -78,8 +120,12 @@ end
 -- the 500-high host nor the lines scrolled outside the viewport do.
 function M:reserve(p, reserve)
     local chat, out = self.owner, self.output
-    if not enabled() or p.hud ~= rt._manager or p.hud._hud_chat ~= chat or p.hud._hud_chat_ingame ~= chat
-        or p.parent ~= chat._hud_panel or chat._layout_output_panel ~= layout or not alive(out) then return end
+    if not chat and self.covers_dialogue then
+        chat, out = self.stock_chat, self.stock_output
+        if not chat or chat._layout_output_panel ~= native._layout_output_panel then return end
+    elseif not chat or not enabled() or chat._layout_output_panel ~= layout then return end
+    if p.hud ~= rt._manager or p.hud._hud_chat ~= chat or p.hud._hud_chat_ingame ~= chat
+        or p.parent ~= chat._hud_panel or not alive(out) then return end
     local input, panel = chat._input_panel, chat._panel
     local messages = #chat._lines > 0 and (chat._focus or out:alpha() > 0)
     local editing = alive(input) and (chat._focus or input:alpha() > 0)
@@ -101,6 +147,9 @@ function M:layout(chat, ...)
 end
 
 function M:release(restore)
+    self.stock_chat, self.stock_output = nil, nil
+    if not restore then self.last_line = nil end
+    self.check_dialogue, self.covers_dialogue = true, nil
     local chat = self.owner
     if not chat then return end
     if rawget(chat, "_layout_output_panel") == layout then

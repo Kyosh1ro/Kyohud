@@ -2528,20 +2528,24 @@ local function buff_offset(hud, list, layout, w, h, clearance, band)
     local x = pos.x - pos.w * .5
     local width = last.x + last.w * .5 - x
     local top, timer = 0, false
-    for i = 1, layout.visible_count do
-        local buff = list[i]
-        local label, where
-        if buff.label_text or buff.title_text then label, where = KH.BuffLabel(buff) end
-        local lines = buff.value_text and 1 or 0
-        if label and where == KH.BUFF_LABEL_TOP then lines = lines + 1 end
-        top = math.max(top, lines)
-        if buff.t_end or buff.preview_remaining or (label and where == KH.BUFF_LABEL_TIMER) then timer = true end
+    if layout.lane_top then
+        top, timer = layout.top_height == 35 and 2 or 1, true
+    else
+        for i = 1, layout.visible_count do
+            local buff = list[i]
+            local label, where
+            if buff.label_text or buff.title_text then label, where = KH.BuffLabel(buff) end
+            local lines = buff.value_text and 1 or 0
+            if label and where == KH.BUFF_LABEL_TOP then lines = lines + 1 end
+            top = math.max(top, lines)
+            if buff.t_end or buff.preview_remaining or (label and where == KH.BUFF_LABEL_TIMER) then timer = true end
+        end
     end
     local scale = layout.scale
     local half = layout.effective_size * .5
     local y = pos.y - half - layout.frame_pad_y - top * 17 * scale
     local bottom = pos.y + half + (timer and (2 * scale + math.max(10, 16 * scale)) or layout.frame_pad_y)
-    return clearance + hud:ClassicOffset("buffs", w, h, x, y + clearance, width, bottom - y, band)
+    return clearance + hud:ClassicOffset("buffs", w, h, x, y + clearance, width, bottom - y, band, layout.lane_top)
 end
 
 -- A card can change in place. Snapshot the displayed scalars, including the
@@ -2841,11 +2845,22 @@ function KH:draw()
         end
         local anchor_x = tonumber(s.buff_position_x) or 50
         local anchor_y = tonumber(s.buff_position_y) or 85
-        if widths_changed or layout.count ~= #buff_list or layout.width ~= w or layout.height ~= h
+        local lane_scale, text_scale
+        layout.lane_top = nil
+        if self._hold_buffs then
+            layout.lane_top, lane_scale, text_scale = self:_hold_buffs(h, anchor_y, size, preferred_frame_pad_y,
+                top_label_height == 35 and 34 or 17)
+        end
+        if widths_changed or layout.lane_scale ~= lane_scale or layout.count ~= #buff_list or layout.width ~= w or layout.height ~= h
                 or layout.anchor_x ~= anchor_x or layout.anchor_y ~= anchor_y
                 or layout.size ~= size or layout.top_height ~= top_label_height then
             self.compute_buff_row_layout(#buff_list, anchor_x, anchor_y, w, h, size,
                 preferred_frame_pad_x, preferred_frame_pad_y, top_label_height, layout)
+            layout.lane_scale = lane_scale
+            if lane_scale and lane_scale < layout.scale then
+                layout.scale, layout.effective_size = math.min(layout.scale, text_scale), size * lane_scale
+                layout.frame_pad_x, layout.frame_pad_y = preferred_frame_pad_x * lane_scale, preferred_frame_pad_y * lane_scale
+            end
             layout.count, layout.width, layout.height = #buff_list, w, h
             layout.anchor_x, layout.anchor_y = anchor_x, anchor_y
             layout.size, layout.top_height = size, top_label_height
@@ -3265,6 +3280,9 @@ local function update_hud(self, t, dt)
         KH:RefreshHackerPocketECMStatus()
     end
 
+    local chat = KH.hud and KH.hud.chat
+    if chat and chat.sync_dialogue and KH.settings.enable_subtitles and KH.settings.enable_hud_foundation
+            and KH.settings.enable_buffs and KH.settings.enable_interaction_bar then chat:sync_dialogue() end
     local captions = KH.hud and KH.hud.subtitles
     if captions and captions.active then captions:step() end
     if KH._pending_subtitle_layout then KH._pending_subtitle_layout(self) end

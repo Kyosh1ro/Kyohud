@@ -187,6 +187,7 @@ class SubtitleFade(unittest.TestCase):
                     local more=total<count and label('+'..(count-total))
                     for i=1,total do label('v'..i) end
                     local x0,y0=g.origin(first);local sx,sy=g.origin(score_text)
+                    local card_y=row.panel:world_y()
                     local function check_score()
                         local x,y=g.origin(score_text)
                         assert(score==kh._heist_score_view and g.visible(score_text) and x==sx and y==sy)
@@ -202,8 +203,16 @@ class SubtitleFade(unittest.TestCase):
                         local rect=assert(kh._subtitle_bounds)
                         assert(g.visible(q) and q:bottom()+4<=prompt:y())
                         assert(g.visible(b)~=ending and not hud._hud_interaction._interact_circle)
+                        local x,y=g.origin(first)
+                        assert(x==x0 and y==y0 and row.panel:world_y()==card_y,'hold shifted combat')
                         local _,cy,_,cb=bounds(label('Patrouille'))
                         assert(cb<=rect.t or cy>=rect.b,'killfeed over caption')
+                        local cards
+                        for j=1,kh._placement.count do
+                            local a=kh._placement[j]
+                            if a.kind=='cards' then cards=a end
+                        end
+                        assert(cards and cards.top<=cy+.01 and cards.bottom>=cb-.01)
                         local previous,last_y,last_bottom=0,0,0
                         for i=1,total+(more and 1 or 0) do
                             local n=i>total and more or label('v'..i)
@@ -214,10 +223,10 @@ class SubtitleFade(unittest.TestCase):
                             previous,last_y=right,y
                             if labels and i==1 then bot=select(4,bounds(label('HP+'))) end
                             last_bottom=math.max(last_bottom,bot)
-                            assert(bot<=rect.t or y>=rect.b,'buff over caption')
+                            assert(y>=rect.b+2.99,'buff not below caption')
                             assert(right<=b:x() or x>=b:right() or bot<=prompt:y() or y>=b:bottom(),'buff over hold')
                             assert(right<=q:x() or x>=q:right() or bot<=q:y() or y>=q:bottom(),'buff over suspicion')
-                            assert(bot<=cy or y>=cb,'buff over cards')
+                            assert(bot<=cards.top or y>=cards.bottom,'buff over cards')
                         end
                     end
                     u.frame(.001,.001);crowded(false)
@@ -247,6 +256,66 @@ class SubtitleFade(unittest.TestCase):
                     u.toggle(false);u.frame(.06,0);check_score()
                     local x,y=g.origin(label('v1'));assert(x==x0 and y==y0 and label('v1')==first)
                     assert(table.concat(sounds,',')=='hud_suspicion_start')
+                """)
+
+    def test_fixed_lanes_with_and_without_dialogue(self):
+        from test_hud_r12_detection import bind_hold, interaction_sources
+        for timer,mode,n,size in product((False,True),(1,2),(1,3,6),(32,40)):
+            with self.subTest(timer=timer,mode=mode,n=n,size=size):
+                vm=bind_hold(dial_scene((1920,1080),1,client=timer,extra=interaction_sources()))
+                vm.globals().timer,vm.globals().n,vm.globals().size=timer,n,size
+                vm.globals().settings.killfeed_mode=mode
+                vm.execute("""
+                    local k,g=kyohud,notice_gui
+                    settings.enable_buffs=true;settings.icon_size=size;settings.buff_position_y=83
+                    for i=1,n do k:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
+                    k._buffs.a1.label_text,k._buffs.a1.label_placement='Dodge',k.BUFF_LABEL_TIMER
+                    u.frame(.06,0)
+                    local function icon(i)
+                        for _,leaf in ipairs(k._buff_views[i]) do
+                            if leaf._kind=='bitmap' and g.visible(leaf) then return leaf end
+                        end
+                        error('missing icon '..i)
+                    end
+                    local xs,ys={},{}
+                    for i=1,n do xs[i],ys[i]=g.origin(icon(i)) end
+                    local x,y=xs[1],ys[1]
+                    hud:set_suspicion(.6);u.frame(.001,0)
+                    local q=r._root_panel:child('kyohud_suspicion');local meter=q:y()
+                    local prompt=timer and mask() or hold()
+                    local b=bar()
+                    local line=b:y()
+                    for step,dt in ipairs({.001,.06,.003,.06}) do
+                        if step==3 then u.drama:play_subtitle('long',5) end
+                        u.frame(dt,step==3 and .16 or 0)
+                        assert(g.visible(b) and g.visible(prompt) and b:y()==line)
+                        assert(g.visible(q) and q:y()==meter and q:bottom()+4<=prompt:y(),'detection moved')
+                        if step>=3 then assert(k._subtitle_bounds) else assert(not k._subtitle_bounds) end
+                        local last=0
+                        for i=1,n do
+                            local item=icon(i);local ix,iy=g.origin(item)
+                            assert(ix==xs[i] and iy==ys[i],'buff moved')
+                            assert(item:w()>=math.min(size,34) and item:w()==item:h(),'small icon')
+                            for _,leaf in ipairs(k._buff_views[i]) do
+                                if g.visible(leaf) then
+                                    if leaf._kind=='text' and leaf:text()=='v'..i then
+                                        assert(leaf:font_size()>=math.min(15,size*.38)-.01,'small value')
+                                    end
+                                    local _,top=g.origin(leaf)
+                                    local lane=assert(k._subtitle_lane)
+                                    assert(lane.t>=b:bottom()+3.98,'dialogue overlaps hold')
+                                    assert(top>=lane.b+2.99 and top+leaf:h()<=r._root_panel:h()-55,'buff outside lower lane')
+                                end
+                            end
+                            assert(ix>=last and ix+item:w()<=r._root_panel:w())
+                            last=ix+item:w()
+                        end
+                    end
+                    if timer then hud:hide_progress_timer_bar(false);hud:remove_progress_timer()
+                    else hud:hide_interaction_bar(false);hud:remove_interact() end
+                    u.frame(.06,0)
+                    local rx,ry=g.origin(icon(1))
+                    assert(not g.visible(b) and x==rx and y==ry and q:y()==meter)
                 """)
 
     def test_wide_native_prompts_leave_the_caption_and_buff_flanks_clear(self):
@@ -418,7 +487,7 @@ class SubtitleFade(unittest.TestCase):
                     assert((text:find('\n',1,true)~=nil)==two)
                     local label=box:child('caption');local _,_,w,h=label:text_rect()
                     assert(label:font_size()==20 and box:child('shadow'):font_size()==20, 'default font')
-                    assert(box:h()==math.ceil(h)+12 and box:w()>=w+24, 'compact padding')
+                    assert(box:h()==math.ceil(h)+8 and box:w()>=w+24, 'compact padding')
                     local lane=assert(kyohud._subtitle_lane)
                     assert(lane.t>=r._parent_panel:h()*.5+64 and lane.b<r._parent_panel:h())
                     assert(math.abs(kyohud._subtitle_bounds.b-lane.b)<.02)
