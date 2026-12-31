@@ -41,6 +41,35 @@ function art_of(box) return indexed[box][1] end
 
 
 class PickupCarrierTests(unittest.TestCase):
+    def test_third_card_waits_for_first_confirmed_snapshot(self):
+        for arrives in (True, False):
+            with self.subTest(arrives=arrives):
+                vm=boot()
+                vm.globals().arrives=arrives
+                vm.execute("""
+                    local guest=getmetatable(me):new(4,'Guest',9,0,nil)
+                    session:_register_peer(guest)
+                    local ch=managers.criminals:characters()[4]
+                    local id=mgr:add_teammate_panel(ch.name,guest:name(),false,4)
+                    local native=mgr._teammate_panels[id]
+                    pm:set_synced_equipment_possession(4,'glass_cutter',1)
+                    add_item('glass_cutter',1,id)
+                    frame(1.06)
+                    assert(#native._special_equipment==0,'premature stock replay')
+                    if arrives then ch.taken,ch.peer_id,ch.data.ai,ch.data.panel_id=true,4,false,id end
+                    frame(1.62);frame(2.23)
+                    if not arrives then
+                        assert(not peer_row(id) and #native._special_equipment==1)
+                        return
+                    end
+                    local card=C._cards[3]
+                    assert(card._name_text:text()=='Guest')
+                    local box=assert(peer_row(id)):child('glass_cutter');ink(box)
+                    assert(xpos(box)==xpos(card._tile) and #native._special_equipment==0)
+                    pm:set_synced_equipment_possession(4,'key',1);frame(2.3)
+                    assert(xpos(peer_row(id):child('key'))==xpos(box)+32)
+                """)
+
     def test_exact_owned_art_keeps_flash_and_amount_on_the_carrier(self):
         for scale in (.95, 1, 1.05):
             with self.subTest(scale=scale):

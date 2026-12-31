@@ -295,6 +295,15 @@ function M:crew_height(c, entry, lc)
 end
 
 function M:_place_peer(c, r)
+    -- add_teammate_panel replays inventory before the criminal has a card.
+    -- Give only a new, identified carrier one full crew poll to bind. Never
+    -- borrow another card or delay recovery of a previously painted row.
+    if not r.position and not r._panel and not r.token and same_carrier(r)
+        and native_attached(r) and stock_slot(r.slot, true) then
+        local poll = c._last_poll_time
+        if poll and not r.first_poll then r.first_poll = poll end
+        return poll ~= nil and poll == r.first_poll
+    end
     local cover = c._native_coverage and c._native_coverage[r.position]
     if not cover or not cover.valid or cover.ai or cover.slot ~= r.index or cover.peer_id ~= r.peer_id
         or cover.occupant_token ~= r.token or not same_carrier(r) then return false end
