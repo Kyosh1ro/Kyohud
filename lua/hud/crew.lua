@@ -895,8 +895,31 @@ local function read_visible(prim)
     return prim:visible()
 end
 
+-- Keep the common footer for card bodies. Above it only the owning
+-- column is occupied, or just the painted badge for an isolated bag.
+local function header_bounds(card, lc, i, state, boxes, x, y)
+    local body = y + (card._bottom_offset or 0)
+    local carry, pickup = card._carry_h or 0, card._pickup_h or 0
+    local top = body - carry - pickup - (state and lc.state_h or 0)
+    if top < body then
+        local box = boxes[boxes.count + 1] or {}
+        boxes.count = boxes.count + 1
+        boxes[boxes.count] = box
+        local left, width = x + lc.offsets[i], lc.widths[i]
+        local badge = card._carry_badge
+        if not state and pickup == 0 and badge and badge.crew_w then
+            left, width = left + badge.crew_x, badge.crew_w
+        end
+        box.x, box.y, box.w, box.h = left, top, width, body - top
+    end
+    return top, body
+end
+
 function C:_occupied_top_offset()
-    local top = nil
+    local top, body_top
+    local boxes = self._combat_headers or {}
+    self._combat_headers = boxes
+    boxes.count = 0
     for i = 1, MAX_CARDS do
         local card = self._cards[i]
         if card and panel_alive(card.root) then
@@ -906,13 +929,13 @@ function C:_occupied_top_offset()
                 if not panel_alive(card._state_bg) then return nil end
                 local header_ok, header = pcall(read_visible, card._state_bg)
                 if not header_ok or type(header) ~= "boolean" then return nil end
-                local offset = (card._bottom_offset or 0) - (card._carry_h or 0) - (card._pickup_h or 0)
-                if header then offset = offset - (self._layout_cache.state_h or 0) end
+                local offset, body = header_bounds(card, self._layout_cache, i, header, boxes, 0, 0)
+                body_top = body_top and math.min(body_top, body) or body
                 top = top and math.min(top, offset) or offset
             end
         end
     end
-    return top or 0
+    return top or 0, body_top or 0, boxes
 end
 
 -- Translation from the crew layout space to the combat panel. The shared
@@ -945,7 +968,7 @@ local function combat_conflict(self, panel, lc)
     if not finite(panel_alpha) then return true end
     if panel_alpha <= 0 then return false end
     local effective_y = self._clearance_y or lc.y
-    local occupied_top = self:_occupied_top_offset()
+    local occupied_top, body_top, headers = self:_occupied_top_offset()
     if occupied_top == nil then return true end
     local root_top = effective_y + occupied_top
     local root_bottom = effective_y + lc.card_h
@@ -974,7 +997,13 @@ local function combat_conflict(self, panel, lc)
         if pw <= 0 or ph <= 0 then return false end
         local hit = x < lc.x + lc.total_w and x + pw > lc.x
             and y < root_bottom and y + ph > root_top
-        return hit
+        if not hit or y + ph > effective_y + body_top then return hit end
+        for i = 1, headers.count do
+            local box = headers[i]
+            local left = lc.x + box.x
+            if x < left + box.w and x + pw > left and y + ph > effective_y + box.y then return true end
+        end
+        return false
     end
     -- Retained surfaces span the screen. Only their painted children
     -- (or the individual card boxes) occupy space, never the canvas.
@@ -1056,20 +1085,19 @@ local function buff_exclusions(self, panel, rt)
     self._buff_exclusions = rows
     local band = rows.band or {}
     rows.band = band
-    band.valid = false
-    local band_top = nil
+    band.valid, band.count = false, 0
+    local band_top, body_top
     for i = 1, MAX_CARDS do
         local row = rows[i] or {}
         rows[i] = row
         row.valid = false
         local card = self._cards[i]
         if self._expected_positions and self._expected_positions[i] and card and card._exp then
-            local offset = card._bottom_offset or 0
-            local header = card._exp.state_bg_visible and (lc.state_h or 0) or 0
-            header = header + (card._carry_h or 0) + (card._pickup_h or 0)
+            local top, body = header_bounds(card, lc, i, card._exp.state_bg_visible, band, dx + lc.x, dy + lc.y)
+            body_top = body_top and math.min(body_top, body) or body
             row.x = dx + lc.x + lc.offsets[i]
-            row.y = dy + lc.y + offset - header
-            row.w, row.h = lc.widths[i], lc.card_h - offset + header
+            row.y = top
+            row.w, row.h = lc.widths[i], dy + lc.y + lc.card_h - top
             row.gap = 12 * lc.card_h / 120
             row.valid = finite(row.x) and finite(row.y) and finite(row.w)
                 and finite(row.h) and row.w > 0 and row.h > 0
@@ -1078,9 +1106,9 @@ local function buff_exclusions(self, panel, rt)
             end
         end
     end
-    -- Mirror the full-width union band used by _combat_conflict so the
-    -- buff row yields above the actual scanned area, not per-card rows.
+    -- Keep the enclosing bounds for score placement and broad-phase checks.
     if band_top ~= nil then
+        band.body_y = body_top
         band.x = dx + lc.x
         band.w = lc.total_w
         band.player_left = dx + lc.player_left

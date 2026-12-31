@@ -258,6 +258,45 @@ class SubtitleFade(unittest.TestCase):
                     assert(table.concat(sounds,',')=='hud_suspicion_start')
                 """)
 
+    def test_remote_bag_does_not_displace_buffs_during_or_after_hold(self):
+        from test_hud_r12_detection import bind_hold, interaction_sources
+        vm = bind_hold(dial_scene((1920,1080),1,client=True,extra=interaction_sources()))
+        vm.execute("""
+            local k,c,g=kyohud,kyohud.hud.crew,notice_gui
+            settings.enable_buffs=true;settings.icon_size=32
+            settings.buff_position_x=50;settings.buff_position_y=85
+            DB={has=function() return true end}
+            local bag
+            k.hud.carry.crew_label=function() return bag end
+            for i=1,3 do k:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
+            k._buffs.a1.label_text,k._buffs.a1.label_placement='M.Dmg+',k.BUFF_LABEL_TIMER
+            local function step()
+                u.frame(.61,0);u.frame(.06,0)
+                assert(c._render_verified and g.visible(c._root) and not c:_combat_conflict())
+                for _,leaf in ipairs(k._buff_views[1]) do
+                    if leaf._kind=='bitmap' and g.visible(leaf) then return leaf end
+                end
+                error('missing buff')
+            end
+            local icon=step()
+            local x,y=g.origin(icon)
+            local function stable()
+                assert(step()==icon and icon:world_x()==x and icon:world_y()==y,'buff moved')
+            end
+            bag='Artefact';stable()
+            local badge=c._cards[2]._carry_badge.root
+            assert(g.visible(badge) and badge:world_x()+badge:w()<x)
+            local ox,oy=icon:x(),icon:y()
+            icon:set_shape(ox+badge:world_x()-x,oy+badge:world_y()-y,icon:w(),icon:h())
+            assert(c:_combat_conflict(),'actual overlap with bag ignored')
+            icon:set_shape(ox,oy,icon:w(),icon:h())
+            local prompt=hold();u.drama:play_subtitle('long',5);u.frame(.06,.16)
+            stable();assert(g.visible(prompt) and g.visible(bar()) and k._subtitle_bounds)
+            hud:hide_interaction_bar(false);hud:remove_interact();u.toggle(false)
+            stable();assert(g.visible(badge) and not k._subtitle_bounds)
+            bag=nil;stable();assert(not g.visible(badge))
+        """)
+
     def test_fixed_lanes_with_and_without_dialogue(self):
         from test_hud_r12_detection import bind_hold, interaction_sources
         for timer,mode,n,size in product((False,True),(1,2),(1,3,6),(32,40)):

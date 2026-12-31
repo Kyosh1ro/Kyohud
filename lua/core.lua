@@ -2495,11 +2495,13 @@ function KH:_yield_buffs_to_crew(layout, panel, label_height)
     for _ = 1, 3 do
         local next_y = y
         if band and band.valid then
-            -- Yield against the same full-width union band scanned by
-            -- _combat_conflict, not the individual card rows.
-            if left < band.x + band.w and right > band.x
-                and y - top_extent < band.y + band.h and y + bottom_extent > band.y then
-                next_y = math.min(next_y, band.y - band.gap - bottom_extent)
+            if left < band.x + band.w and right > band.x and y - top_extent < band.y + band.h then
+                local edge = band.body_y or band.y
+                for i = 1, band.count or 0 do
+                    local box = band[i]
+                    if left < box.x + box.w and right > box.x then edge = math.min(edge, box.y) end
+                end
+                if y + bottom_extent > edge then next_y = math.min(next_y, edge - band.gap - bottom_extent) end
             end
         else
             for i = 1, 3 do

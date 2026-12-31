@@ -1465,7 +1465,11 @@ function KH:ClassicOffset(key, w, h, x, y, width, height, band, lane_top)
     if band and band.valid then
         -- Crew clearance already moved the nominal row. Only guard against
         -- a subsequent obstacle pushing it back onto those same cards.
-        reserve(p, band.x, band.y, band.x + band.w, band.y + band.h, "guard")
+        reserve(p, band.x, band.body_y or band.y, band.x + band.w, band.y + band.h, "guard")
+        for i = 1, band.count or 0 do
+            local box = band[i]
+            reserve(p, box.x, box.y, box.x + box.w, box.y + box.h, "guard")
+        end
     end
     if lane_top then
         collect_guards(p)

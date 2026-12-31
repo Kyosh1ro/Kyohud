@@ -406,6 +406,8 @@ local function watch_focus(c, hud)
         -- The score and buffs share one footer sample. Count recovery redraws
         -- separately; a stable footer should not need one.
         phase("crew", "get_buff_exclusions", "crew_bounds")
+        phase("crew", "_combat_conflict", "crew_conflict")
+        watch(c, c.kh, "_yield_buffs_to_crew", "core", "buff_clearance")
         phase("crew", "_settle_combat_layout", "crew_settle")
         watch(c, c.kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
         watch(c, c.kh, "MeasureCombatInk", "core", "score_ink")

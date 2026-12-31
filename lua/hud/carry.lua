@@ -325,6 +325,7 @@ local function show(holder, parent, text, x, y, width, e, right, progress, bot)
     end
     if not b.icon:visible() then b.icon:set_visible(true) end
     if not label:visible() then label:set_visible(true) end
+    if not right then b.crew_x, b.crew_w = left, w end
     b.hidden = false
     if not root:visible() then root:set_visible(true) end
     return root:visible() and label:visible() and b.icon:visible()

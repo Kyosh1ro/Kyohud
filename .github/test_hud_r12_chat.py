@@ -945,7 +945,7 @@ class WideChat(unittest.TestCase):
         self.assertIn('triggers=chat stop=elapsed', report)
         phases = {name: int(n) for name, n in re.findall(r'phase=(\w+) n=(\d+)', report)}
         for name in ('chat_dialogue', 'subtitle_page', 'subtitle_lane', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
-                     'chat_reserve', 'combat_offset', 'killfeed', 'score_draw', 'score_ink', 'crew_bounds'):
+                     'chat_reserve', 'combat_offset', 'killfeed', 'score_draw', 'score_ink', 'crew_bounds', 'crew_conflict', 'buff_clearance'):
             self.assertGreater(phases.get(name, 0), 0, name)
         self.assertIn('crew_settle', phases)
         self.assertEqual(phases['crew_settle'], 0)
