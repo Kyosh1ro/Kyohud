@@ -701,40 +701,27 @@ local function project_screen_box(hud, parent, origin, source, x, y, w, h, requi
     end
 end
 
--- Compare the nominal page with the same safe-area regions as combat.
--- Never use its displaced position to decide whether it can return.
-local function page_contact(page, left, top, right, bottom)
-    if left < page.r and page.l < right and top < page.b and page.t < bottom then page.hit = true end
+-- Keep the bottom edge fixed across line breaks, chat focus and fades.
+-- The stock editor ends at h-112; leave room for two default lines.
+local function lower_caption_y(parent, home, bottom, ratio)
+    return math.floor(home + (parent:h() - 56 - bottom) / ratio)
 end
 
-function KH:chat_caption_y(v, chat, parent)
+function KH:chat_caption_y(v, parent)
     local hud = managers.hud
-    if not hud or not alive(parent) then return end
+    if not hud or not alive(parent) or v.offset ~= 0 then return end
     local page = v.chat_page
-    local scale = self.settings.hud_scale
-    if not page or page.hud ~= hud or page.parent ~= parent or page.scale ~= scale
-            or self._pending_subtitle_layout then
+    if not page or page.hud ~= hud or page.parent ~= parent or self._pending_subtitle_layout then
         v.chat_page = nil
-        local w, h = parent:w(), parent:h()
-        if not finite_coord(w) or not finite_coord(h) then return end
         local x, y = v.parent:world_position()
-        local l, t, r, b = project_screen_box(hud, parent, parent, v.ws, x + v.x, y + v.home, v.w, v.h, true)
+        local l, t, _, b = project_screen_box(hud, parent, parent, v.ws, x + v.x, y + v.home, v.w, v.h, true)
         if not l then return end
-        -- Keep a whole page beneath the corner blocks, above the sight.
-        local corner = self.hud.layout.mission_objectives(w, h, scale, true, true)
-        if not corner then return end
-        local top = math.ceil(corner.objectives_y + corner.objectives_h) + 4
-        local target = math.ceil(v.home + (top - t) * v.h / (b - t))
-        if not finite_coord(target) or target < 0 or target + v.h > v.parent:h()
-                or b + (target - v.home) * (b - t) / v.h > h * .5 - 64 then return end
         page = page or {}
+        page.hud, page.parent = hud, parent
+        page.target = lower_caption_y(parent, v.home, b, (b-t)/v.h)
         v.chat_page = page
-        page.hud, page.parent, page.scale, page.w, page.h = hud, parent, scale, w, h
-        page.l, page.t, page.r, page.b, page.target = l, t, r, b, target
     end
-    page.hit = false
-    chat:reserve(page, page_contact)
-    if page.hit then return page.target end
+    return page.target
 end
 
 local function popup_bounds_in_feed(panel)
@@ -805,6 +792,34 @@ do
         return math.max(0, (w - a) * .5 - 1) * scale, math.max(0, (w - b) * .5 - 1) * scale, advance * scale
     end
 
+    -- Keep the two-line dialogue lane reserved even while the workspace is
+    -- hidden between lines. Project it only on presenter/layout events.
+    local lane = {intersects=region.intersects, place=region.place}
+    function KH._read_subtitle_lane(hud, p)
+        local settings = KH.settings
+        if not (KH.hud and KH.hud.subtitles and settings.enable_subtitles and settings.enable_hud_foundation)
+            or getmetatable(p) ~= overlay then return end
+        local source, box = p.__ws, p.__subtitle_panel
+        if not alive(source) or not alive(box) or box:parent() ~= source:panel() then return end
+        local script = hud:script(PlayerBase.PLAYER_INFO_HUD_PD2)
+        if not (script and alive(script.panel)) then script = hud:script(PlayerBase.PLAYER_INFO_HUD_FULLSCREEN_PD2) end
+        local parent = script and script.panel
+        local x,y = source:panel():world_position()
+        local height = 2 * (settings.subtitle_size or 20) + 16
+        local offset = settings.subtitle_offset or 0
+        local top = math.max(0, math.min(box:h()+8-height-offset, source:panel():h()-height))
+        local l,t,r,b = project_screen_box(hud,parent,parent,source,x,y+top,box:w(),height,true)
+        if l and offset == 0 then
+            local ratio = (b-t)/height
+            local target = lower_caption_y(parent, top, b, ratio)
+            if target then
+                local shift = (target-top)*ratio
+                t,b = t+shift-.01,b+shift+.01
+            end
+        end
+        return l,t,r,b,parent
+    end
+
     local function read_region(hud)
         local sm = managers.subtitle
         local p = type(sm) == "table" and rawget(sm, "__presenter")
@@ -855,7 +870,14 @@ do
         last_presenter = type(sm) == "table" and rawget(sm, "__presenter")
         local ok, l, t, r, b, parent, inset1, inset2, advance = pcall(read_region, hud)
         if not ok then l = nil end
-        if (l and (KH._subtitle_bounds ~= region or region.parent ~= parent or region.l ~= l or region.t ~= t
+        local valid, left, top, right, bottom, host = pcall(KH._read_subtitle_lane, hud, last_presenter)
+        if not valid then left = nil end
+        local use_lane = left and (not l or parent == host and l >= left and t >= top and r <= right and b <= bottom)
+        local changed = KH._subtitle_lane ~= (use_lane and lane or nil)
+            or use_lane and (lane.parent ~= host or lane.l ~= left or lane.t ~= top or lane.r ~= right or lane.b ~= bottom)
+        lane.parent, lane.l, lane.t, lane.r, lane.b = host, left, top, right, bottom
+        KH._subtitle_lane = use_lane and lane or nil
+        if changed or (l and (KH._subtitle_bounds ~= region or region.parent ~= parent or region.l ~= l or region.t ~= t
                 or region.r ~= r or region.b ~= b or region.inset1 ~= inset1 or region.inset2 ~= inset2
                 or region.advance ~= advance)) or (not l and KH._subtitle_bounds) then
             region.parent, region.inset1, region.inset2, region.advance = parent, inset1, inset2, advance
@@ -896,6 +918,7 @@ do
             if subtitle_owner == hud then
                 subtitle_owner, last_presenter, KH._pending_subtitle_layout = nil, nil, nil
                 KH._subtitle_bounds, region.parent = nil, nil
+                KH._subtitle_lane, lane.parent = nil, nil
             end
         end) end
     end
@@ -1017,7 +1040,7 @@ local function placement(hud, t, w, h, banner)
     p.ready, p.count, p.t, p.w, p.h = true, 0, t, w, h
     p.buff_box, p.hold, p.chat, p.chat_top = nil, nil, nil, nil
     p.meter_half, p.meter_bottom, p.dial_right = nil, nil, nil
-    p.page_bottom, p.buff_prefix = nil, nil
+    p.page_bottom, p.buff_prefix, p.chat_cards = nil, nil, nil
     p.hud, p.parent, p.space = managers.hud, hud._combat_parent, hud._combat_space
     local fixed = hud._fixed_score
     if fixed then
@@ -1039,7 +1062,7 @@ local function placement(hud, t, w, h, banner)
         or (combo and combo.count and combo.count >= 2 and combo.last_t)))
     p.eye = banner and type(dial) == "table" and rawget(dial, "_eye_animation") and dial or nil
     local stock = desktop and subtitle_owner == p.hud and uses_stock_presenter(p.hud)
-    local region = stock and hud._subtitle_bounds
+    local region = stock and (hud._subtitle_lane or hud._subtitle_bounds)
     local queue = desktop and popup and popup_hud == p.hud and notice.default_queue
     -- Native page changes and the stock popup must clear on the first frame,
     -- including release. Poll only hosts without the coalesced presenter.
@@ -1092,9 +1115,25 @@ local function placement(hud, t, w, h, banner)
             p.eye = nil
         end
     end
+
     if region and region.parent == p.parent then
         local l, top, r, bottom = region.l, region.t, region.r, region.b
-        if p.chat and bottom < h * .5 - 64 then p.page_bottom = bottom end
+        if bottom < h * .5 - 64 then
+            p.page_bottom = bottom
+        elseif p.chat and region == hud._subtitle_lane and hud.settings.killfeed_mode ~= 2 then
+            -- The editor and the lower dialogue lane leave no room below
+            -- chat for a wide feed. Keep a stationary slot below objectives.
+            local scale = hud.settings.hud_scale
+            if p.corner_w ~= w or p.corner_h ~= h or p.corner_scale ~= scale then
+                local corner = hud.hud.layout.mission_objectives(w, h, scale, true, true)
+                p.corner_w, p.corner_h, p.corner_scale = w, h, scale
+                p.corner_edge = corner and math.ceil(corner.objectives_y + corner.objectives_h) + 5
+            end
+            if p.corner_edge then
+                p.chat_cards = p.corner_edge
+                p.page_bottom = p.chat_cards + 52
+            end
+        end
         if region.advance then
             reserve(p, l + region.inset1, top, r - region.inset1, bottom - region.advance, "caption")
             reserve(p, l + region.inset2, top + region.advance, r - region.inset2, bottom, "caption")
@@ -2014,7 +2053,7 @@ function KH:suspicion_top(parent, w, h, width, height)
     local top
     if settings.enable_killfeed and row and not row.retiring and row.w == w and row.h == h then
         if self._combat_parent ~= parent then return end
-        top = row.rendered
+        if row.rendered and row.rendered > h * .5 then top = row.rendered end
     end
     local p = self._placement
     if not (p and p.ready and p.parent == parent and p.w == w and p.h == h) then p = nil end
@@ -2035,7 +2074,7 @@ function KH:suspicion_top(parent, w, h, width, height)
             local a = p[i]
             if a.kind ~= "cards" and overlaps(a, left, right, y, y + height + 4) then
                 y = math.floor(a.top - height - METER_GAP)
-            elseif not row and a.kind == "cards" then
+            elseif not row and a.kind == "cards" and a.top > h * .5 then
                 y = math.min(y, math.floor(a.top - height - METER_GAP))
             end
         end
@@ -2672,7 +2711,7 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
             if p.meter_half then
                 stack_x = math.max(math.ceil(4 + half), math.min(stack_x, math.floor(center - p.meter_half - half)))
             end
-            if p.buff_prefix and p.chat_top < h * .5 + METER_TOP then
+            if p.buff_prefix and p.chat_top and p.chat_top < h * .5 + METER_TOP then
                 stack_x = math.max(stack_x, math.ceil(p.buff_prefix.right + half + 8))
             end
             local parts = p.parts
@@ -2791,6 +2830,19 @@ function KH:render_killfeed(panel, w, h, size, alpha, radius)
                 if clear_group(p, parts, offset) then notices = offset end
                 p.count = p.count - 1
                 parts.count = count
+            end
+            if not target and p.chat_cards and visible_count > 0 then
+                -- Direct placement only: never interpolate across the sight.
+                local y = p.chat_cards
+                if free(p, card_row_x, row_right, y, y + item_h, 0) then
+                    parts.count = notices_count
+                    reserve(p, card_row_x, y, row_right, y + item_h, "cards")
+                    local shift = notices_count == 0 and 0 or destination(p, stack_x-half, stack_x+half,
+                        top, last, p.notices.target, parts)
+                    p.count = p.count - 1
+                    parts.count = notices_count + 1
+                    if shift then target, notices = y - feed_y, shift end
+                end
             end
             target, notices = target or 0, notices or 0
             -- A new obstacle can already cover the previous sample. Never

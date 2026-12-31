@@ -384,6 +384,7 @@ class WideChat(unittest.TestCase):
                     local function clear()
                         assert(check(text)==panel and sm.__player==player and player.__previous_subtitle==page)
                         assert(label:font_size()==size and panel:alpha()==alpha and panel:world_x()==x)
+                        assert(panel:world_y()==y and y>u.ws:panel():h()*.5,'dialogue left its lower lane')
                         local ws,sa=u.ws,hud._saferect
                         local l=(ws.x+panel:world_x()*ws.scale-sa.x)/sa.scale
                         local t=(ws.y+panel:world_y()*ws.scale-sa.y)/sa.scale
@@ -409,6 +410,10 @@ class WideChat(unittest.TestCase):
                     c.step(.25); assert(clear().input_alpha==0)
                     c.step(9.75); assert(clear().output_alpha>0)
                     c.step(1); assert(clear().output_alpha==0 and panel:world_y()==y,'page did not return')
+                    settings.subtitle_offset=30; r:refresh_settings(hud); c.step(.001)
+                    local custom=panel:world_y()
+                    for i=1,3 do c.receive(long) end; c.step(.001)
+                    assert(panel:world_y()==custom and custom>u.ws:panel():h()*.5,'custom page jumped')
                     assert(#c.foreign==0 and #c.wire==0 and #u.foreign==0)
                 """)
 
@@ -760,8 +765,9 @@ class WideChat(unittest.TestCase):
                     -- a lane. A later draw must neither steal it nor replay audio.
                     u.drama:play_subtitle('long',5); c.step(.003,.16)
                     local page=sm.__player.__previous_subtitle; local box=check(page:string())
-                    if kh.settings.combat_style==2 then
-                        -- The hybrid stack now clears the meter even without chat.
+                    local room = kh.settings.combat_style==2 or (kh.settings.enable_suspicion and n==13)
+                    if room then
+                        -- The reserved dialogue lane leaves the meter clear with 13 buffs.
                         -- Start the native cycle with the module off, then enable
                         -- it mid-cycle: the stock animation must retain ownership.
                         local m=kh.hud.suspicion
@@ -771,7 +777,7 @@ class WideChat(unittest.TestCase):
                     end
                     hud:set_suspicion(.8); c.step(.001)
                     local animation=assert(d._eye_animation)
-                    if kh.settings.combat_style==2 then
+                    if room then
                         kh.settings.enable_suspicion=true; r:refresh_settings(hud)
                     end
                     local prompt=hold(); hud:set_interaction_bar_width(1,3); c.step(.001)
@@ -911,7 +917,7 @@ class WideChat(unittest.TestCase):
         self.assertEqual(report.count('PERF SUMMARY'), 1)
         self.assertIn('triggers=chat stop=elapsed', report)
         phases = {name: int(n) for name, n in re.findall(r'phase=(\w+) n=(\d+)', report)}
-        for name in ('subtitle_page', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
+        for name in ('subtitle_page', 'subtitle_lane', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
                      'chat_reserve', 'combat_offset', 'killfeed', 'score_draw', 'score_ink', 'crew_bounds'):
             self.assertGreater(phases.get(name, 0), 0, name)
         self.assertIn('crew_settle', phases)

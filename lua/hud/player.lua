@@ -225,7 +225,7 @@ end
 function P:sync_subtitle_condition(apply)
     local lc = self._layout_cache
     if not lc then return end
-    local region, y = kyohud._subtitle_bounds, 0
+    local region, y = kyohud._subtitle_lane or kyohud._subtitle_bounds, 0
     local x, _, w, h = condition_box(lc)
     if region and panel_alive(self._parent_panel) then
         local status, parent = safe_call(self._parent_panel, "parent")

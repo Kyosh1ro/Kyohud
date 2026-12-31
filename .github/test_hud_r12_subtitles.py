@@ -101,6 +101,52 @@ def dial_scene(size, scale, *, owned=True, client=False, extra=''):
 
 
 class SubtitleFade(unittest.TestCase):
+    def test_idle_lane_tracks_settings_without_waiting_for_a_page(self):
+        scene().execute("""
+            u.frame(.06,0)
+            local kh=kyohud
+            local lane=assert(kh._subtitle_lane);local h=lane.b-lane.t
+            assert(not kh._subtitle_bounds)
+            kh.settings.enable_subtitles=false;r:refresh_settings(hud);u.frame(.06,0)
+            assert(not kh._subtitle_lane and not kh._subtitle_bounds)
+            kh.settings.enable_subtitles=true;kh.settings.subtitle_size=30
+            r:refresh_settings(hud);u.frame(.06,0)
+            assert(kh._subtitle_lane==lane and lane.b-lane.t>h and not kh._subtitle_bounds)
+        """)
+
+    def test_dialogue_does_not_move_existing_buffs_cards_or_score(self):
+        vm=dial_scene((1920,1080),1,client=False)
+        vm.execute("""
+            local kh,g=kyohud,notice_gui
+            settings.enable_buffs=true;settings.buff_position_x=50;settings.buff_position_y=85
+            settings.killfeed_mode=1;settings.show_total_score=true;settings.score_position_y=100
+            for i=1,6 do kh:add_buff('a'..i,{texture='a'..i},nil,nil,true,false,'v'..i) end
+            kh:add_kill('Patrouille',25,false);u.frame(.06,0)
+            for i=1,10 do u.frame(.06,0) end -- settle the card entrance
+            local positions={}
+            local function snapshot(first)
+                local seen={}
+                g.walk_combat(function(n)
+                    if n._kind~='text' or not g.visible(n) then return end
+                    local text=n:text()
+                    if text=='Patrouille' or text=='SCORE TOTAL' or text:match('^v%d$') then
+                        local x,y=g.origin(n)
+                        local key=n
+                        if first then positions[key]={x,y} end
+                        local pos=assert(positions[key])
+                        assert(pos[1]==x and pos[2]==y,text..' moved '..pos[1]..','..pos[2]..' -> '..x..','..y)
+                        seen[text]=true
+                    end
+                end)
+                assert(seen.Patrouille and seen['SCORE TOTAL'])
+                for i=1,6 do assert(seen['v'..i]) end
+            end
+            snapshot(true)
+            u.drama:play_subtitle('long',5);u.frame(.06,.16);check(sm.__player.__previous_subtitle:string());snapshot()
+            u.toggle(false);u.frame(.06,0);assert(not kh._subtitle_bounds);snapshot()
+            u.toggle(true);u.frame(.06,0);assert(kh._subtitle_bounds);snapshot()
+        """)
+
     def test_crowded_hold_preserves_the_page_cards_and_every_buff(self):
         from test_hud_r12_detection import bind_hold, interaction_sources
         for size,scale,style,icon,count,labels in (
@@ -178,15 +224,18 @@ class SubtitleFade(unittest.TestCase):
                     local allocations=_alloc_count()
                     for i=1,12 do u.frame(1/60,0);crowded(false) end
                     assert(_alloc_count()==allocations and label('v1')==first,'rebuilt stable display')
+                    local hold_x,hold_y=g.origin(first)
+                    local row_x,row_y=g.origin(row.panel)
                     u.toggle(false);u.frame(.001,0);check_score()
-                    assert(not kh._subtitle_bounds and first:world_x()==x0)
+                    assert(not kh._subtitle_bounds and first:world_x()==hold_x and first:world_y()==hold_y)
+                    assert(row.panel:world_x()==row_x and row.panel:world_y()==row_y)
                     if icon==40 and count<=13 then
-                        -- The larger tile leaves a narrow lane. The centered row
-                        -- must clear both the cards and the real crew exclusion.
                         local band=assert(kh.hud.crew:get_buff_exclusions(kh._combat_root or kh._panel)).band
                         local _,_,_,last=bounds(label('HP+'))
-                        assert(band.valid and last<=band.y and row.panel:world_y()>=b:bottom()+3.99)
-                        assert(first:world_y()>=row.panel:world_y()+row.panel:h()+1)
+                        assert(band.valid and last<=band.y)
+                        local _,cy,_,cb=bounds(label('Patrouille'))
+                        assert(first:world_y()>=cb or last<=cy)
+                        assert(row.panel:world_y()>=b:bottom()+3.99 or row.panel:bottom()<=prompt:y())
                     end
                     u.toggle(true);u.frame(.001,0);crowded(false)
                     hud:hide_interaction_bar(labels);hud:remove_interact();u.frame(.01,0)
@@ -338,7 +387,11 @@ class SubtitleFade(unittest.TestCase):
                             if settings.enable_subtitles then check(text) else assert(native_text()==text) end
                             local bounds=assert(kh._subtitle_bounds)
                             assert(bounds.parent==r._parent_panel and kh._update_acc>0)
-                            assert(meter:bottom()+7.99<=bounds.t,'meter covers the current page')
+                            if settings.enable_subtitles then
+                                assert(meter:bottom()+7.99<=bounds.t and meter:y()==y,'unstable meter')
+                            else
+                                assert(meter:bottom()+7.99<=bounds.t,'meter covers the native page')
+                            end
                             local moved=meter:y();u.frame(.06,0)
                             assert(meter:y()==moved and moved>=r._root_panel:h()*.5+35)
                             u.toggle(false);u.frame(.003,0)
@@ -366,7 +419,9 @@ class SubtitleFade(unittest.TestCase):
                     local label=box:child('caption');local _,_,w,h=label:text_rect()
                     assert(label:font_size()==20 and box:child('shadow'):font_size()==20, 'default font')
                     assert(box:h()==math.ceil(h)+12 and box:w()>=w+24, 'compact padding')
-                    assert(box:bottom()==u.box:h()+8)
+                    local lane=assert(kyohud._subtitle_lane)
+                    assert(lane.t>=r._parent_panel:h()*.5+64 and lane.b<r._parent_panel:h())
+                    assert(math.abs(kyohud._subtitle_bounds.b-lane.b)<.02)
                     local t=sm.__player.__time
                     kyohud.settings.subtitle_size=24; r:refresh_settings(hud)
                     assert(check(text)==box and label:font_size()==24 and box:child('shadow'):font_size()==24)
@@ -455,7 +510,7 @@ class SubtitleFade(unittest.TestCase):
             r:refresh_settings(hud);u.frame(.01,0)
             assert(shown()==short and fade()==q and not q:child('shadow'):visible())
             assert(q:child('caption'):font_size()==29 and math.abs(q:child('shade'):alpha()-.35)<.005)
-            assert(math.abs(q:y()+q:h()-y+30)<.51)
+            assert(math.abs(q:y()+q:h()-(u.box:h()+8-30))<.51)
             local bounds=kyohud._subtitle_bounds;assert(bounds and not bounds.advance)
             local n=0
             for _,item in ipairs({q,q:child('caption'),q:child('shadow'),q:child('shade')}) do

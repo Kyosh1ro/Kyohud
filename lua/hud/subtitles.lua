@@ -202,11 +202,10 @@ local function present(v,text,alpha,force)
         or v.shadow_on~=(s.subtitle_shadow~=false) or v.opacity~=unit((s.subtitle_opacity or 80)/100) then
         if not M:layout(v,text,w,h) then return false end
     end
-    -- Chat can appear, or finish its native fade, between combat draws.
-    -- Move just our panel; the stock page, text metrics and clock stay put.
-    local chat, y = H.chat, v.home
-    if chat and chat.owner and KH.chat_caption_y then
-        local ok, target = pcall(KH.chat_caption_y,KH,v,chat,rt._parent_panel)
+    -- Explicit offsets retain the stock-relative home selected in layout.
+    local y = v.home
+    if KH.chat_caption_y and v.offset == 0 then
+        local ok, target = pcall(KH.chat_caption_y,KH,v,rt._parent_panel)
         if ok and target then y = target end
     end
     if y~=v.y then
@@ -276,7 +275,12 @@ local function handoff(v)
 end
 function M:step()
     local v = self.active
-    if not v then return end
+    if not v then
+        -- Only refresh_settings calls step without a live page.
+        local sm = managers and managers.subtitle
+        if type(sm) == "table" then KH._subtitle_changed(rawget(sm, "__presenter")) end
+        return
+    end
     local ok, valid = pcall(tick,v)
     if not ok or not valid then
         retire(true)
