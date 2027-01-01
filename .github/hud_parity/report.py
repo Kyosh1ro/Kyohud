@@ -14,6 +14,20 @@ def hex_id(value, size):
     return isinstance(value, str) and len(value) == size and re.fullmatch('[0-9a-f]+', value)
 
 
+def validate_sample(arm, point, frame):
+    # Reject the reading before it enters the report: a non-finite value
+    # would prevent even the incomplete audit from being written as JSON.
+    try:
+        json.dumps(frame, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f'{arm} · {point} : mesure non sérialisable : {error}') from error
+
+
+def sample_digest(samples, points):
+    frames = {arm: {point: samples[arm][point] for point in points} for arm in ('vanilla', 'kyohud')}
+    return hashlib.sha256(json.dumps(frames, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 def evidence_digest(report, row):
     """Reject partial full reports instead of silently turning them into baselines."""
     name = row['id']
@@ -49,6 +63,10 @@ def evidence_digest(report, row):
             if row['scenario']['block'] == 'Interaction':
                 for point in row['points']:
                     validate_frame(arm, point, samples[point])
+        if (report['context'].get('scope') == 'R13' or 'samples_sha256' in row) and row['scenario']['block'] != 'Interaction':
+            if sample_digest(report['samples'], row['points']) != row.get('samples_sha256'):
+                raise ValueError(f'Mesures brutes modifiées : {name}')
+            fields += ('samples_sha256',)
     # Keep method identity, not incidental line shifts in unrelated code.
     evidence = {k: row[k] for k in fields}
     evidence['sources'] = [(src['file'], src['symbol']) for src in sources]
@@ -143,7 +161,8 @@ def placement_detail(samples):
 def markdown(report):
     context = report['context']
     rows = sorted(report['signals'], key=lambda row: (row['impact'], row['id']))
-    out = ['# Parité du HUD — interactions locales', '']
+    title = 'campagne R13' if context.get('scope') == 'R13' else 'interactions locales'
+    out = ['# Parité du HUD — ' + title, '']
     if report['errors']:
         out.extend(['**Audit incomplet. Aucune conclusion globale possible.**', ''])
         out.extend('- ' + message for message in report['errors'])

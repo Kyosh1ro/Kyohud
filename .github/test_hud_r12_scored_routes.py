@@ -11,8 +11,8 @@ from test_hud_r12_effects import KILL
 COP = 'units/enemies/cop/copdamage.lua'
 
 
-def fight(host):
-    vm = ability(host)
+def bind_deaths(vm):
+    """Install the same damage sources and recipients with or without the HUD."""
     vm.execute(KILL + r'''
         UnitNetworkHandler={_gamestate_filter={any_ingame='ok'},_verify_gamestate=function(k)return k=='ok' end,
             _verify_character_and_sender=function(u,p)return alive(u) and p==session end}
@@ -24,8 +24,6 @@ def fight(host):
         HuskCopDamage=setmetatable({},{__index=CopDamage});CivilianDamage={}
         Network.is_client=function()return not server end
         Global=Global or {};Global.game_settings={difficulty='normal'}
-        kh.settings.enable_killfeed=true;kh.settings.killfeed_size=5
-        tweak_data.hud_icons={get_icon_data=function(_,k)return 'test/'..k,{0,0,32,32} end}
         CopDamage._variant_to_idx={};CopDamage._result_type_to_idx={}
         CopDamage.MAD_3_ACHIEVEMENT=ignore;managers.mutators={notify=ignore}
         pm.chk_store_armor_health_kill_counter=ignore;pm.chk_wild_kill_counter=ignore
@@ -50,6 +48,22 @@ def fight(host):
             function unit:character_damage()return d end
             return d
         end
+    ''')
+    vm.execute(nested(COP,'CopDamage._variant_to_idx.dot = {','function CopDamage:sync_damage_dot('))
+    vm.execute(nested('../core/lib/utils/coretable.lua','function table.get_key(', 'function table.has('))
+    load(vm,'PlayerManager',MANAGER,'on_killshot')
+    load(vm,'CopDamage',COP,'die _on_death sync_damage_dot chk_killshot _send_dot_attack_result')
+    load(vm,'UnitNetworkHandler','network/handlers/unitnetworkhandler.lua','damage_dot')
+    load(vm,'HuskCopDamage','units/enemies/cop/huskcopdamage.lua','die')
+    load(vm,'CivilianDamage','units/civilians/civiliandamage.lua','_on_damage_received')
+
+
+def fight(host):
+    vm = ability(host)
+    bind_deaths(vm)
+    vm.execute(r'''
+        kh.settings.enable_killfeed=true;kh.settings.killfeed_size=5
+        tweak_data.hud_icons={get_icon_data=function(_,k)return 'test/'..k,{0,0,32,32} end}
         local show=kh._show_medal_card;events={}
         function kh:_show_medal_card(t,card,...)
             if card and card.event then events[card.event]=(events[card.event] or 0)+1 end
@@ -76,13 +90,6 @@ def fight(host):
             init();step(.06);assert(kh._heist_score_total==0 and not next(kh._recorded_kill_units))
         end
     ''')
-    vm.execute(nested(COP,'CopDamage._variant_to_idx.dot = {','function CopDamage:sync_damage_dot('))
-    vm.execute(nested('../core/lib/utils/coretable.lua','function table.get_key(', 'function table.has('))
-    load(vm,'PlayerManager',MANAGER,'on_killshot')
-    load(vm,'CopDamage',COP,'die _on_death sync_damage_dot chk_killshot _send_dot_attack_result')
-    load(vm,'UnitNetworkHandler','network/handlers/unitnetworkhandler.lua','damage_dot')
-    load(vm,'HuskCopDamage','units/enemies/cop/huskcopdamage.lua','die')
-    load(vm,'CivilianDamage','units/civilians/civiliandamage.lua','_on_damage_received')
     # Keep manifest order and the matching class for the four scoring contexts only.
     installed = []
     for hook in json.loads((ROOT / 'mod.txt').read_bytes())['hooks']:

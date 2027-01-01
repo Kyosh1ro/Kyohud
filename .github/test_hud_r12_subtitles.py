@@ -223,7 +223,7 @@ class SubtitleFade(unittest.TestCase):
                             previous,last_y=right,y
                             if labels and i==1 then bot=select(4,bounds(label('HP+'))) end
                             last_bottom=math.max(last_bottom,bot)
-                            assert(y>=rect.b+2.99,'buff not below caption')
+                            assert(y>rect.t+28*(kh._subtitle_lane.b-kh._subtitle_lane.t)/52,'buff over first line')
                             assert(right<=b:x() or x>=b:right() or bot<=prompt:y() or y>=b:bottom(),'buff over hold')
                             assert(right<=q:x() or x>=q:right() or bot<=q:y() or y>=q:bottom(),'buff over suspicion')
                             assert(bot<=cards.top or y>=cards.bottom,'buff over cards')
@@ -343,7 +343,7 @@ class SubtitleFade(unittest.TestCase):
                                     local _,top=g.origin(leaf)
                                     local lane=assert(k._subtitle_lane)
                                     assert(lane.t>=b:bottom()+3.98,'dialogue overlaps hold')
-                                    assert(top>=lane.b+2.99 and top+leaf:h()<=r._root_panel:h()-55,'buff outside lower lane')
+                                    assert(top>lane.t+28*(lane.b-lane.t)/52 and top+leaf:h()<=r._root_panel:h()-55,'buff outside lower lane')
                                 end
                             end
                             assert(ix>=last and ix+item:w()<=r._root_panel:w())
@@ -401,7 +401,8 @@ class SubtitleFade(unittest.TestCase):
                         for i=1,p.count do
                             local a=p[i]
                             if a.kind=='buffs' or a.kind==kind or a.kind=='banner' or a.kind=='medal' then
-                                assert(a.bottom<=rect.t or a.top>=rect.b,'over caption: '..a.kind)
+                                local edge=a.kind=='buffs' and rect.t+28*(kh._subtitle_lane.b-kh._subtitle_lane.t)/52 or rect.b
+                                assert(a.bottom<=rect.t or a.top>=edge,'over caption: '..a.kind)
                                 assert(a.right<=x or a.left>=x+w or a.bottom<=y or a.top>=y+h,'over prompt: '..a.kind)
                                 if a.kind=='buffs' then buffs=buffs+1 elseif a.kind==kind then cards=cards+1 end
                             end
@@ -529,7 +530,9 @@ class SubtitleFade(unittest.TestCase):
                     assert(box:h()==math.ceil(h)+8 and box:w()>=w+24, 'compact padding')
                     local lane=assert(kyohud._subtitle_lane)
                     assert(lane.t>=r._parent_panel:h()*.5+64 and lane.b<r._parent_panel:h())
-                    assert(math.abs(kyohud._subtitle_bounds.b-lane.b)<.02)
+                    local bounds=kyohud._subtitle_bounds
+                    assert(bounds.b<=lane.b and bounds.t>=lane.t)
+                    if kyohud.settings.enable_buffs then assert(math.abs(bounds.t-lane.t)<.02) end
                     local t=sm.__player.__time
                     kyohud.settings.subtitle_size=24; r:refresh_settings(hud)
                     assert(check(text)==box and label:font_size()==24 and box:child('shadow'):font_size()==24)

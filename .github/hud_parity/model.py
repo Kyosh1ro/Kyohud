@@ -65,6 +65,10 @@ def equivalent(value, expected):
     return isinstance(value, bool) == isinstance(expected, bool) and value == expected
 
 
+class InvalidMeasurement(ValueError):
+    """The probe cannot interpret a required reading, not an observed HUD loss."""
+
+
 class Evidence:
     def __init__(self):
         self.values = {}
@@ -99,8 +103,8 @@ def evaluate(signal, stock, mod):
         sample = Evidence()
         try:
             signal.probe(sample, {k: trace[k] for k in signal.points}, arm == 'kyohud')
-        except KeyError as error:
-            result['issues'] = [f'{arm} : mesure manquante : {error}']
+        except (KeyError, InvalidMeasurement) as error:
+            result['issues'] = [f'{arm} : mesure manquante ou invalide : {error}']
             return result
         if not sample.checks:
             result['issues'] = [f'{arm} : aucune mesure']

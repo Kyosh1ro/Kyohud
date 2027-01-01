@@ -701,20 +701,24 @@ local function project_screen_box(hud, parent, origin, source, x, y, w, h, requi
     end
 end
 
--- Keep the same bottom edge for one or two lines, even between pages.
--- The stock editor spans the left half up to h-112. During chat the
--- original lower dialogue lane stays clear of both editor and history.
-local function lower_caption_y(parent, home, bottom, ratio)
+-- The pinned score can use two tall rows (52) plus its six-unit inset.
+-- Reserve this even before the first kill so its appearance cannot lift buffs.
+local FOOTER_INSET = 58
+
+-- Anchor the first line in HUD space. A second line grows down over the
+-- tops of the buffs, never up into the interaction prompt. Keep the same
+-- projection for the idle reservation and for the visible presenter.
+local function lower_caption_y(parent, home, top, bottom, ratio)
     local h, s = parent:h(), KH.settings
-    local interaction = KH.hud.interaction
     local anchor = tonumber(s.buff_position_y) or 85
-    if interaction and interaction.lane_bottom and s.enable_interaction_bar and s.enable_buffs
-            and (anchor == 83 or anchor == 85) and not (KH.hud.chat and KH.hud.chat.covers_dialogue) then
-        local height = 2 * (s.subtitle_size or 20) + 4 + KH.hud.subtitles.vertical_padding
-        local edge = interaction:lane_bottom(h) + 4 + height * ratio
-        -- Taller safe areas can take a full 40-unit icon plus both labels.
-        edge = math.max(edge, h - 56 - 82)
-        if edge + 48 <= h - 56 then return math.ceil(home + (edge - bottom) / ratio) end
+    if s.enable_buffs and (anchor == 83 or anchor == 85) then
+        -- Budget both labels (34), timer (18) and padded art (38) even
+        -- before a buff arrives. Icon count and chat never change this Y.
+        local single = (s.subtitle_size or 20) + KH.hud.subtitles.vertical_padding
+        local edge = h - FOOTER_INSET - 90 - single * ratio
+        local interaction = KH.hud.interaction
+        if interaction and interaction.lane_bottom then edge = math.max(edge, interaction:lane_bottom(h) + 4) end
+        return math.ceil(home + (edge - top) / ratio)
     end
     return math.floor(home + (h - 56 - bottom) / ratio)
 end
@@ -730,7 +734,7 @@ function KH:chat_caption_y(v, parent)
         if not l then return end
         page = page or {}
         page.hud, page.parent = hud, parent
-        page.target = lower_caption_y(parent, v.home, b, (b-t)/v.h)
+        page.target = lower_caption_y(parent, v.home, t, b, (b-t)/v.h)
         v.chat_page = page
     end
     return page.target
@@ -823,7 +827,7 @@ do
         local l,t,r,b = project_screen_box(hud,parent,parent,source,x,y+top,box:w(),height,true)
         if l and offset == 0 then
             local ratio = (b-t)/height
-            local target = lower_caption_y(parent, top, b, ratio)
+            local target = lower_caption_y(parent, top, t, b, ratio)
             if target then
                 local shift = (target-top)*ratio
                 t,b = t+shift-.01,b+shift+.01
@@ -1166,7 +1170,7 @@ local function overlaps(box, left, right, top, bottom)
     return left < box.right and right > box.left and top < edge and bottom > box.top
 end
 
-local function free(p, left, right, top, bottom, dy, replacing)
+local function free(p, left, right, top, bottom, dy, replacing, fixed_row, owned_caption)
     top, bottom = top + dy, bottom + dy
     if top < 4 or bottom > p.h - 4 then return false end
     -- Check the path as well: never send the feed through the reticle to
@@ -1179,7 +1183,10 @@ local function free(p, left, right, top, bottom, dy, replacing)
         end
     end
     for i = 1, p.count do
-        if p[i] ~= replacing and overlaps(p[i], left, right, top, bottom) then return false end
+        local box = p[i]
+        if box ~= replacing and not (fixed_row and box.kind == "chat")
+            and not (owned_caption and box.kind == "caption")
+            and overlaps(box, left, right, top, bottom) then return false end
     end
     return true
 end
@@ -1429,25 +1436,27 @@ end
 -- nor an active hold participates in the cache key. Keep custom anchors.
 function KH:_hold_buffs(h, anchor, size, pad, lines)
     local interaction = self.hud and self.hud.interaction
-    if not (interaction and interaction.lane_bottom and self.settings.enable_interaction_bar
-            and self.settings.enable_hud_foundation and not self._debug_preview_active
-            and (anchor == 83 or anchor == 85)) then return end
+    if not (interaction and interaction.lane_bottom and self.settings.enable_hud_foundation
+            and (self.settings.enable_interaction_bar or self.settings.enable_subtitles)
+            and not self._debug_preview_active and (anchor == 83 or anchor == 85)) then return end
     local lane = self._subtitle_lane
-    local top, bottom = interaction:lane_bottom(h) + 4, h - 56
+    local top, bottom = interaction:lane_bottom(h) + 4, h - FOOTER_INSET
     if lane and lane.parent == self._combat_parent then
-        if lane.b + 47 <= bottom and (self.settings.subtitle_offset or 0) == 0 then
-            top = lane.b + 3
-        else
+        if (self.settings.subtitle_offset or 0) ~= 0 then
             bottom = lane.t - 2
+        else
+            local font = self.settings.subtitle_size or 20
+            local padding = self.hud.subtitles.vertical_padding
+            top = lane.t + (lane.b - lane.t) * (font + padding) / (2 * font + 4 + padding) + .25
         end
     end
-    -- Preserve the value and timer fonts first. Shrink the artwork alone
-    -- down to 85%; only tighter layouts need proportional text scaling.
+    -- Keep icon centres stable when an extra label appears above the row.
     local room = bottom - top
-    local ink, art = lines + 18, size + pad
-    local text_scale = math.min(1, room / (ink + art * .85))
+    local art = size + pad
+    local text_scale = math.min(1, room / (52 + art * .85))
     if text_scale >= .625 then
-        return top, math.min(1, (room - ink * text_scale) / art), text_scale
+        local scale = math.min(1, (room - 52 * text_scale) / art)
+        return bottom - (lines + 18) * text_scale - art * scale, scale, text_scale
     end
 end
 
@@ -1473,8 +1482,29 @@ function KH:ClassicOffset(key, w, h, x, y, width, height, band, lane_top)
     end
     if lane_top then
         collect_guards(p)
+        -- Width compression can shrink both art and timer after vertical
+        -- sizing. Dock the measured row, not the uncompressed estimate.
+        if (self.settings.subtitle_offset or 0) == 0 then
+            lane_top = h - FOOTER_INSET - height
+        end
         local dy = lane_top - y
-        if free(p, x, x + width, y, y + height, dy) then
+        -- Reconstructing the bottom after scaling two labels can put a
+        -- flush row one ULP inside the pinned score. Move the row itself
+        -- into the existing caption gap; never relax the overlap test.
+        local score = self._fixed_score
+        if score then
+            local excess = y + height + dy - score.top
+            if excess > 0 and excess < 1e-8 then
+                dy = dy - 1e-7
+                lane_top = y + dy
+            end
+        end
+        -- Only the default owned lane may extend over the row. The native
+        -- presenter and explicit offsets remain ordinary obstacles.
+        local anchored = self._subtitle_lane and self._subtitle_lane.parent == p.parent
+            and (self.settings.subtitle_offset or 0) == 0
+            and (not self._subtitle_bounds or self.hud.subtitles.active)
+        if free(p, x, x + width, y, y + height, dy, nil, true, anchored) then
             -- Keep cards and notices out of the idle interaction slot too.
             if not p.hold then
                 reserve(p, 0, h*.5 + 80, w, self.hud.interaction:lane_bottom(h) + 4, "action_lane")

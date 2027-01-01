@@ -120,38 +120,47 @@ def dialogue_scene(size, scale, client):
 
 
 FOOTER_CHECK = """
-    function c.check_footer()
+    function c.check_footer(measure)
+        -- Only these predicates describe an observed loss. Let reader errors escape.
+        local valid=true
+        local function check(ok,reason)
+            if not ok then
+                assert(measure==true,reason)
+                valid=false
+            end
+        end
         local kh,g=kyohud,notice_gui
         local crew,player=kh.hud.crew,kh.hud.player
         -- Individual card roots still return visible() when the group yields.
-        assert(g.visible(crew._root) and crew._render_verified and not crew._conflict,'crew lost')
+        check(g.visible(crew._root) and crew._render_verified and not crew._conflict,'crew lost')
         for i=1,3 do
             local card=crew._cards[i]
-            assert(g.visible(card.root) and c.ink(card._name_text) and c.ink(card._hp_bg),'hidden teammate '..i)
+            check(g.visible(card.root) and c.ink(card._name_text) and c.ink(card._hp_bg),'hidden teammate '..i)
         end
-        assert(g.visible(player._root) and player._render_verified,'player lost')
+        check(g.visible(player._root) and player._render_verified,'player lost')
         local score,p=kh._heist_score_view,kh._fixed_score
         local root=kh._combat_root
         local left=crew._root:world_x()+crew._root:w()
         local layout=kh.hud.layout.local_player(root:w(),root:h(),kh.settings.hud_scale)
         local right=math.min(player._root:world_x(),root:world_x()+layout.x-layout.downs_column)
-        assert(g.visible(score.panel) and score.top+score.height==root:h()-6)
-        assert(math.abs(score.left+score.width/2-root:w()*.65)<.001,'horizontal anchor moved')
+        check(g.visible(score.panel) and score.top+score.height==root:h()-6,'score lost or displaced')
+        check(math.abs(score.left+score.width/2-root:w()*.65)<.001,'horizontal anchor moved')
         local texts={}
         c.walk(score.panel,function(leaf)
             local b=c.ink(leaf); if not b then return end
-            assert(b[1]>left and b[3]<right,'score crosses an occupied footer')
-            assert(b[1]>=root:world_x()+p.left-.001 and b[3]<=root:world_x()+p.right+.001
+            check(b[1]>left and b[3]<right,'score crosses an occupied footer')
+            check(b[1]>=root:world_x()+p.left-.001 and b[3]<=root:world_x()+p.right+.001
                 and b[2]>=root:world_y()+p.top-.001 and b[4]<=root:world_y()+p.bottom+.001,'unreserved score')
             if leaf._kind=='text' then
                 local _,_,w,h=leaf:text_rect()
-                assert(w<=leaf:w()+.001 and h<=leaf:h()+.001,'clipped '..leaf:text())
-                for _,prev in ipairs(texts) do assert(not c.intersects(b,prev),'overlapping score text') end
+                check(w<=leaf:w()+.001 and h<=leaf:h()+.001,'clipped '..leaf:text())
+                for _,prev in ipairs(texts) do check(not c.intersects(b,prev),'overlapping score text') end
                 texts[#texts+1]=b
             end
         end)
-        assert(#texts==(kh.settings.show_best_streak==false and 2 or 4),'score text missing')
-        assert(not crew:_combat_conflict(),'pending crew fallback')
+        check(#texts==(kh.settings.show_best_streak==false and 2 or 4),'score text missing')
+        check(not crew:_combat_conflict(),'pending crew fallback')
+        return valid
     end
 """
 
@@ -371,7 +380,7 @@ class WideChat(unittest.TestCase):
                     assert(managers.menu:toggle_chatinput()); c.step(.001); assert(view().output_alpha>0)
                 """)
 
-    def test_chat_fade_restores_dialogue_above_fixed_buffs(self):
+    def test_chat_does_not_move_dialogue_or_fixed_buffs(self):
         vm=dialogue_scene((1920,1080),1,True)
         crowded_combat(vm,1,32,6,objectives=True)
         vm.execute("""
@@ -385,16 +394,15 @@ class WideChat(unittest.TestCase):
                 assert(a.t>bar():bottom() and a.b<y and timer:world_y()==y)
                 assert(check(page:string())==box)
             end
-            normal();c.receive(long);c.step(.001)
-            assert(k._subtitle_bounds.t>c.output():world_y()+c.output():h(),'chat over dialogue')
-            assert(managers.menu:toggle_chatinput());c.step(.001)
-            local input=c.chat._input_panel
-            assert(k._subtitle_bounds.t>=input:world_y()+input:h() and check(page:string())==box)
+            local top=box:world_y()
+            normal();c.receive(long);c.step(.001);normal()
+            assert(box:world_y()==top)
+            assert(managers.menu:toggle_chatinput());c.step(.001);normal()
+            assert(box:world_y()==top)
             c.key('esc');c.step(.25);c.step(9.75);c.step(1);normal()
             settings.enable_wide_chat=false;r:refresh_settings(hud);c.step(.06)
             assert(not k.hud.chat.owner);normal()
-            c.receive(long);c.step(.001)
-            assert(k._subtitle_bounds.t>c.output():world_y()+c.output():h(),'stock chat over dialogue')
+            c.receive(long);c.step(.001);normal();assert(box:world_y()==top)
             c.step(10);c.step(1);normal()
         """)
 
@@ -703,7 +711,11 @@ class WideChat(unittest.TestCase):
                             for i=1,3 do assert(not c.intersects(sub,c.ink(o._slot_prims[i].bg)),'page over objective') end
                             for i=1,p.count do
                                 local q=p[i]; local b={q.left,q.top,q.right,q.bottom}
-                                if q.kind~='caption' then assert(not c.intersects(sub,b),'page over '..q.kind) end
+                                if q.kind=='buffs' then
+                                    assert(q.top>a.t+28*(kh._subtitle_lane.b-kh._subtitle_lane.t)/52)
+                                elseif q.kind~='caption' and q.kind~='chat' then
+                                    assert(not c.intersects(sub,b),'page over '..q.kind)
+                                end
                                 assert(not c.intersects(m,b),'meter over '..q.kind)
                             end
                         end
@@ -712,7 +724,9 @@ class WideChat(unittest.TestCase):
                             if b.kind=='buffs' or b.kind=='cards' or b.kind=='banner' or b.kind=='medal' or b.kind=='impact' then
                                 for j=1,p.count do
                                     local other=p[j]
-                                    assert(i==j or not c.intersects({b.left,b.top,b.right,b.bottom},
+                                    local allowed=b.kind=='buffs' and p.fixed_buffs
+                                        and (other.kind=='chat' or other.kind=='caption')
+                                    assert(i==j or allowed or not c.intersects({b.left,b.top,b.right,b.bottom},
                                         {other.left,other.top,other.right,other.bottom}),b.kind..' over '..other.kind)
                                 end
                             end
@@ -944,7 +958,7 @@ class WideChat(unittest.TestCase):
         self.assertEqual(report.count('PERF SUMMARY'), 1)
         self.assertIn('triggers=chat stop=elapsed', report)
         phases = {name: int(n) for name, n in re.findall(r'phase=(\w+) n=(\d+)', report)}
-        for name in ('chat_dialogue', 'subtitle_page', 'subtitle_lane', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
+        for name in ('chat_dialogue', 'subtitle_page', 'subtitle_layout', 'subtitle_lane', 'chat_caption', 'subtitle_step', 'suspicion_paint', 'suspicion_place',
                      'chat_reserve', 'combat_offset', 'killfeed', 'score_draw', 'score_ink', 'crew_bounds', 'crew_conflict', 'buff_clearance'):
             self.assertGreater(phases.get(name, 0), 0, name)
         self.assertIn('crew_settle', phases)

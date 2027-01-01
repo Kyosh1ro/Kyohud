@@ -3283,8 +3283,10 @@ local function update_hud(self, t, dt)
     end
 
     local chat = KH.hud and KH.hud.chat
-    if chat and chat.sync_dialogue and KH.settings.enable_subtitles and KH.settings.enable_hud_foundation
-            and KH.settings.enable_buffs and KH.settings.enable_interaction_bar then chat:sync_dialogue() end
+    -- Check a displaced layout even with both combat widgets off. Stock
+    -- chat can cover combat even without subtitles or hold bars.
+    if chat and chat.sync_dialogue and KH.settings.enable_hud_foundation
+            and (chat.owner or KH.settings.enable_buffs or KH.settings.enable_killfeed) then chat:sync_dialogue() end
     local captions = KH.hud and KH.hud.subtitles
     if captions and captions.active then captions:step() end
     if KH._pending_subtitle_layout then KH._pending_subtitle_layout(self) end

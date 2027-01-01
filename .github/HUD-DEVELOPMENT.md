@@ -2,9 +2,9 @@
 
 ## Reprendre le travail
 
-Depuis la racine du dépôt, lancer `uv run --with lupa python -B -m unittest discover -s .github -p 'test_*.py'`. `lupa.luajit21` fournit le VM ; PAYDAY 2 et SuperBLT sont nécessaires pour les essais moteur, pas pour cette suite. Dans Claude Code, lire cette note avant d’ouvrir le premier chantier.
+Depuis la racine du dépôt, lancer `uv run --with lupa python -B -m unittest discover -s .github -p 'test_*.py' -v`. La suite utilise `lupa.luajit21`, pas le processus du jeu. Les tests sur sources réelles exigent le clone Lua local et `Hooks.lua` ; sans `KYOHUD_PD2_LUA` et `BLT28`, des cas sont ignorés. Pour la suite complète, indiquer aussi la racine de `mods/base` dans `KYOHUD_SUPERBLT` si elle diffère du chemin local par défaut. Vérifier qu’aucun test n’a été ignoré.
 
-Pour les interactions locales, voir [l’audit de parité vanilla / KyoHUD](hud_parity/README.md). Ce rejeu hors moteur nécessite le clone Lua de référence et `Hooks.lua` ; sans `KYOHUD_PD2_LUA` et `BLT28`, les tests associés sont ignorés.
+Voir [l’audit de parité vanilla / KyoHUD](hud_parity/README.md) : sans option, interactions locales comparables à R12 ; `--campaign` ajoute les contrôles R13.2 à R13.9, jusqu’aux changements de session et au partage du chat. Conserver les rapports de chaque passe dans des répertoires distincts. Un rapport sans perte mesurée ne certifie ni les scénarios absents ni le rendu dans Diesel.
 
 ## 1. Stabiliser le remplacement en multijoueur
 
@@ -39,7 +39,7 @@ Mesures simulées à 60 fps avant correctif, carte alliée masquée en fin de fr
 Reste à faire pour ce chantier :
 
 - Validation moteur en hôte et en client avec un allié humain : Maniac local avec stacks, allié touché, allié Maniac, chute et réanimation.
-- À reprendre au chantier 2 : `data.delayed` lit l’alpha natif comme ratio, alors que le natif écrit toujours alpha 1 et place le ratio dans le rouge de la couleur.
+- Dette distante : `HUDTeammate:update_delayed_damage` écrit les fractions armure et santé dans le rouge, pas dans l’alpha. `crew_progress` lit chaque canal via `crew_deck_leaf_read` ; l’alpha sert à la visibilité et à la restitution. Vérification avec les méthodes du jeu : `test_hud_parity_surfaces.CrewSurface`. Reste à confirmer le contraste en jeu.
 
 ## 2. Vérifier la reconnaissance des perk decks
 

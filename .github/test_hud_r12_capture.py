@@ -221,7 +221,7 @@ SCENES = {
         pulse(1.28,.06);local b=read('00:09','ESCAPE NOW!')
         H:hide_point_of_no_return_timer();stock();pulse(1.29);stock();return a,b,held()
     '''),
-    'reminder': (lambda: _lua_native_ready_animation()[0], 'reminder_motion objective_check objective_present', '''
+    'reminder': (lambda: _lua_native_ready_animation()[0], 'reminder_motion objective_check objective_present objective_snapshot', '''
         notices=0
         function HUDManager:present_mid_text(d)
             assert(d.text=='Collect bags' and saved_update==debug_rt.update);notices=notices+1
@@ -391,6 +391,33 @@ class RealWindow(unittest.TestCase):
             pulse(604,.1);pulse(605,.1)
             assert(not w:visible() and saved_update==debug_rt.update and #lines==0)
         """)
+
+    def test_vitals_records_local_status_handoffs_without_waiting_for_a_full_draw(self):
+        samples = []
+        for active in (False, True):
+            vm = mounted('vitals', active)
+            vm.execute(SCENES['vitals'][2])
+            samples.append(vm.execute('''
+                pulse(1.21,.01);pulse(1.28,.07)
+                p.state='bleed_out';damage._downed_timer=4;publish('downed','Down')
+                tile('downed','4s');local before=P._downs_text:text()
+                p.state='fatal';damage._downed_timer=3;publish('downed','Down')
+                local entry=P._downs_text:text();pulse(1.29,.01)
+                local short=P._downs_text:text()
+                p.state='standard';publish('normal','');pulse(1.36,.07);tile('normal','3')
+                pulse(22,.01);local n=#lines;publish('normal','');pulse(23,.01)
+                assert(saved_update==debug_rt.update and n==#lines)
+                return before,entry,short,P._downs_text:text()
+            '''))
+            output = perf(vm)
+            if active:
+                self.assertRegex(output, r'phase_event_n=[1-9]\d* phase_event_valid=[1-9]\d* ')
+                self.assertIn('phase=player_short n=', output)
+                self.assertLessEqual(len(output.splitlines()), 50)
+            else:
+                self.assertFalse(output)
+        self.assertEqual(samples[0], samples[1])
+        self.assertEqual(samples[1], ('4s', '3s', '3s', '3'))
 
     def test_vitals_times_debt_and_gauge_without_changing_the_lease_or_phase_limit(self):
         from test_hud_local_stoic import combat

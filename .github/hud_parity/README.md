@@ -1,8 +1,11 @@
-# Audit de parité du HUD — interactions locales
+# Audit de parité du HUD — campagne R13
 
-Cet outil compare ce que le joueur peut lire **après le dernier appel du jeu**, avec puis sans remplacement du cercle. Il ne modifie ni KyoHUD, ni l’installation, ni les sources de référence. Rien sous `.github/` ne fait partie du mod distribué.
+Cet outil compare, dans des états LuaJIT séparés, les informations produites par le jeu et ce qui reste lisible **après le dernier appel** avec KyoHUD. Il ne modifie ni l’installation ni les sources de référence. Rien sous `.github/` ne fait partie du mod distribué.
 
-## Rejouer la référence R12
+- Sans option : interactions locales R13.1, indépendantes des autres domaines et comparables à [R12](r12.json).
+- Avec `--campaign` : mêmes interactions, puis les autres domaines jusqu’au cycle de vie et au chat de R13.9. Les observations réelles du jeu sont distinguées des ajouts propres au mod, par exemple le score.
+
+## Prérequis et comparaison des interactions à R12
 
 Depuis la racine du dépôt KyoHUD, dans Git Bash, avec Git, Python 3.10 ou plus récent et `lupa.luajit21`. Les exemples utilisent `uv` et Lupa 2.9 déjà en cache. Avec un environnement Python équipé, on peut appeler directement `python -B -X utf8`.
 
@@ -53,7 +56,47 @@ uv --offline run --with lupa==2.9 python -B -X utf8 .github/audit_hud_parity.py 
 
 `--snapshot` crée un **nouveau fichier uniquement**. Ne pas remplacer `r12.json` pour faire disparaître un écart. `--compare` accepte aussi le `report.json` d’une autre passe. La révision vanilla et l’empreinte de `Hooks.lua` doivent correspondre. `comparison.changes` distingue ajouts, suppressions, statuts, impacts et changements de contrat ou de mesures à statut identique. Un signal retiré ou une mesure automatisée redevenue manuelle rend la comparaison incomplète. Les empreintes compactes portent sur les preuves par signal, pas sur tous les pixels ni toutes les données brutes ; conserver le rapport complet pour examiner les valeurs d’origine.
 
-## Étendre et tester
+## Campagne R13.1 à R13.9
+
+Avec les deux variables ci-dessus, utiliser un répertoire neuf pour chaque comparaison. Ne pas prendre la référence des seules interactions pour une référence de campagne. Pour éviter la lecture d’un ancien `.pyc`, pointer `PYTHONPYCACHEPREFIX` vers un chemin de cache neuf avant chaque commande (`-B` empêche seulement l’écriture).
+
+```bash
+base=.hermes/reports/hud-parity/r13
+uv --offline run --no-project --with lupa==2.9 python -B -X utf8 .github/audit_hud_parity.py --campaign --output "$base/avant" --snapshot "$base/avant/reference.json"
+uv --offline run --no-project --with lupa==2.9 python -B -X utf8 .github/audit_hud_parity.py --campaign --output "$base/apres" --compare "$base/avant/reference.json"
+uv --offline run --no-project --with lupa==2.9 python -B -X utf8 -m unittest discover -s .github -p 'test_hud_parity*.py' -v
+```
+
+[La campagne](campaign.py) exige un clone de référence propre sous `lib/` et `core/`. Elle contrôle les références et l’empreinte des entrées KyoHUD (`mod.txt`, Lua, menus, localisations). `context.modules` et `context.relays` décrivent le sous-ensemble des interactions, pas une exécution intégrale du manifeste. L’empreinte du mode sans option se limite à ses propres entrées.
+
+| Lot | Contrats rejoués | Signaux | Points par configuration |
+|---|---|---:|---:|
+| R13.1 | Perceuse, pose, validité au seuil, annulation et fin | 23 | 56 |
+| R13.2 | Chute, état fatal, aide, garde à vue et échange | 6 | 48 |
+| R13.3 | Équipiers : ordre de réception, zéro, identité et réattribution | 2 | 20 |
+| R13.4 | Horloge, file centrale et sens du compteur d’objectif | 3 | 34 |
+| R13.5 | Vagues, otages, Winters et point de non-retour | 3 | 30 |
+| R13.6 | Détection, retour furtif, confirmation, sons demandés et pager | 5 | 43 |
+| R13.7 | Dialogue, maintien, chat, buffs, pied des cartes et score | 3 | 39 |
+| R13.8 | Tirs hôte/client, tourelle, civil, cumul et médailles | 4 | 48 |
+| R13.9 | [Cycle de vie](lifecycle.py) et [relais du chat](handoff.py) | 4 | 70 |
+| **Total** | **20 méthodes témoins distinctes** | **53** | **388** |
+
+Un point peut alimenter plusieurs signaux. `context.scenes` compte les 11 séquences d’interaction puis les 27 scénarios distincts au sein des domaines supplémentaires, pas les textes `S…` du Markdown, les variantes internes ou les machines Lua. Par exemple, les deux formats ultralarges partagent un scénario, mais ont des points et verdicts séparés. Les deux lignes manuelles `interaction.diesel` et `interaction.vr` n’ont pas de points.
+
+Le témoin doit être une méthode de test découverte et réussie, pas un nom de classe, une préparation, un test ignoré ou une suite vide. Un échec de fin de classe invalide ses témoins. Sans référence valide ou mesure requise, la ligne ne prouve aucune perte et l’audit renvoie `2`. Un chrono mesuré hors cadre, lui, reste une perte si le témoin est valide. Une mesure non sérialisable est rejetée avant son insertion dans le rapport. Les [contre-épreuves](../test_hud_parity_integrity.py) interdisent de constituer une référence à partir d’une passe incomplète.
+
+Pour le chat, le pied du HUD et la récompense du pager, le banc exige un résultat booléen explicite des lecteurs de visibilité et de recouvrement. Une collision mesurée, une équipe cachée ou une carte transparente restent détectables. Une exception du lecteur ou l’absence de ce résultat interrompt le rejeu (`2`, sans référence), même si le message d’erreur ressemble à celui d’une collision. Les appels directs des tests R12 gardent leurs assertions.
+
+### R13.9 : ce que le banc distingue
+
+- `life.host` et `life.client` : callbacks du menu, relecture des booléens désactivés dans une sauvegarde en mémoire, styles et modes, chute, résolution aller-retour, rechargement de `core.lua`, redémarrage, lobby et nouveau gestionnaire. Vérifier la série séparément du score, du record et du premier kill. Ni changement de langue à chaud ni redémarrage du processus Diesel.
+- `chat.relay` et `chat.stock` : un tiers reprend la méthode de mise en page de l’instance pendant la saisie. Observer la zone encore qualifiée sans reprendre la méthode, conserver le brouillon, les historiques et un seul envoi, puis vérifier restitution, reconstruction et fondu. Le tiers simulé appelle le calcul du jeu ; ce n’est pas une garantie pour une classe ou des panneaux remplacés.
+- [Contrôles supplémentaires](../test_hud_parity_lifecycle.py) : croiser rôle, français/anglais et mode ; faire varier séparément les formats 16:9, 16:10, 21:9 et 32:9, l’échelle 0,95/1,05, le style et le chat. Ces vérifications n’ajoutent pas de points au tableau. La rangée basse et la première ligne restent fixes pendant le maintien, les messages, la saisie et le fondu. La deuxième ligne peut recouvrir les buffs. Le chat peut croiser les deux : `clear` contrôle les autres surfaces, `buff_overlap` relève séparément les intersections avec les cellules fixes. La lisibilité de la superposition et le contraste restent à vérifier dans Diesel.
+
+Les limites propres à chaque domaine figurent dans `report.md`. Les polices, les animations, le son entendu, le transport réseau réel, les autres HUD et les performances exigent une vérification dans PAYDAY 2 avec SuperBLT. Voir aussi les [captures facultatives de KyoDebug](../kyodebug/README.md).
+
+## Étendre et tester les interactions locales
 
 1. Dans [replay.py](replay.py), retrouver les vrais producteurs, données et méthodes. Vérifier leurs signatures et le sous-ensemble des scripts dans `mod.txt`. Ajouter une séquence à `SCENES` ou compléter une scène ; chaque `scène.étape` doit être unique et référencée. Les deux configurations utilisent des états LuaJIT distincts. Garder les transitions d’un même geste sur le même HUD.
 2. Dans [interaction.lua](interaction.lua), observer les primitives et leurs parents après les appels, sans utiliser le verdict interne du rendu. Distinguer une valeur nulle, `false`, une absence et un retrait. Ne pas importer de code ou d’assets du jeu dans le dépôt.

@@ -56,12 +56,27 @@ local function copy_sub_objectives(src)
     return out
 end
 
-local function copy_objective_scalar(objective)
+-- The game reuses objective records. Ordinary activation/update does not
+-- clear countdown, yet the HUD receives the raw (ascending) quantity.
+-- Remember the writer only for the same live record and occurrence; keep
+-- the presentation scalars detached from the manager and its registry.
+O._amount_sources = O._amount_sources or setmetatable({}, {__mode = "v"})
+
+local function copy_objective_scalar(objective, previous, countdown)
     if type(objective) ~= "table" or not objective.id then
         return nil
     end
+    local id = objective.id
+    if countdown ~= nil then
+        O._amount_sources[id] = objective
+    elseif previous and O._amount_sources[id] == objective then
+        countdown = previous.countdown
+    else
+        O._amount_sources[id] = nil
+        countdown = objective.countdown == true
+    end
     local current_amount = objective.current_amount
-    if objective.countdown == true and type(objective.amount) == "number"
+    if countdown and type(objective.amount) == "number"
         and type(objective.current_amount) == "number" then
         current_amount = objective.amount - objective.current_amount
     end
@@ -70,7 +85,7 @@ local function copy_objective_scalar(objective)
         text = objective.text,
         amount = objective.amount,
         current_amount = current_amount,
-        countdown = objective.countdown == true,
+        countdown = countdown,
         sub_objectives = copy_sub_objectives(objective.sub_objectives),
     }
 end
@@ -79,9 +94,10 @@ local function objective_manager() return managers.objectives end
 local function active_registry(manager) return manager:get_active_objectives() end
 local function current_id() return managers.hud._hud_objectives._active_objective_id end
 
-local function append_objective(manager, registry, id, pending)
-    local scalar = copy_objective_scalar(registry[id])
+local function append_objective(manager, registry, id, previous)
+    local scalar = copy_objective_scalar(registry[id], previous)
     if not scalar then return end
+    local pending = previous and previous.pending
     if pending == nil then
         local delayed = manager._delayed_presentation
         local params = delayed and delayed.activate_params
@@ -111,7 +127,7 @@ function O:snapshot(manager)
         -- Rebuild scalars in presentation order. The fresh index also tells
         -- us which entries survived; no separate retained/pending maps.
         for _, entry in ipairs(previous) do
-            if registry[entry.id] then append_objective(manager, registry, entry.id, entry.pending) end
+            if registry[entry.id] then append_objective(manager, registry, entry.id, entry) end
         end
     end
 
@@ -3443,7 +3459,7 @@ local function sync_if_mounted()
 end
 
 if RequiredScript == OM_CONTEXT then
-    local function on_om_activate(self, id, load_data, data)
+    local function on_om_activate(self, id, countdown)
         if not id then return end
         if managers and managers.objectives and self ~= managers.objectives then return end
         if O._snapshot_manager ~= self then
@@ -3467,7 +3483,7 @@ if RequiredScript == OM_CONTEXT then
                 O._by_id[O._active[i].id] = i
             end
         end
-        local snapshot = copy_objective_scalar(objective)
+        local snapshot = copy_objective_scalar(objective, nil, countdown)
         if not snapshot then return end
         local pending = false
         if self._delayed_presentation and self._delayed_presentation.activate_params
@@ -3486,6 +3502,7 @@ if RequiredScript == OM_CONTEXT then
         if auth and self ~= auth then return end
         local idx = O._by_id[id]
         if not idx then return end
+        O._amount_sources[id] = nil
         table.remove(O._active, idx)
         O._by_id[id] = nil
         for i = idx, #O._active do
@@ -3500,26 +3517,25 @@ if RequiredScript == OM_CONTEXT then
         sync_if_mounted()
     end
 
-    local function on_om_complete(self, id, load_data)
+    local function on_om_complete(self, id, countdown)
         if not id then return end
         local auth = (managers and managers.objectives) or O._snapshot_manager
         if auth and self ~= auth then return end
         local ok, registry = pcall(function() return self:get_active_objectives() end)
         if not ok or type(registry) ~= "table" then return end
         local objective = registry[id]
+        local idx = O._by_id[id]
+        local entry = idx and O._active[idx]
+        if not entry then return end
         if not objective then
+            -- The final increment resets current_amount before this hook.
+            if countdown ~= nil then entry.countdown = countdown end
             O:_capture_completion(id)
-            local idx = O._by_id[id]
-            if idx and O._active[idx] then
-                O:_add_to_completion_history(O._active[idx])
-            end
-            on_om_remove(self, id, load_data)
+            O:_add_to_completion_history(entry)
+            on_om_remove(self, id)
             return
         end
-        local idx = O._by_id[id]
-        if not idx or not O._active[idx] then return end
-        local entry = O._active[idx]
-        local updated = copy_objective_scalar(objective)
+        local updated = copy_objective_scalar(objective, entry, countdown)
         if not updated then return end
         local was_pending = entry.pending
         entry.text = updated.text
@@ -3543,12 +3559,17 @@ if RequiredScript == OM_CONTEXT then
         sync_if_mounted()
     end
 
-    safe_hook(ObjectivesManager, "activate_objective", "KyohUD_OM_ActivateObjective", on_om_activate)
-    safe_hook(ObjectivesManager, "activate_objective_countdown", "KyohUD_OM_ActivateObjectiveCountdown", on_om_activate)
+    safe_hook(ObjectivesManager, "activate_objective", "KyohUD_OM_ActivateObjective",
+        function(self, id) on_om_activate(self, id, false) end)
+    safe_hook(ObjectivesManager, "activate_objective_countdown", "KyohUD_OM_ActivateObjectiveCountdown",
+        function(self, id) on_om_activate(self, id, true) end)
     safe_hook(ObjectivesManager, "remove_objective", "KyohUD_OM_RemoveObjective", on_om_remove)
-    safe_hook(ObjectivesManager, "complete_objective", "KyohUD_OM_CompleteObjective", on_om_complete)
-    safe_hook(ObjectivesManager, "complete_objective_countdown", "KyohUD_OM_CompleteObjectiveCountdown", on_om_complete)
-    safe_hook(ObjectivesManager, "complete_sub_objective", "KyohUD_OM_CompleteSubObjective", on_om_complete)
+    safe_hook(ObjectivesManager, "complete_objective", "KyohUD_OM_CompleteObjective",
+        function(self, id) on_om_complete(self, id, false) end)
+    safe_hook(ObjectivesManager, "complete_objective_countdown", "KyohUD_OM_CompleteObjectiveCountdown",
+        function(self, id) on_om_complete(self, id, true) end)
+    safe_hook(ObjectivesManager, "complete_sub_objective", "KyohUD_OM_CompleteSubObjective",
+        function(self, id) on_om_complete(self, id) end)
     safe_hook(ObjectivesManager, "reset", "KyohUD_OM_Reset", on_om_reset)
 end
 

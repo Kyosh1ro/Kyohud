@@ -9,7 +9,8 @@ import unittest
 
 from hud_parity.interaction import SIGNALS, validate_frame
 from hud_parity.model import LABELS, evaluate, validate
-from hud_parity.report import SCHEMA, compare, markdown, snapshot
+from hud_parity.report import SCHEMA, compare, markdown, snapshot, validate_sample
+from hud_parity.witnesses import qualify, run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,26 +29,7 @@ LIMITS = [
 
 
 def witnesses(names):
-    """Only a real unittest success counts. Skip, setup failure and subtest failure do not."""
-    from test_hud_parity import InteractionReplay
-
-    results = {WITNESS + name: 'non exécuté' for name in names}
-
-    class Recorder(unittest.TestResult):
-        def addSuccess(self, test):
-            super().addSuccess(test)
-            results[test.id()] = 'ok'
-
-    suite = unittest.TestSuite(InteractionReplay(name) for name in sorted(names))
-    result = Recorder()
-    suite.run(result)
-    for test, _ in result.skipped:
-        results[test.id()] = 'ignoré'
-    for test, _ in result.failures + result.errors:
-        name = test.id()
-        if name in results:
-            results[name] = 'échec'
-    return results
+    return run(WITNESS + name for name in names)
 
 
 def collect(report):
@@ -67,34 +49,34 @@ def collect(report):
                    modified=git(ROOT, 'status', '--porcelain', '--', *RUNTIME_FILES).splitlines())
     for signal, row in zip(SIGNALS, report['signals']):
         row['sources'] = [dict(ref.location(key), revision=ref.revision) for key in signal.sources]
-    try:
-        stock, mod = replay(ref, False), replay(ref, True)
-    except LuaError as error:
-        raise ValueError('Échec du rejeu LuaJIT : ' + str(error).splitlines()[0]) from error
-    context['relays'] = ref.owners[True]
-    report['samples'] = {'vanilla': stock, 'kyohud': mod}
-    context['points'] = len(stock)
     expected = {point for signal in SIGNALS for point in signal.points}
-    for arm, trace in report['samples'].items():
+    for arm in ('vanilla', 'kyohud'):
+        try:
+            trace = replay(ref, arm == 'kyohud')
+        except LuaError as error:
+            raise ValueError(f'{arm} : Échec du rejeu LuaJIT : {error}') from error
+        if not isinstance(trace, dict) or not all(isinstance(point, str) for point in trace):
+            raise ValueError(f'{arm} : trace absente ou invalide')
         mismatch = expected.symmetric_difference(trace)
         if mismatch:
             raise ValueError(f"{arm} : points absents du rejeu ou du catalogue : {', '.join(sorted(mismatch))}")
         for point, frame in trace.items():
+            validate_sample(arm, point, frame)
             validate_frame(arm, point, frame)
-    report['tests'] = witnesses({s.witness for s in SIGNALS if s.witness})
+        report['samples'][arm] = trace
+    stock, mod = report['samples']['vanilla'], report['samples']['kyohud']
+    context['relays'] = ref.owners[True]
+    context['points'] = len(stock)
+    results = witnesses({s.witness for s in SIGNALS if s.witness})
     if runtime_digest() != context['runtime_sha256']:
         raise ValueError('Sources KyoHUD modifiées pendant les mesures')
     for signal, row in zip(SIGNALS, report['signals']):
         row.update(evaluate(signal, stock, mod))
-        proven = report['tests'].get(row['witness']) == 'ok'
-        if signal.witness and not proven:
-            row['issues'].append('Témoin non validé : ' + signal.witness)
-            row['status'] = 'uncovered'
-        if signal.probe and (row['status'] == 'uncovered' or not proven):
-            report['errors'].append(signal.id + ' : ' + '; '.join(row['issues']))
+    qualify(report, report['signals'], results)
+    return ref
 
 
-def audit():
+def audit(*, campaign=False):
     rows = [dict(id=s.id, title=s.title, impact=s.impact, scenario=asdict(s.scenario),
                  sources=[{'symbol': name} for name in s.sources], route=s.route, primitive=s.primitive,
                  expected=s.expected, points=list(s.points), witness=WITNESS + s.witness if s.witness else '',
@@ -103,8 +85,11 @@ def audit():
     report = dict(schema=SCHEMA, context={}, signals=rows, errors=[], tests={}, limits=LIMITS, samples={})
     try:
         validate(SIGNALS)
-        collect(report)
-    except (ImportError, OSError, ValueError, RuntimeError, AssertionError, KeyError) as error:
+        ref = collect(report)
+        if campaign and not report['errors']:
+            from hud_parity.campaign import extend
+            extend(report, ref)
+    except (ImportError, OSError, ValueError, RuntimeError, AssertionError, KeyError, unittest.SkipTest) as error:
         report['errors'].append(f'{type(error).__name__} : {error}')
     report['counts'] = {key: sum(r['status'] == key for r in rows) for key in LABELS}
     return report
@@ -119,6 +104,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT, help='Répertoire des rapports locaux')
     parser.add_argument('--compare', type=Path, help='Rapport JSON ou référence compacte à comparer')
     parser.add_argument('--snapshot', type=Path, help='Créer une référence compacte (nouveau fichier uniquement)')
+    parser.add_argument('--campaign', action='store_true', help='Étendre les interactions à la campagne R13')
     args = parser.parse_args(argv)
     try:
         outputs = [args.output / name for name in ('report.json', 'report.md')]
@@ -131,7 +117,7 @@ def main(argv=None):
     except (OSError, RuntimeError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
-    report = audit()
+    report = audit(campaign=True) if args.campaign else audit()
     if args.compare and not report['errors']:
         try:
             report['comparison'] = compare(report, json.loads(args.compare.read_text('utf-8-sig')))

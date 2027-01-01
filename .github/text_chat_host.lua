@@ -109,7 +109,7 @@ local function same_color(a,b) return a and b and a.r==b.r and a.g==b.g and a.b=
 local function history(chat)
     local texts={}; for i,row in ipairs(chat._lines) do texts[i]=row[1]:text() end; return table.concat(texts,'\n')
 end
-function c.snapshot()
+function c.snapshot(measure_overlap)
     local chat=c.chat; local panel,input,out=chat._panel,chat._input_panel,c.output()
     local scroll,edit=out:child('scroll_panel'),input:child('input_text')
     assert(chat==hud._hud_chat and chat==hud._hud_chat_ingame and chat._ws==hud._saferect)
@@ -162,9 +162,25 @@ function c.snapshot()
         assert(ws.x+r[1]*ws.scale>=0 and ws.y+r[2]*ws.scale>=0 and ws.x+r[3]*ws.scale<=c.width
             and ws.y+r[4]*ws.scale<=c.height,'chat ink outside screen')
     end
+    if measure_overlap then t.clear,t.buff_overlap=true,false end
     local function clear(p)
         local ink=c.ink(p); for _,r in ipairs(targets) do
-            assert(not c.intersects(ink,r),p:name()..' overlaps chat')
+            if c.intersects(ink,r) then
+                -- A fixed buff may cross chat by design. Match only leaves
+                -- belonging to the actual retained cell or its timed frame.
+                local v=kyohud._buff_views
+                if v and kyohud._placement and kyohud._placement.fixed_buffs then
+                    for i=1,v.count do
+                        local frame=v.timed[i]
+                        if p:parent()==v[i].panel or frame and p:parent()==frame.panel then
+                            t.buff_overlap=true
+                            return
+                        end
+                    end
+                end
+                assert(measure_overlap==true,p:name()..' overlaps chat')
+                t.clear=false
+            end
         end
     end
     if kyohud.hud.runtime then c.walk(kyohud.hud.runtime._root_panel,clear); c.walk(notice_gui.combat(),clear) end

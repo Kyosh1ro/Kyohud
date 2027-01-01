@@ -1807,7 +1807,8 @@ local function local_status(entry, cd)
     local remaining
     if type(cd) == "table" then
         if phase == "arrested" then remaining = cd._arrested_timer
-        elseif phase == "bleed_out" or phase == "incapacitated" then remaining = cd._downed_timer end
+        -- IngameFatalState keeps running the same clock until revival or custody.
+        elseif entry.local_phase == "mugshot_downed" then remaining = cd._downed_timer end
     end
     entry.local_seconds = finite(remaining) and remaining >= 0 and math.ceil(remaining) or nil
 end

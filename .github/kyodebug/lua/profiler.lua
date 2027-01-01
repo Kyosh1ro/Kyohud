@@ -17,7 +17,7 @@ local blocked, next_check
 local options = { arrival="enable_crew", vitals="enable_player", ability="enable_equipment",
     bag=true, vip="enable_assault", pnr="enable_alerts", reminder="enable_objectives",
     announcement="enable_hud_foundation", peer="enable_crew", interaction="enable_interaction_bar",
-    flicker="enable_hud_foundation", chat="enable_wide_chat", impact="enable_killfeed" }
+    flicker="enable_hud_foundation", chat="enable_wide_chat", zones="enable_buffs", impact="enable_killfeed" }
 local function selection()
     if type(ModPath) ~= "string" or not io or type(io.open) ~= "function" then return end
     local f = io.open(ModPath .. "r12_capture.txt", "rb")
@@ -396,13 +396,14 @@ local function watch_focus(c, hud)
         phase("suspicion", "paint", "suspicion_paint")
         phase("interaction", "_paint", "hold_paint")
     end
-    if focus == "chat" then
+    if focus == "chat" or focus == "zones" then
         -- Observe only KyoHUD methods. Never wrap HUDChat itself, its
         -- receiver slot, the input callbacks or the message dispatcher.
         phase("chat", "layout", "chat_layout")
         phase("chat", "reserve", "chat_reserve")
         phase("chat", "refresh", "chat_refresh")
         phase("chat", "release", "chat_release")
+        phase("chat", "_yield_layout", "chat_yield")
         -- The score and buffs share one footer sample. Count recovery redraws
         -- separately; a stable footer should not need one.
         phase("crew", "get_buff_exclusions", "crew_bounds")
@@ -411,12 +412,14 @@ local function watch_focus(c, hud)
         phase("crew", "_settle_combat_layout", "crew_settle")
         watch(c, c.kh, "DrawHeistScoreWidget", "ky_heist_score", "score_draw")
         watch(c, c.kh, "MeasureCombatInk", "core", "score_ink")
-        -- Both overlays follow the chat even between full combat draws.
+        -- Include page layout and contrast changes alongside projected anchors.
+        phase("subtitles", "layout", "subtitle_layout")
         phase("chat", "sync_dialogue", "chat_dialogue")
         phase("subtitles", "publish", "subtitle_page")
         phase("subtitles", "step", "subtitle_step")
         phase("suspicion", "paint", "suspicion_paint")
         watch(c, c.kh, "chat_caption_y", "ky_killfeed_render", "chat_caption")
+        watch(c, c.kh, "_hold_buffs", "ky_killfeed_render", "hold_buffs")
         watch(c, c.kh, "_read_subtitle_lane", "ky_killfeed_render", "subtitle_lane")
         watch(c, c.kh, "suspicion_top", "ky_killfeed_render", "suspicion_place")
         watch(c, c.kh, "RequestFeedLayout", "ky_killfeed_render", "feed_request")
@@ -436,6 +439,8 @@ local function watch_focus(c, hud)
         phase("interaction", "_open_rescue", "rescue_open")
         phase("interaction", "helper_changed", "rescue_helper")
         phase("interaction", "advance_rescue", "rescue_step")
+        phase("suspicion", "feed", "suspicion_feed")
+        phase("suspicion", "step", "suspicion_step")
         phase("suspicion", "paint", "suspicion_paint")
         watch(c, c.kh, "suspicion_top", "ky_killfeed_render", "suspicion_place")
         watch(c, c.kh, "render_killfeed", "ky_killfeed_render", "killfeed")
@@ -473,6 +478,7 @@ local function watch_focus(c, hud)
         phase("actors", "crew_native_occupant", "crew_occupant")
     end
     if focus == "vitals" then
+        phase("player", "on_phase", "phase_event")
         phase("player", "_repair_and_certify", "player_repair")
         phase("actors", "get_actor", "actor_snapshot")
         phase("actors", "crew_native_occupant", "crew_occupant")
@@ -561,6 +567,7 @@ local function watch_focus(c, hud)
     end
     if focus == "reminder" then
         phase("objectives", "update", "objectives")
+        phase("objectives", "snapshot", "objective_snapshot")
         phase("objectives", "_resolve_selected_active_id", "objective_source")
         phase("objectives", "_ensure_slot_prims", "objective_ensure")
         phase("objectives", "_compute_fitted_display", "objective_ink")
@@ -631,7 +638,8 @@ local function finish(reason)
     -- Keep nested vitals timings in the summary, within the reader's 48-phase limit.
     if focus == "vitals" then
         for _, p in ipairs(c.phases) do
-            if p.name == "debt_source" or p.name == "debt_post" or p.name == "gauge_render" then
+            if p.name == "debt_source" or p.name == "debt_post" or p.name == "gauge_render"
+                or p.name == "phase_event" then
                 p.inline = true
                 local avg, peak = times(p)
                 sources = sources .. string.format(" %s_n=%d %s_valid=%d %s_avg_ms=%s %s_max_ms=%s",
@@ -777,6 +785,12 @@ end
 -- publication, not the native writer, transport, or events before a live HUD.
 -- Never look up a panel or mutate a source to qualify the diagnostic.
 local function qualifies(kh, hud, key, a, b, d, e)
+    if focus == "zones" then
+        local m = kh.hud.chat
+        return a == true and not hud._chat_focus and m and not m.owner and m.stock_output
+            and not kh.settings.enable_wide_chat and m.stock_chat == hud._hud_chat_ingame
+            and hud._hud_chat == m.stock_chat and owned(method(m, "sync_dialogue"), "hud/chat")
+    end
     if focus == "chat" then
         local m = kh.hud.chat
         return a == true and not hud._chat_focus and m and m.owner and hud._hud_chat == m.owner
@@ -1031,7 +1045,7 @@ end
 Hooks:PreHook(HUDManager, "update", "KyoDebug_Update", update)
 if focus then
     local events = {
-        impact = {}, chat = {"set_chat_focus"}, flicker = {}, arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
+        impact = {}, chat = {"set_chat_focus"}, zones = {"set_chat_focus"}, flicker = {}, arrival = {"add_teammate_panel"}, vitals = {"set_player_health", "set_player_armor"},
         peer = {"activate_teammate_ability_radial"},
         ability = {"activate_teammate_ability_radial", "set_teammate_ability_radial", "set_copr_indicator"},
         bag = {"temp_show_carry_bag", "set_teammate_carry_info", "add_teammate_special_equipment"},

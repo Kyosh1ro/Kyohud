@@ -327,7 +327,13 @@ class PeerSignals(unittest.TestCase):
                 boot(lang).execute(r'''
                     local t=P._condition_text
                     damage._downed_timer=6.01;p.state='incapacitated';tick();tile('downed','7s')
-                    p.state='fatal';tick();tile('downed','--')
+                    p.state='fatal';tick();tile('downed','7s')
+                    damage._downed_timer=0;tick();tile('downed','0s')
+                    for _,invalid in ipairs({-1,0/0,math.huge,false}) do
+                        damage._downed_timer=invalid;tick();tile('downed','--')
+                    end
+                    damage._downed_timer=nil;tick();tile('downed','--')
+                    damage._downed_timer=2;tick();tile('downed','2s')
                     p.state='standard';publish('in_custody','Custody');tick();tile('in_custody','--')
                     assert(native:alpha()==0);publish('normal','');tick();tile('normal','3')
                     assert(native:alpha()==.72 and not native:visible() and t==P._condition_text)

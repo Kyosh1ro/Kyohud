@@ -102,12 +102,14 @@ CHECK = r'''
         local taken=dm:_calc_health_damage({damage=amount,variant='bullet'})
         assert(taken==amount and taken==subtracted and last.current==dm:get_real_health())
     end
-    function visible(p)
-        assert(p.width>0 and p.height>0 and p.x>=0 and p.x+p.width<=p.parent.width)
-        while p~=native do
-            assert(alive(p) and p.alpha>0 and p.visible~=false);p=p.parent
+    function visible(p,measure)
+        local shown=p.width>0 and p.height>0 and p.x>=0 and p.x+p.width<=p.parent.width
+        while shown and p~=native do
+            shown=alive(p) and p.alpha>0 and p.visible~=false
+            p=p.parent
         end
-        assert(violations==0)
+        if measure==true then return shown and violations==0 end
+        assert(shown and violations==0)
     end
     local function perk(text,atlas,crop)
         local t=assert(label(text),'missing ink '..text)

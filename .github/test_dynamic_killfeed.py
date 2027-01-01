@@ -563,7 +563,7 @@ class DynamicKillfeed(unittest.TestCase):
                     ''')
 
     @unittest.skipUnless(os.getenv('KYOHUD_PD2_LUA') and os.getenv('BLT28'), 'PAYDAY 2 and SuperBLT sources')
-    def test_a_subtitle_during_a_hold_moves_only_the_pending_buff_cells(self):
+    def test_a_subtitle_during_a_hold_keeps_buffs_and_combat_fixed(self):
         from test_hud_r12_chat import crowded_combat, dialogue_scene
         for mode in (1, 2):
             for icon, count, radius in ((32, 6, 250), (40, 13, 291), (40, 22, 128)):
@@ -578,6 +578,7 @@ class DynamicKillfeed(unittest.TestCase):
                         local meter=assert(r._root_panel:child('kyohud_suspicion'))
                         local b,m,d=k._feed_banner_view,k._feed_medal_view,k._dynamic_feed
                         local first=k._buff_views[1].panel
+                        local initial=k._buff_views[1].timer:world_y()
                         local bx,by,mx,my=b.x,b.y,m.x,m.y
                         local dx,dy=d and d.x,d and d.y
                         local function check_all(page)
@@ -622,7 +623,9 @@ class DynamicKillfeed(unittest.TestCase):
                                     for j=1,3 do assert(not c.intersects(rect,c.ink(k.hud.objectives._slot_prims[j].bg))) end
                                     for j=1,p.count do
                                         local z=p[j]
-                                        assert(j==i or not c.intersects(rect,{z.left,z.top,z.right,z.bottom}),'buff over '..z.kind)
+                                        local edge=z.kind=='caption' and z.top+28*(z.bottom-z.top)/52 or z.bottom
+                                        assert(p.fixed_buffs and k._buff_views[1].timer:world_y()==initial)
+                                        assert(j==i or not c.intersects(rect,{z.left,z.top,z.right,edge}),'buff over '..z.kind)
                                     end
                                 end
                             end

@@ -47,8 +47,16 @@ local function surface(chat)
     if not alive(out) or out:parent() ~= panel or not (out:x() >= 0 and out:x() + WIDE <= panel:w()) then return end
     local scroll = out:child("scroll_panel")
     local width = out:w()
-    if not alive(scroll) or scroll:parent() ~= out or scroll:w() ~= width then return end
-    if width == STOCK or (width == WIDE and out == M.output and chat == M.owner) then
+    local aligned = alive(scroll) and scroll:parent() == out and scroll:w() == width
+    -- Once displaced, a new line or a different geometry ends our claim
+    -- on the old 380. A later 380 can belong to the other writer.
+    if out == M.yielded_output and (not aligned or width ~= WIDE
+            or M.wide_tail ~= (chat._lines[#chat._lines] or chat._lines)) then
+        M.wide_tail = nil
+    end
+    if not aligned then return end
+    if width == STOCK or (width == WIDE and M.wide_tail and ((out == M.output and chat == M.owner)
+            or (out == M.yielded_output and chat == M.stock_chat))) then
         -- Stock preserves a scrolled top, even if a shorter history would
         -- now end above the viewport bottom. Wait for the reader to leave.
         return out, width, width == STOCK and chat._focus and scroll:bottom() ~= out:h()
@@ -62,9 +70,25 @@ local function indicators(view, ...)
     return view.owner:set_scroll_indicators(...)
 end
 
+local function widen(view, ...)
+    -- receive_message appends before layout. Keep identity only, no text.
+    local lines = view.owner._lines
+    M.wide_tail = lines[#lines] or lines
+    return native._layout_output_panel(view, ...)
+end
+
 local function invalidate()
     M.check_dialogue = true
     if kyohud.RequestFeedLayout then kyohud.RequestFeedLayout() end
+end
+
+-- A late instance override owns the slot. Keep only the old viewport
+-- for read-only placement; never restore, invoke or wrap the new writer.
+function M:_yield_layout()
+    self.stock_chat, self.stock_output = self.owner, self.output
+    self.yielded_output = self.output
+    self.owner, self.output, self.view = nil, nil, nil
+    invalidate()
 end
 
 -- HUDChat:receive_message appends a row before starting its fade. Read
@@ -72,11 +96,13 @@ end
 local function occupied(chat, out)
     if not alive(out) then return false end
     local input = chat._input_panel
-    return chat._focus or (#chat._lines > 0 and out:visible() and out:alpha() > 0)
-        or (alive(input) and input:visible() and input:alpha() > 0)
+    local editing = chat._focus or (alive(input) and input:visible() and input:alpha() > 0)
+    return editing or (#chat._lines > 0 and out:visible() and out:alpha() > 0), editing
 end
 
 function M:sync_dialogue()
+    if self.owner and rawget(self.owner, "_layout_output_panel") ~= layout then self:_yield_layout() end
+    if not kyohud.settings.enable_buffs and not kyohud.settings.enable_killfeed then return end
     local hud = rt._manager
     local chat = hud and hud._hud_chat_ingame
     local lines = chat and hud._hud_chat == chat and getmetatable(chat) == class and chat._lines
@@ -86,18 +112,28 @@ function M:sync_dialogue()
     self.last_line = tail
     local out = self.output
     if lines and not self.owner then
-        -- Stock-width chat is observed only. Never take over its layout.
+        -- Observing this surface does not grant ownership of its layout.
+        if self.stock_chat ~= chat then self.yielded_output, self.wide_tail = nil, nil end
         if self.stock_chat ~= chat or not self.stock_output then
             local ok, node = pcall(surface, chat)
             self.stock_chat, self.stock_output = chat, ok and node or nil
         end
         out = self.stock_output
     end
-    local busy = false
+    local busy, editing = false, false
     if lines and out then
-        local ok, visible = pcall(occupied, chat, out)
+        local ok, visible, input = pcall(occupied, chat, out)
         busy = ok and (visible or incoming) or false
+        editing = ok and input or false
     end
+    -- With stock width there is no layout wrapper. A second message or
+    -- the wider editor changes the occupied area even if chat stays busy.
+    -- Coalesce with the ordinary draw; do not touch HUDChat or its text.
+    if not self.owner and kyohud.RequestFeedLayout and (busy ~= (self.covers_dialogue == true)
+            or (busy and incoming) or editing ~= (self.stock_editing == true)) then
+        kyohud.RequestFeedLayout()
+    end
+    self.stock_editing = not self.owner and editing or false
     self.check_dialogue = busy
     if busy ~= self.covers_dialogue then
         self.covers_dialogue = busy
@@ -122,7 +158,9 @@ function M:reserve(p, reserve)
     local chat, out = self.owner, self.output
     if not chat and self.covers_dialogue then
         chat, out = self.stock_chat, self.stock_output
-        if not chat or chat._layout_output_panel ~= native._layout_output_panel then return end
+        -- A foreign instance method can still paint stock geometry. Check
+        -- the live viewport, even after the method has been handed back.
+        if not chat or not out or surface(chat) ~= out then return end
     elseif not chat or not enabled() or chat._layout_output_panel ~= layout then return end
     if p.hud ~= rt._manager or p.hud._hud_chat ~= chat or p.hud._hud_chat_ingame ~= chat
         or p.parent ~= chat._hud_panel or not alive(out) then return end
@@ -140,39 +178,52 @@ function M:layout(chat, ...)
         local ok, out, _, reading = pcall(surface, chat)
         if ok and out == self.output and not reading then
             invalidate()
-            return native._layout_output_panel(self.view, ...)
+            return widen(self.view, ...)
         end
     end
     return class._layout_output_panel(chat, ...)
 end
 
 function M:release(restore)
-    self.stock_chat, self.stock_output = nil, nil
-    if not restore then self.last_line = nil end
-    self.check_dialogue, self.covers_dialogue = true, nil
-    local chat = self.owner
-    if not chat then return end
-    if rawget(chat, "_layout_output_panel") == layout then
-        chat._layout_output_panel = nil
+    local chat, previous = self.owner, self.output
+    if self.yielded_output then chat, previous = self.stock_chat, self.yielded_output end
+    if chat then
+        local writer = rawget(chat, "_layout_output_panel")
+        if restore and writer ~= nil and writer ~= layout then
+            -- Disabling the foundation unmounts our panels, not HUDChat.
+            -- Retain the displaced viewport until remount or real teardown.
+            if self.owner then self:_yield_layout() end
+            self.check_dialogue, self.covers_dialogue, self.stock_editing = true, nil, nil
+            return
+        end
+        if writer == layout then chat._layout_output_panel = nil end
+        -- The other mod can hand back the saved wrapper or the empty slot.
+        -- Only reflow the very same live viewport; never do so on teardown.
         if restore then
             local ok, out, width = pcall(surface, chat)
-            -- The receiver is already stock. A disappearing text metric
-            -- must not prevent the rest of the HUD from unmounting.
-            if ok and out == self.output and width == WIDE then pcall(native._layout_output_panel, chat, true) end
+            if ok and out == previous and width == WIDE then pcall(native._layout_output_panel, chat, true) end
         end
     end
-    self.owner, self.output, self.view = nil, nil, nil
-    if restore then invalidate() end
+    self.owner, self.output, self.view, self.yielded_output = nil, nil, nil, nil
+    self.stock_chat, self.stock_output, self.stock_editing, self.wide_tail = nil, nil, nil, nil
+    if not restore then self.last_line = nil end
+    self.check_dialogue, self.covers_dialogue = true, nil
+    if restore and chat then invalidate() end
 end
 
 function M:refresh()
     local chat = rt._manager and rt._manager._hud_chat_ingame
-    if self.owner and self.owner ~= chat then self:release(false) end
+    local current = self.owner or self.stock_chat
+    if current and current ~= chat then self:release(false) end
+    if type(chat) ~= "table" then return end
+    local writer = rawget(chat, "_layout_output_panel")
+    if self.owner and writer ~= layout then self:_yield_layout() end
+    if writer ~= nil and (writer ~= layout or not (self.owner or self.yielded_output)) then return end
     if not enabled() then return self:release(true) end
-    if type(chat) ~= "table" or rawget(chat, "_layout_output_panel") ~= (self.owner and layout) then return end
     local ok, out, width, reading = pcall(surface, chat)
     if not ok or not out or reading then return end
     if not self.owner then
+        self.stock_chat, self.stock_output, self.yielded_output = nil, nil, nil
         self.owner, self.output = chat, out
         self.view = setmetatable({owner=chat, _output_width=WIDE, set_scroll_indicators=indicators}, {__index=chat})
         chat._layout_output_panel = layout
@@ -181,7 +232,7 @@ function M:refresh()
         -- Protect only our extra reflow. Normal receive_message calls
         -- retain their own error and return semantics, without replay.
         invalidate()
-        if not pcall(native._layout_output_panel, self.view, true) then self:release(true) end
+        if not pcall(widen, self.view, true) then self:release(true) end
     end
 end
 

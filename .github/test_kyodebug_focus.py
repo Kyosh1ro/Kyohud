@@ -127,7 +127,7 @@ class FocusTests(unittest.TestCase):
                 kyohud:add_buff('a1',{texture='a1'},nil,nil,true,false,'v1')
                 local prompt=hold();s.frame(.001);local b=bar();local icon=b:child('icon')
                 local q=check('80%',.8,'orange');assert(q:bottom()+4<prompt:y())
-                hud:set_interaction_bar_width(1.5,3);s.frame(.001)
+                hud:set_suspicion(.8);hud:set_interaction_bar_width(1.5,3);s.frame(.001)
                 assert(b:visible() and icon:visible() and icon._texture_rect[1]==0)
                 local w,y=b:child('fill'):w(),q:y();assert(w==b:child('track'):w()/2)
                 hud:hide_interaction_bar(true);hud:remove_interact();s.frame(.05)
@@ -150,6 +150,8 @@ class FocusTests(unittest.TestCase):
         for name, count in (('hold_icon', 2), ('hold_paint', 4), ('hold_retire', 2), ('hold_fade', 2)):
             self.assertIn(f'phase={name} n={count} valid={count} ', output)
         self.assertRegex(output, r'phase=suspicion_place n=[1-9]')
+        self.assertRegex(output, r'phase=suspicion_step n=[1-9]')
+        self.assertRegex(output, r'phase=suspicion_feed n=[1-9]')
         self.assertRegex(output, r'phase=hold_buffs n=[1-9]')
         self.assertNotIn('ATTACHER', output)
         self.assertLessEqual(output.count('PERF PHASE'), 48)

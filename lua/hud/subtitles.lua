@@ -61,12 +61,12 @@ local function build(p, parent)
     local v = {panel=box,ws=p.__ws,parent=parent,presenter=p,font=p.__font_name}
     M.view = v
     if not attached(v) then return end
-    local edge, dark = Color(0,.018,.025,.04), Color(1,.018,.025,.04)
+    local edge, dark = Color(0,0,0,0), Color(1,0,0,0)
     local clear, silver = Color(0,.77,.88,1), Color(.55,.77,.88,1)
     local function strip(name,points)
         return box:gradient({name=name,layer=0,orientation="horizontal",gradient_points=points})
     end
-    v.shade = strip("shade",{0,edge,.17,dark,.83,dark,1,edge})
+    v.shade = strip("shade",{0,edge,.09,dark,.91,dark,1,edge})
     v.top = strip("top",{0,clear,.15,silver,.5,clear,.85,silver,1,clear})
     v.bottom = strip("bottom",{0,clear,.15,silver,.5,clear,.85,silver,1,clear})
     local function label(name,layer,color)
@@ -116,6 +116,11 @@ function M:layout(v, text, w, h)
     end
     local bw, bh = math.min(w, math.max(164,math.ceil(tw*1.35)+40)), math.ceil(th)+M.vertical_padding
     if bh > h or bw < tw+24 then return false end
+    v.base_opacity = opacity
+    -- Equivalent to two black passes, without a second gradient primitive.
+    if th > size * 1.5 and offset == 0 then
+        opacity = unit(1 - (1 - opacity)^2)
+    end
     local x, y = (w-bw)*.5, math.max(0, math.min(h+8-bh-offset, v.parent:h()-bh))
     if not attached(v) then return false end
     v.panel:set_shape(x,y,bw,bh)
@@ -199,7 +204,7 @@ local function present(v,text,alpha,force)
     if not near(p.__subtitle_panel:x(),0) or not near(p.__subtitle_panel:y(),0)
         or not near(v.parent:w(),w,.5) then return false end
     if force or w~=v.width or h~=v.height or v.requested~=s.subtitle_size or v.offset~=(s.subtitle_offset or 0)
-        or v.shadow_on~=(s.subtitle_shadow~=false) or v.opacity~=unit((s.subtitle_opacity or 80)/100) then
+        or v.shadow_on~=(s.subtitle_shadow~=false) or v.base_opacity~=unit((s.subtitle_opacity or 80)/100) then
         if not M:layout(v,text,w,h) then return false end
     end
     -- Explicit offsets retain the stock-relative home selected in layout.

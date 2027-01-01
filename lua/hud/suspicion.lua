@@ -81,8 +81,9 @@ end
 -- between the numeric maximum (100%) and boolean discovery (red !).
 local relay = {}
 function relay:feed_value(value)
+    -- feed_value resets the timeout, not a pending back_to_stealth.
+    -- Only the next eye animation step consumes that request.
     self.target,self.timeout = value,5
-    if not self.confirmed then self.back=nil end
 end
 function relay:discovered() self.pending=true end
 function relay:back_to_stealth() self.back=true end
@@ -279,7 +280,7 @@ local function deliver(manager,status)
         if not v or v.parent~=root or not attached(root,NAME,v.panel) then v=build(root) end
         if not v then return false end
         v.manager,v.owner,v.pending,v.confirmed,v.back=manager,owner,nil,nil,nil
-        v.life,v.fade=4,nil
+        v.life,v.fade,v.eye=4,nil,0
         original(v.receiver,status)
     end
     if status~=false then
@@ -336,8 +337,15 @@ local function advance(v,dt)
             v.target,v.confirmed,v.back=0,nil,nil
             if v.ratio then v.fade=.15 end
         end
-        if v.confirmed or v.target==1 then v.life=v.life-dt
-        elseif v.target<=0 then v.life=v.life-dt*2
+        -- HUDSuspicion:animate_eye starts its expiry clock at the animated
+        -- endpoint, not when the target arrives. Keep the two bars instant.
+        local target=v.confirmed and 1 or v.target
+        if v.eye~=target then
+            v.eye=v.eye*(1-.9)+target*.9
+            if math.abs(v.eye-target)<.01 then v.eye=target end
+        end
+        if v.eye==1 then v.life=v.life-dt
+        elseif v.eye<=0 then v.life=v.life-dt*2
         else v.life=4 end
         if v.life<=0 then retire(v,false);return true end
         if v.fade then
